@@ -58,7 +58,7 @@ func (d *Driver) authorizedReference(value string) (backend.Reference, error) {
 		return backend.Reference{}, err
 	}
 	for _, scope := range d.options.AllowedPrefixes {
-		if scope.Mount == ref.Mount && (scope.Prefix == ref.Path ||
+		if scope.Mount == ref.Mount && (scope.Prefix == "" || scope.Prefix == "*" || scope.Prefix == ref.Path ||
 			strings.HasSuffix(scope.Prefix, "/") && strings.HasPrefix(ref.Path, scope.Prefix)) {
 			return ref, nil
 		}

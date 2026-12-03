@@ -56,6 +56,8 @@ func TestUDSToVaultLifecycle(t *testing.T) {
 	}{
 		{"single mount", "secret", "team/service", "team/", "pat"},
 		{"nested mount", "12345/global/app/kv", "key", "key", "key"},
+		{"empty prefix", "12345/global/app/kv", "key", "", "key"},
+		{"star prefix", "12345/global/app/kv", "key", "*", "key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testUDSToVaultLifecycle(t, tc.mount, tc.path, tc.prefix, tc.field)
@@ -119,7 +121,7 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
 	}
 	socket := filepath.Join(dir, "driver.sock")
 	configPath := filepath.Join(dir, "config.yaml")
-	yaml := fmt.Sprintf("vault:\n  address: %s\n  namespace: tenant-a\n  auth:\n    role: tenant-role\n    jwtPath: %s\n  allowedPrefixes: [{mount: %s, prefix: %s}]\nserver:\n  socketPath: %s\ncache:\n  ttl: 0s\nstorage:\n  allowManaged: true\n", api.URL, jwtPath, mount, prefix, socket)
+	yaml := fmt.Sprintf("vault:\n  address: %s\n  namespace: tenant-a\n  auth:\n    role: tenant-role\n    jwtPath: %s\n  allowedPrefixes: [{mount: %s, prefix: %q}]\nserver:\n  socketPath: %s\ncache:\n  ttl: 0s\nstorage:\n  allowManaged: true\n", api.URL, jwtPath, mount, prefix, socket)
 	if err := os.WriteFile(configPath, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +231,10 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
 	if status.Code(err) != codes.PermissionDenied || resp != nil {
 		t.Fatalf("ACL code=%v", status.Code(err))
 	}
+	outsidePathCode := codes.PermissionDenied
+	if prefix == "" || prefix == "*" {
+		outsidePathCode = codes.OK
+	}
 	for _, invalid := range []struct {
 		value string
 		code  codes.Code
@@ -238,7 +244,7 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
 		{"hcv:secret/data/team/../other#x", codes.InvalidArgument},
 		{"hcv:secret/data/team-other/service#x", codes.PermissionDenied},
 		{"hcv:other/data/team/service#x", codes.PermissionDenied},
-		{"hcv:" + mount + "/data/" + strings.TrimSuffix(prefix, "/") + "-other#x", codes.PermissionDenied},
+		{"hcv:" + mount + "/data/outside/key#x", outsidePathCode},
 		{"hcv:" + mount + "-other/data/" + path + "#x", codes.PermissionDenied},
 	} {
 		if _, err := client.StoreCredential(t.Context(), &pb.StoreCredentialRequest{

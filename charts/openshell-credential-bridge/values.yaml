@@ -7,8 +7,9 @@ vault:
   # -- Vault Enterprise namespace. Empty for Community Edition.
   namespace: ""
   # -- Allowed Vault KV v2 mounts (including multi-segment mounts) and logical
-  # paths: trailing "/" allows a directory; otherwise matches an exact path.
-  # No matches by default.
+  # paths: "" or "*" allows every path on that exact mount; trailing "/" allows
+  # a directory; otherwise matches an exact path. Partial globs are unsupported.
+  # Quote "" and "*" in YAML. No matches by default (empty allowedPrefixes).
   allowedPrefixes: []
   auth:
     # -- Kubernetes auth mount path.

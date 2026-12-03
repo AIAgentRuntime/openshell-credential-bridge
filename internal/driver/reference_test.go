@@ -75,6 +75,49 @@ func TestNestedMountAuthorization(t *testing.T) {
 	}
 }
 
+func TestWholeMountAuthorization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		scopes []backend.Prefix
+		want   codes.Code
+	}{
+		{"empty", []backend.Prefix{{Mount: "12345/global/app/kv", Prefix: ""}}, codes.OK},
+		{"star", []backend.Prefix{{Mount: "12345/global/app/kv", Prefix: "*"}}, codes.OK},
+		{"deny all", nil, codes.PermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDriver(t, nil, false)
+			d.options.AllowedPrefixes = tc.scopes
+			for _, reference := range []string{
+				"hcv:12345/global/app/kv/data/key#key",
+				"hcv:12345/global/app/kv/data/team/key#token",
+				"hcv:12345/global/app/kv/data/outside/deep/key#password",
+			} {
+				if _, err := d.authorizedReference(reference); status.Code(err) != tc.want {
+					t.Fatalf("%s: code=%v, want %v", reference, status.Code(err), tc.want)
+				}
+			}
+			for _, reference := range []string{
+				"hcv:12345/global/app/kv-other/data/key#key",
+				"hcv:12345/data/global/app/kv/data/key#key",
+			} {
+				if _, err := d.authorizedReference(reference); status.Code(err) != codes.PermissionDenied {
+					t.Fatalf("foreign mount accepted: %s: %v", reference, err)
+				}
+			}
+			for _, reference := range []string{
+				"hcv:12345/global/app/kv/data/../key#key",
+				"hcv:/12345/global/app/kv/data/key#key",
+			} {
+				if _, err := d.authorizedReference(reference); status.Code(err) != codes.InvalidArgument {
+					t.Fatalf("malformed reference accepted: %s: %v", reference, err)
+				}
+			}
+		})
+	}
+}
+
 func TestHandleBinding(t *testing.T) {
 	t.Parallel()
 	d := testDriver(t, nil, true)

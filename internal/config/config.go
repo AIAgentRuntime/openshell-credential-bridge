@@ -198,8 +198,8 @@ func (v Vault) Validate() error {
 	}
 	for _, scope := range v.AllowedPrefixes {
 		prefix := strings.TrimSuffix(scope.Prefix, "/")
-		if !safePath(scope.Mount) || !safePath(prefix) {
-			return errors.New("vault.allowedPrefixes requires a safe mount and an exact logical path or directory prefix ending in slash")
+		if !safePath(scope.Mount) || (scope.Prefix != "" && scope.Prefix != "*" && !safePath(prefix)) {
+			return errors.New("vault.allowedPrefixes requires a safe mount and an exact path, directory prefix, empty string or *")
 		}
 	}
 	if v.Timeout <= 0 {
@@ -277,10 +277,15 @@ func matchesSchema(node *yaml.Node, typ reflect.Type) bool {
 		if node.Kind != yaml.MappingNode {
 			return false
 		}
+		// An omitted prefix must not silently grant access to an entire mount.
+		hasPrefix := typ != reflect.TypeFor[backend.Prefix]()
 		for i := 0; i < len(node.Content); i += 2 {
 			key, value := node.Content[i], node.Content[i+1]
 			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
 				return false
+			}
+			if key.Value == "prefix" {
+				hasPrefix = true
 			}
 			found := false
 			for j := range typ.NumField() {
@@ -297,7 +302,7 @@ func matchesSchema(node *yaml.Node, typ reflect.Type) bool {
 				return false
 			}
 		}
-		return true
+		return hasPrefix
 	}
 	if node.Kind != yaml.ScalarNode {
 		return false

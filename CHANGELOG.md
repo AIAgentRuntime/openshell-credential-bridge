@@ -11,6 +11,7 @@ not an announcement of a published release.
 ### Added
 
 - Exact-path allowlist entries: a path without a trailing slash permits only that secret, not similarly named paths or descendants.
+- Empty or `"*"` allowlist prefixes permit all logical paths on the specified Vault mount, without bypassing mount boundaries or Vault ACLs.
 
 ### Fixed
 

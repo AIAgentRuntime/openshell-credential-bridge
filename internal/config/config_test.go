@@ -46,7 +46,7 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 
 func TestNestedMountAllowlist(t *testing.T) {
 	t.Parallel()
-	for _, prefix := range []string{"key", "team/"} {
+	for _, prefix := range []string{"key", "team/", "", "*"} {
 		t.Run(prefix, func(t *testing.T) {
 			cfg, err := loadText(t, minimal+"  allowedPrefixes: [{mount: '12345/global/app/kv', prefix: '"+prefix+"'}]\n")
 			if err != nil {
@@ -106,7 +106,11 @@ func TestLoadRejectsInvalidDocuments(t *testing.T) {
 		{"wrong scope shape", minimal + "  allowedPrefixes: {mount: secret, prefix: team/}\n"},
 		{"unsafe scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: team/../other/}]\n"},
 		{"unbounded scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: '/'}]\n"},
-		{"empty scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: ''}]\n"},
+		{"partial wildcard scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: 'team/*'}]\n"},
+		{"embedded wildcard scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: 'key*'}]\n"},
+		{"missing scope prefix", minimal + "  allowedPrefixes: [{mount: secret}]\n"},
+		{"null scope prefix", minimal + "  allowedPrefixes: [{mount: secret, prefix: null}]\n"},
+		{"unquoted star scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: *}]\n"},
 		{"secret as YAML", minimal + "storage:\n  encryption: {kek: accidental-secret}\n"},
 		{"numeric role", "vault:\n  address: https://vault.example.com\n  auth:\n    role: 123\n"},
 		{"null timeout", minimal + "  timeout: null\n"},

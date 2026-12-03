@@ -21,7 +21,7 @@
             "required": ["mount", "prefix"],
             "properties": {
               "mount": { "type": "string", "minLength": 1 },
-              "prefix": { "type": "string", "minLength": 1 }
+              "prefix": { "type": "string" }
             }
           }
         },

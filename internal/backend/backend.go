@@ -29,7 +29,8 @@ type Reference struct {
 }
 
 // Prefix allows an exact logical KV path, or descendants of a logical directory
-// when it ends with a slash, on exactly one mount.
+// when it ends with a slash, on exactly one mount. Empty or "*" allows all
+// logical paths on that mount.
 type Prefix struct {
 	Mount  string `yaml:"mount"`
 	Prefix string `yaml:"prefix"`

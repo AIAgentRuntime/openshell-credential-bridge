@@ -29,9 +29,14 @@ vault:
 
 Without a trailing slash, `prefix: "key"` allows only the exact logical path
 `key`, not `key2` or `key/child`. With a trailing slash, `prefix: "team/"`
-allows descendants under `team/`. Neither form includes the KV v2 `data/`
-route or the field selector after `#`. A Vault Enterprise namespace belongs
-in `vault.namespace`, not in the mount or reference.
+allows descendants under `team/`. Use `prefix: ""` or `prefix: "*"` to allow
+every logical path on that exact mount; Vault ACLs still apply. Partial globs
+such as `team/*` are not supported. Quote these YAML values: an unquoted `*`
+is an alias and a bare `prefix:` is null, not an empty string.
+An empty `allowedPrefixes: []` denies all references.
+Prefixes do not include the KV v2 `data/` route or the field selector after `#`.
+A Vault Enterprise namespace belongs in `vault.namespace`, not in the mount
+or reference.
 
 The Bridge stores the reference metadata and returns an opaque handle without reading Vault. Resolve reads Vault on demand or uses an unexpired in-memory entry; values fetched from Vault never enter SQLite. Deleting a reference does not delete the Vault secret. The Bridge does not push changes into running sandboxes.
 
