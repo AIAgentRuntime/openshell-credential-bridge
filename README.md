@@ -14,6 +14,25 @@ openshell provider create --name ado-user1 --type azure-devops \
 
 The imported provider profile must declare `ADO_ACCESS_TOKEN`. Use `hcv:<mount>/data/<logical-path>#<key>`: copy the Vault KV v2 data path without `/v1/`, then append `#` and the name of a top-level string field. Include `data/` in the reference, not in the allowlist's logical `prefix`. Missing `data/`, `metadata/` routes, and disallowed paths are rejected rather than stored as regular credentials.
 
+Mounts may have multiple segments. For `/v1/12345/global/app/kv/data/key`,
+the mount is `12345/global/app/kv`, the logical path is `key`, and the
+reference is `hcv:12345/global/app/kv/data/key#key`. The first `/data/`
+separates the mount from the logical path; do not prepend `/` to the reference
+path. Configure the corresponding allowlist in the Bridge (or Helm values):
+
+```yaml
+vault:
+  allowedPrefixes:
+    - mount: "12345/global/app/kv"
+      prefix: "key"
+```
+
+Without a trailing slash, `prefix: "key"` allows only the exact logical path
+`key`, not `key2` or `key/child`. With a trailing slash, `prefix: "team/"`
+allows descendants under `team/`. Neither form includes the KV v2 `data/`
+route or the field selector after `#`. A Vault Enterprise namespace belongs
+in `vault.namespace`, not in the mount or reference.
+
 The Bridge stores the reference metadata and returns an opaque handle without reading Vault. Resolve reads Vault on demand or uses an unexpired in-memory entry; values fetched from Vault never enter SQLite. Deleting a reference does not delete the Vault secret. The Bridge does not push changes into running sandboxes.
 
 ## Deploy
@@ -40,7 +59,7 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | Setting | What to configure |
 | --- | --- |
 | `vault.address`, `vault.namespace` | Vault HTTPS URL; leave namespace empty for Community Vault. |
-| `vault.allowedPrefixes` | Allowed mount and logical path prefix pairs, for example `{mount: secret, prefix: tenant-a/}`. Match the Vault role's read ACL. |
+| `vault.allowedPrefixes` | Allowed mount and logical path pairs, for example `{mount: secret, prefix: tenant-a/}` for a directory, or `{mount: "12345/global/app/kv", prefix: key}` for one exact path. Match the Vault role's read ACL. |
 | `vault.auth`, `vault.tls` | Kubernetes auth mount, role and projected JWT path; optional CA file, otherwise system roots. |
 | `vault.failFast` | `false` by default: serve SQLite without Vault and retry authentication in the background. `true`: require Vault authentication before exposing the socket. |
 | `cache.ttl`, `cache.maxEntries` | Bounded in-memory cache of Vault reads. `ttl: 0s` disables it; expired entries are never used. |

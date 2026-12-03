@@ -44,6 +44,28 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestNestedMountAllowlist(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"key", "team/"} {
+		t.Run(prefix, func(t *testing.T) {
+			cfg, err := loadText(t, minimal+"  allowedPrefixes: [{mount: '12345/global/app/kv', prefix: '"+prefix+"'}]\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Vault.AllowedPrefixes; len(got) != 1 || got[0].Mount != "12345/global/app/kv" || got[0].Prefix != prefix {
+				t.Fatalf("allowlist lost: %#v", got)
+			}
+		})
+	}
+	for _, mount := range []string{"/12345/global/app/kv", "12345//kv", "12345/../kv", "12345/kv/", "12345%2Fkv"} {
+		t.Run("reject/"+mount, func(t *testing.T) {
+			if _, err := loadText(t, minimal+"  allowedPrefixes: [{mount: '"+mount+"', prefix: key}]\n"); err == nil {
+				t.Fatal("unsafe mount accepted")
+			}
+		})
+	}
+}
+
 func TestStartupPolicyAndRetryOverrides(t *testing.T) {
 	t.Parallel()
 	cfg, err := loadText(t, minimal+"  failFast: true\n  retry:\n    initialInterval: 10ms\n    maxInterval: 1s\n    multiplier: 3\n    jitter: 0\nserver:\n  metricsAddress: \"\"\n")
@@ -84,7 +106,7 @@ func TestLoadRejectsInvalidDocuments(t *testing.T) {
 		{"wrong scope shape", minimal + "  allowedPrefixes: {mount: secret, prefix: team/}\n"},
 		{"unsafe scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: team/../other/}]\n"},
 		{"unbounded scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: '/'}]\n"},
-		{"ambiguous scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: team}]\n"},
+		{"empty scope", minimal + "  allowedPrefixes: [{mount: secret, prefix: ''}]\n"},
 		{"secret as YAML", minimal + "storage:\n  encryption: {kek: accidental-secret}\n"},
 		{"numeric role", "vault:\n  address: https://vault.example.com\n  auth:\n    role: 123\n"},
 		{"null timeout", minimal + "  timeout: null\n"},

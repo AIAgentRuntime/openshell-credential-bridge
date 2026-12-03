@@ -6,7 +6,9 @@ vault:
   address: ""
   # -- Vault Enterprise namespace. Empty for Community Edition.
   namespace: ""
-  # -- Allowed Vault KV v2 mounts and logical path prefixes; no matches by default.
+  # -- Allowed Vault KV v2 mounts (including multi-segment mounts) and logical
+  # paths: trailing "/" allows a directory; otherwise matches an exact path.
+  # No matches by default.
   allowedPrefixes: []
   auth:
     # -- Kubernetes auth mount path.

@@ -16,6 +16,8 @@ func TestReference(t *testing.T) {
 		"hcv:kv/data/new-path#new_key":               {Mount: "kv", Path: "new-path", Key: "new_key"},
 		"hcv:kv/data/a.b/c-d#client.secret":          {Mount: "kv", Path: "a.b/c-d", Key: "client.secret"},
 		"hcv:kv/data/data/app#token":                 {Mount: "kv", Path: "data/app", Key: "token"},
+		"hcv:12345/global/app/kv/data/key#key":       {Mount: "12345/global/app/kv", Path: "key", Key: "key"},
+		"hcv:global/app/kv/data/team/key#pat":        {Mount: "global/app/kv", Path: "team/key", Key: "pat"},
 	}
 	for s, want := range valid {
 		t.Run(s, func(t *testing.T) {
@@ -33,11 +35,41 @@ func TestReference(t *testing.T) {
 		"hcv:secret/data/a%2fb#k", "hcv:secret/data/a?version=1#k",
 		"hcv:https://vault/data/p#k", "hcv:secret/data/a#nested/key",
 		"hcv:secret/data/a#k\n", " hcv:secret/data/a#k", "hcv:secret/data/a\\b#k",
+		"hcv:/global/app/kv/data/key#key", "hcv:12345//kv/data/key#key",
+		"hcv:12345/../kv/data/key#key", "hcv:12345/kv//data/key#key",
+		"hcv:12345%2Fkv/data/key#key", "hcv:12345/kv/metadata/key#key",
 	}
 	for _, s := range invalid {
 		t.Run("reject/"+s, func(t *testing.T) {
 			if _, err := ParseReference(s); status.Code(err) != codes.InvalidArgument {
 				t.Fatalf("code=%v", status.Code(err))
+			}
+		})
+	}
+}
+
+func TestNestedMountAuthorization(t *testing.T) {
+	t.Parallel()
+	d := testDriver(t, nil, false)
+	d.options.AllowedPrefixes = []backend.Prefix{
+		{Mount: "12345/global/app/kv", Prefix: "key"},
+		{Mount: "12345/global/app/kv", Prefix: "team/"},
+	}
+	for _, tc := range []struct {
+		reference string
+		code      codes.Code
+	}{
+		{"hcv:12345/global/app/kv/data/key#key", codes.OK},
+		{"hcv:12345/global/app/kv/data/team/key#key", codes.OK},
+		{"hcv:12345/global/app/kv/data/key2#key", codes.PermissionDenied},
+		{"hcv:12345/global/app/kv/data/key/child#key", codes.PermissionDenied},
+		{"hcv:12345/global/app/kv/data/team-other/key#key", codes.PermissionDenied},
+		{"hcv:12345/global/app/kv-other/data/key#key", codes.PermissionDenied},
+		{"hcv:12345/data/global/app/kv/data/key#key", codes.PermissionDenied},
+	} {
+		t.Run(tc.reference, func(t *testing.T) {
+			if _, err := d.authorizedReference(tc.reference); status.Code(err) != tc.code {
+				t.Fatalf("code=%v, want %v", status.Code(err), tc.code)
 			}
 		})
 	}

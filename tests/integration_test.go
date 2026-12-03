@@ -51,6 +51,19 @@ func (l *safeLogs) Write(p []byte) (int, error) {
 func (l *safeLogs) String() string { l.Lock(); defer l.Unlock(); return l.data.String() }
 
 func TestUDSToVaultLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name, mount, path, prefix, field string
+	}{
+		{"single mount", "secret", "team/service", "team/", "pat"},
+		{"nested mount", "12345/global/app/kv", "key", "key", "key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testUDSToVaultLifecycle(t, tc.mount, tc.path, tc.prefix, tc.field)
+		})
+	}
+}
+
+func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
 	var mu sync.Mutex
 	logins, reads, writes := 0, 0, 0
 	value := "credential-sentinel-do-not-log"
@@ -74,7 +87,7 @@ func TestUDSToVaultLifecycle(t *testing.T) {
 			fmt.Fprint(w, `{"auth":{"client_token":"token-sentinel-do-not-log","lease_duration":3600,"renewable":true}}`)
 		case "/v1/auth/token/lookup-self":
 			fmt.Fprint(w, `{"data":{"ttl":3600,"renewable":true}}`)
-		case "/v1/secret/data/team/service":
+		case "/v1/" + mount + "/data/" + path:
 			if r.Method != "GET" {
 				writes++
 				http.Error(w, `{"errors":["write forbidden"]}`, 405)
@@ -89,7 +102,7 @@ func TestUDSToVaultLifecycle(t *testing.T) {
 				http.Error(w, `{"errors":["private-backend-error-sentinel"]}`, 403)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": map[string]any{"pat": value, "username": "service-user", "unrelated": "unrequested-secret"}, "metadata": map[string]any{"version": 1}}})
+			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": map[string]any{field: value, "username": "service-user", "unrelated": "unrequested-secret"}, "metadata": map[string]any{"version": 1}}})
 		default:
 			http.Error(w, `{"errors":["unknown route"]}`, 404)
 		}
@@ -106,7 +119,7 @@ func TestUDSToVaultLifecycle(t *testing.T) {
 	}
 	socket := filepath.Join(dir, "driver.sock")
 	configPath := filepath.Join(dir, "config.yaml")
-	yaml := fmt.Sprintf("vault:\n  address: %s\n  namespace: tenant-a\n  auth:\n    role: tenant-role\n    jwtPath: %s\n  allowedPrefixes: [{mount: secret, prefix: team/}]\nserver:\n  socketPath: %s\ncache:\n  ttl: 0s\nstorage:\n  allowManaged: true\n", api.URL, jwtPath, socket)
+	yaml := fmt.Sprintf("vault:\n  address: %s\n  namespace: tenant-a\n  auth:\n    role: tenant-role\n    jwtPath: %s\n  allowedPrefixes: [{mount: %s, prefix: %s}]\nserver:\n  socketPath: %s\ncache:\n  ttl: 0s\nstorage:\n  allowManaged: true\n", api.URL, jwtPath, mount, prefix, socket)
 	if err := os.WriteFile(configPath, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -175,8 +188,8 @@ func TestUDSToVaultLifecycle(t *testing.T) {
 		}
 		return resp.Handle
 	}
-	pat := store("TOKEN", "hcv:secret/data/team/service#pat")
-	user := store("USER", "hcv:secret/data/team/service#username")
+	pat := store("TOKEN", "hcv:"+mount+"/data/"+path+"#"+field)
+	user := store("USER", "hcv:"+mount+"/data/"+path+"#username")
 	managed := store("LOCAL", "sqlite-managed-canary")
 	mu.Lock()
 	initialIO := logins + reads + writes
@@ -225,6 +238,8 @@ func TestUDSToVaultLifecycle(t *testing.T) {
 		{"hcv:secret/data/team/../other#x", codes.InvalidArgument},
 		{"hcv:secret/data/team-other/service#x", codes.PermissionDenied},
 		{"hcv:other/data/team/service#x", codes.PermissionDenied},
+		{"hcv:" + mount + "/data/" + strings.TrimSuffix(prefix, "/") + "-other#x", codes.PermissionDenied},
+		{"hcv:" + mount + "-other/data/" + path + "#x", codes.PermissionDenied},
 	} {
 		if _, err := client.StoreCredential(t.Context(), &pb.StoreCredentialRequest{
 			Workspace: "tenant", ProviderId: "provider-id", Provider: "service",

@@ -28,8 +28,8 @@ type Reference struct {
 	Key   string
 }
 
-// Prefix allows descendants of a logical KV directory on exactly one mount.
-// Config requires the trailing slash so similarly named directories do not match.
+// Prefix allows an exact logical KV path, or descendants of a logical directory
+// when it ends with a slash, on exactly one mount.
 type Prefix struct {
 	Mount  string `yaml:"mount"`
 	Prefix string `yaml:"prefix"`

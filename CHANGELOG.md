@@ -6,6 +6,18 @@ not an announcement of a published release.
 
 ## [Unreleased]
 
+## [0.3.0]
+
+### Added
+
+- Exact-path allowlist entries: a path without a trailing slash permits only that secret, not similarly named paths or descendants.
+
+### Fixed
+
+- Multi-segment Vault mounts in reference parsing and allowlist configuration, including `hcv:12345/global/app/kv/data/key#key`.
+
+## [0.2.0]
+
 ### Added
 
 - OpenShell Credential Bridge for OpenShell v0.1.11: read-only Vault KV v2 references and opt-in encrypted SQLite storage for Gateway-managed credentials.

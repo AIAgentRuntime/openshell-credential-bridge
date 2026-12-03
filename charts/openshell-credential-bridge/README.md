@@ -93,7 +93,7 @@ restart deliberately after changing an external CA ConfigMap.
 | Value | Purpose |
 | --- | --- |
 | `vault.address`, `vault.auth.mount`, `vault.auth.role`, `vault.auth.jwtAudience` | Vault address and existing Kubernetes auth settings. |
-| `vault.namespace`, `vault.allowedPrefixes` | Enterprise namespace and required list of allowed `{mount, prefix}` pairs. |
+| `vault.namespace`, `vault.allowedPrefixes` | Enterprise namespace and list of allowed `{mount, prefix}` pairs. Mounts may have multiple segments. A prefix ending in `/` allows a directory; without `/` it matches one exact logical path. Neither includes the KV v2 `data/` route. |
 | `vault.tls.caPEM` or `vault.tls.existingConfigMap`, `vault.tls.key` | Private CA source. Inline CA PEM takes precedence. |
 | `vault.timeout`, `vault.failFast`, `vault.retry` | Vault timeout, startup policy, and auth backoff. |
 | `cache.ttl`, `cache.maxEntries` | In-memory cache TTL and size; `0s` disables caching. |

@@ -11,17 +11,22 @@ import (
 const kvDataRoute = "data/"
 
 // ParseReference accepts a Vault KV v2 data path and returns its logical path
-// for the SDK, which adds the data segment itself.
+// for the SDK, which adds the data segment itself. The first /data/ separates
+// the potentially multi-segment mount from the logical path.
 func ParseReference(value string) (backend.Reference, error) {
 	invalid := status.Error(codes.InvalidArgument, "expected hcv:<mount>/data/<logical-path>#<key>")
 	if len(value) > 4096 || !strings.HasPrefix(value, "hcv:") || strings.Count(value, "#") != 1 {
 		return backend.Reference{}, invalid
 	}
 	location, key, _ := strings.Cut(strings.TrimPrefix(value, "hcv:"), "#")
-	mount, route, _ := strings.Cut(location, "/")
-	path, ok := strings.CutPrefix(route, kvDataRoute)
-	if !ok || !segment(mount) || !segment(key) {
+	mount, path, ok := strings.Cut(location, "/"+kvDataRoute)
+	if !ok || !segment(key) {
 		return backend.Reference{}, invalid
+	}
+	for part := range strings.SplitSeq(mount, "/") {
+		if !segment(part) {
+			return backend.Reference{}, invalid
+		}
 	}
 	for part := range strings.SplitSeq(path, "/") {
 		if !segment(part) {
@@ -53,7 +58,8 @@ func (d *Driver) authorizedReference(value string) (backend.Reference, error) {
 		return backend.Reference{}, err
 	}
 	for _, scope := range d.options.AllowedPrefixes {
-		if scope.Mount == ref.Mount && strings.HasPrefix(ref.Path, scope.Prefix) {
+		if scope.Mount == ref.Mount && (scope.Prefix == ref.Path ||
+			strings.HasSuffix(scope.Prefix, "/") && strings.HasPrefix(ref.Path, scope.Prefix)) {
 			return ref, nil
 		}
 	}

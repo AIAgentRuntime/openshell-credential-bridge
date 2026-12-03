@@ -197,9 +197,9 @@ func (v Vault) Validate() error {
 		return errors.New("vault.namespace must be a safe relative path")
 	}
 	for _, scope := range v.AllowedPrefixes {
-		prefix, ok := strings.CutSuffix(scope.Prefix, "/")
-		if !safePath(scope.Mount) || strings.Contains(scope.Mount, "/") || !ok || !safePath(prefix) {
-			return errors.New("vault.allowedPrefixes requires a mount and a logical directory prefix ending in slash")
+		prefix := strings.TrimSuffix(scope.Prefix, "/")
+		if !safePath(scope.Mount) || !safePath(prefix) {
+			return errors.New("vault.allowedPrefixes requires a safe mount and an exact logical path or directory prefix ending in slash")
 		}
 	}
 	if v.Timeout <= 0 {
