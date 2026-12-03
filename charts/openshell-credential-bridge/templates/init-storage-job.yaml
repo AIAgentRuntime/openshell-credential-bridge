@@ -1,0 +1,29 @@
+{{- if and .Values.storage.initialize (not .Values.render.gatewayPatch) }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-init-storage" (include "bridge.fullname" . | trunc 50 | trimSuffix "-") }}
+  labels:
+    {{- include "bridge.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        fsGroup: {{ .Values.gateway.fsGroup | default 1000 }}
+      containers:
+        - name: init-storage
+          image: {{ include "bridge.image" . | quote }}
+          imagePullPolicy: {{ .Values.driver.image.pullPolicy }}
+          args: ["--config", "/etc/openshell/credential-bridge.yaml", "--init-storage"]
+          securityContext:
+            {{- include "bridge.securityContext" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.driver.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "bridge.storageMounts" . | nindent 12 }}
+      volumes:
+        {{- include "bridge.storageVolumes" . | nindent 8 }}
+{{- end }}

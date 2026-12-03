@@ -1,0 +1,126 @@
+{{- /*
+Strategic-merge patches consumed by the Gateway chart's post-renderer.
+*/ -}}
+{{- if .Values.render.gatewayPatch }}
+{{- $caName := include "bridge.caConfigMapName" . }}
+{{- range $kind := list "Deployment" "StatefulSet" }}
+---
+apiVersion: apps/v1
+kind: {{ $kind }}
+metadata:
+  name: {{ $.Values.gateway.workloadName }}
+spec:
+  replicas: 1
+  {{- if eq $kind "Deployment" }}
+  strategy:
+    $patch: replace
+    type: Recreate
+  {{- end }}
+  template:
+    metadata:
+      annotations:
+        checksum/credential-bridge-config: {{ printf "%s%s" (include "bridge.config" $) $.Values.vault.tls.caPEM | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with $.Values.gateway.fsGroup }}
+      securityContext:
+        fsGroup: {{ . }}
+      {{- end }}
+      initContainers:
+        - name: credential-bridge-socket-setup
+          image: {{ include "bridge.image" $ | quote }}
+          imagePullPolicy: {{ $.Values.driver.image.pullPolicy }}
+          command: ["/bin/sh", "-ec", "mkdir -p /socket/openshell; chmod 2750 /socket/openshell"]
+          securityContext:
+            {{- include "bridge.securityContext" $ | nindent 12 }}
+          volumeMounts:
+            - name: credential-bridge-socket
+              mountPath: /socket
+        - name: credential-bridge
+          image: {{ include "bridge.image" $ | quote }}
+          imagePullPolicy: {{ $.Values.driver.image.pullPolicy }}
+          restartPolicy: Always
+          args: ["--config", "/etc/openshell/credential-bridge.yaml"]
+          startupProbe:
+            exec:
+              command: ["/openshell-credential-bridge", "--probe-socket", "/run/openshell/credential-bridge.sock"]
+            periodSeconds: 1
+            timeoutSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: ["/openshell-credential-bridge", "--probe-socket", "/run/openshell/credential-bridge.sock"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["/openshell-credential-bridge", "--probe-socket", "/run/openshell/credential-bridge.sock"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            {{- include "bridge.securityContext" $ | nindent 12 }}
+          resources:
+            {{- toYaml $.Values.driver.resources | nindent 12 }}
+          volumeMounts:
+            - name: credential-bridge-socket
+              mountPath: /run/openshell
+              subPath: openshell
+            - name: credential-bridge-vault-token
+              mountPath: /var/run/secrets/credential-bridge
+              readOnly: true
+            {{- include "bridge.storageMounts" $ | nindent 12 }}
+            {{- if $caName }}
+            - name: credential-bridge-vault-ca
+              mountPath: /etc/vault
+              readOnly: true
+            {{- end }}
+      containers:
+        - name: {{ $.Values.gateway.containerName }}
+          volumeMounts:
+            - name: credential-bridge-socket
+              mountPath: /run/openshell
+              subPath: openshell
+            - name: credential-bridge-gateway-api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        - name: credential-bridge-socket
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: credential-bridge-vault-token
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ $.Values.vault.auth.jwtAudience | quote }}
+                  expirationSeconds: 3600
+        # Restore in-cluster Kubernetes API access without sharing its JWT with the sidecar.
+        - name: credential-bridge-gateway-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        {{- include "bridge.storageVolumes" $ | nindent 8 }}
+        {{- if $caName }}
+        - name: credential-bridge-vault-ca
+          configMap:
+            name: {{ $caName | quote }}
+            items:
+              - key: {{ include "bridge.caKey" $ | quote }}
+                path: ca.crt
+        {{- end }}
+{{- end }}
+{{- end }}

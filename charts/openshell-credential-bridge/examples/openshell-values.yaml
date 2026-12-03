@@ -1,0 +1,13 @@
+# Values for deploy/helm/openshell at OpenShell v0.1.11.
+# Use one Gateway Pod; the Bridge SQLite file must not have multiple writers.
+replicaCount: 1
+autoscaling:
+  enabled: false
+gatewayConfig:
+  openshell.gateway:
+    credential_drivers:
+      - credential-bridge
+    default_credential_driver: credential-bridge
+  openshell.credential_drivers.credential-bridge:
+    transport: uds
+    socket_path: /run/openshell/credential-bridge.sock

@@ -1,0 +1,12 @@
+# OpenShell v0.1.11; merge into the gateway's existing configuration.
+[openshell]
+version = 2
+
+[openshell.gateway]
+credential_drivers = ["credential-bridge"]
+default_credential_driver = "credential-bridge"
+
+[openshell.credential_drivers.credential-bridge]
+transport = "uds"
+socket_path = "/run/openshell/credential-bridge.sock"
+# The Kubernetes native sidecar is started and probed before the Gateway.

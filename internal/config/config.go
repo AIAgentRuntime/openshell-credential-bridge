@@ -1,0 +1,343 @@
+// Package config loads the driver's explicit, strictly validated YAML configuration.
+package config
+
+import (
+	"errors"
+	"io"
+	"math"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/fourhu/openshell-credential-bridge/internal/backend"
+	"go.yaml.in/yaml/v3"
+)
+
+// Config contains only deployment configuration, never Vault credentials.
+type Config struct {
+	Vault   Vault   `yaml:"vault"`
+	Server  Server  `yaml:"server"`
+	Cache   Cache   `yaml:"cache"`
+	Storage Storage `yaml:"storage"`
+}
+
+type Vault struct {
+	Address         string           `yaml:"address"`
+	Namespace       string           `yaml:"namespace"`
+	AllowedPrefixes []backend.Prefix `yaml:"allowedPrefixes"`
+	Auth            Auth             `yaml:"auth"`
+	TLS             TLS              `yaml:"tls"`
+	Timeout         time.Duration    `yaml:"timeout"`
+	FailFast        bool             `yaml:"failFast"`
+	Retry           Retry            `yaml:"retry"`
+}
+
+// Retry bounds the shared authentication backoff, including jitter.
+type Retry struct {
+	InitialInterval time.Duration `yaml:"initialInterval"`
+	MaxInterval     time.Duration `yaml:"maxInterval"`
+	Multiplier      float64       `yaml:"multiplier"`
+	Jitter          float64       `yaml:"jitter"`
+}
+
+type Auth struct {
+	Method  string `yaml:"method"`
+	Mount   string `yaml:"mount"`
+	Role    string `yaml:"role"`
+	JWTPath string `yaml:"jwtPath"`
+}
+
+type TLS struct {
+	CAFile string `yaml:"caFile"`
+}
+
+type Server struct {
+	SocketPath     string `yaml:"socketPath"`
+	MetricsAddress string `yaml:"metricsAddress"`
+}
+
+type Cache struct {
+	TTL        time.Duration `yaml:"ttl"`
+	MaxEntries int           `yaml:"maxEntries"`
+}
+
+type Storage struct {
+	Backend      string     `yaml:"backend"`
+	AllowManaged bool       `yaml:"allowManaged"`
+	SQLite       SQLite     `yaml:"sqlite"`
+	Encryption   Encryption `yaml:"encryption"`
+}
+
+type SQLite struct {
+	Path string `yaml:"path"`
+}
+
+type Encryption struct {
+	KEKFile string `yaml:"kekFile"`
+	KEKID   string `yaml:"kekId"`
+}
+
+func defaults() Config {
+	return Config{
+		Vault: Vault{Timeout: 5 * time.Second,
+			Retry: Retry{InitialInterval: time.Second, MaxInterval: time.Minute, Multiplier: 2, Jitter: 0.2},
+			Auth: Auth{
+				Method: "kubernetes", Mount: "kubernetes",
+				JWTPath: "/var/run/secrets/kubernetes.io/serviceaccount/token",
+			}},
+		Server: Server{SocketPath: "/run/openshell/credential-bridge.sock", MetricsAddress: "127.0.0.1:9090"},
+		Cache:  Cache{TTL: time.Minute, MaxEntries: 256},
+		Storage: Storage{
+			Backend: "sqlite", SQLite: SQLite{Path: "/data/credentials.db"},
+			Encryption: Encryption{KEKFile: "/etc/credentials/kek", KEKID: "v1"},
+		},
+	}
+}
+
+// Load reads exactly one YAML document. Unknown fields and invalid values fail
+// closed; parser errors are redacted because YAML can contain accidental secrets.
+func Load(path string) (Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Config{}, errors.New("cannot open configuration")
+	}
+	defer f.Close()
+	var document yaml.Node
+	dec := yaml.NewDecoder(f)
+	if err := dec.Decode(&document); err != nil || len(document.Content) != 1 ||
+		!matchesSchema(document.Content[0], reflect.TypeOf(Config{})) {
+		return Config{}, errors.New("invalid configuration document")
+	}
+	cfg := defaults()
+	if err := document.Content[0].Decode(&cfg); err != nil {
+		return Config{}, errors.New("invalid configuration document")
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Config{}, errors.New("configuration must contain exactly one document")
+	}
+	if err := cfg.Validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// Validate checks a fully populated configuration; defaults are applied by Load.
+func (c Config) Validate() error {
+	if err := c.Vault.Validate(); err != nil {
+		return err
+	}
+	if !absoluteFile(c.Server.SocketPath) {
+		return errors.New("server.socketPath must be an absolute file path")
+	}
+	if c.Server.MetricsAddress != "" {
+		host, port, err := net.SplitHostPort(c.Server.MetricsAddress)
+		n, portErr := strconv.Atoi(port)
+		if err != nil || portErr != nil || n < 1 || n > 65535 || net.ParseIP(host) == nil {
+			return errors.New("server.metricsAddress must be an IP:port or empty to disable")
+		}
+	}
+	if c.Cache.TTL < 0 {
+		return errors.New("cache.ttl must not be negative")
+	}
+	if c.Cache.TTL > 0 && c.Cache.MaxEntries <= 0 {
+		return errors.New("cache.maxEntries must be positive when caching is enabled")
+	}
+	if c.Storage.Backend != "sqlite" {
+		return errors.New("storage.backend must be sqlite")
+	}
+	if !absoluteFile(c.Storage.SQLite.Path) || !absoluteFile(c.Storage.Encryption.KEKFile) {
+		return errors.New("storage.sqlite.path and storage.encryption.kekFile must be absolute file paths")
+	}
+	if c.Storage.SQLite.Path == c.Storage.Encryption.KEKFile || c.Storage.SQLite.Path == c.Server.SocketPath ||
+		c.Storage.Encryption.KEKFile == c.Server.SocketPath {
+		return errors.New("database, KEK and socket must use distinct paths")
+	}
+	if id := c.Storage.Encryption.KEKID; len(id) > 64 || !safePath(id) || strings.Contains(id, "/") {
+		return errors.New("storage.encryption.kekId must be a nonempty key identifier")
+	}
+	return nil
+}
+
+// Validate checks Vault configuration without consulting environment variables.
+func (v Vault) Validate() error {
+	u, err := url.Parse(v.Address)
+	if err != nil || u == nil || u.Opaque != "" || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(v.Address, "#") ||
+		(u.Path != "" && u.Path != "/") || u.RawPath != "" || strings.ContainsAny(v.Address, "\r\n\t ") {
+		return errors.New("vault.address must be an http(s) server URL without credentials, query, fragment or path")
+	}
+	if !validHost(u.Hostname()) || (strings.Contains(u.Host, "[") && net.ParseIP(u.Hostname()) == nil) {
+		return errors.New("vault.address has an invalid host")
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return errors.New("vault.address must use https")
+	}
+	if u.Scheme == "http" {
+		ip := net.ParseIP(u.Hostname())
+		if !strings.EqualFold(u.Hostname(), "localhost") && (ip == nil || !ip.IsLoopback()) {
+			return errors.New("unencrypted Vault connections are restricted to loopback")
+		}
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return errors.New("vault.address has an invalid port")
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return errors.New("vault.address has an invalid port")
+	}
+	if v.Namespace != "" && !safePath(v.Namespace) {
+		return errors.New("vault.namespace must be a safe relative path")
+	}
+	for _, scope := range v.AllowedPrefixes {
+		prefix, ok := strings.CutSuffix(scope.Prefix, "/")
+		if !safePath(scope.Mount) || strings.Contains(scope.Mount, "/") || !ok || !safePath(prefix) {
+			return errors.New("vault.allowedPrefixes requires a mount and a logical directory prefix ending in slash")
+		}
+	}
+	if v.Timeout <= 0 {
+		return errors.New("vault.timeout must be positive")
+	}
+	r := v.Retry
+	if r.InitialInterval <= 0 || r.MaxInterval < r.InitialInterval ||
+		math.IsNaN(r.Multiplier) || math.IsInf(r.Multiplier, 0) || r.Multiplier < 1 ||
+		math.IsNaN(r.Jitter) || math.IsInf(r.Jitter, 0) || r.Jitter < 0 || r.Jitter >= 1 {
+		return errors.New("vault.retry requires positive ordered intervals, finite multiplier >= 1 and jitter in [0,1)")
+	}
+	if v.Auth.Method != "kubernetes" {
+		return errors.New("vault.auth.method must be kubernetes")
+	}
+	if !safePath(v.Auth.Mount) {
+		return errors.New("vault.auth.mount must be a safe relative path")
+	}
+	if v.Auth.Role == "" || strings.TrimSpace(v.Auth.Role) != v.Auth.Role || strings.ContainsFunc(v.Auth.Role, unicode.IsControl) {
+		return errors.New("vault.auth.role is required and must not contain surrounding whitespace or control characters")
+	}
+	if !absoluteFile(v.Auth.JWTPath) {
+		return errors.New("vault.auth.jwtPath must be an absolute file path")
+	}
+	if v.TLS.CAFile != "" && !absoluteFile(v.TLS.CAFile) {
+		return errors.New("vault.tls.caFile must be an absolute file path")
+	}
+	return nil
+}
+
+func absoluteFile(s string) bool {
+	return filepath.IsAbs(s) && filepath.Clean(s) == s && s != string(filepath.Separator) && !strings.ContainsFunc(s, unicode.IsControl)
+}
+
+func asciiAlphaNumeric(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+}
+
+func pathRune(r rune) bool {
+	return asciiAlphaNumeric(r) || r == '-' || r == '_' || r == '.'
+}
+
+func safePath(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, component := range strings.Split(s, "/") {
+		if component == "" || component == "." || component == ".." {
+			return false
+		}
+		for _, r := range component {
+			if !pathRune(r) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Check node tags before decoding: YAML otherwise coerces floats into integers
+// and numbers/bools into strings. Deriving the schema from the structs also
+// rejects unknown fields, nulls, aliases and merge keys without a second parse.
+func matchesSchema(node *yaml.Node, typ reflect.Type) bool {
+	if typ.Kind() == reflect.Slice {
+		if node.Kind != yaml.SequenceNode {
+			return false
+		}
+		for _, child := range node.Content {
+			if !matchesSchema(child, typ.Elem()) {
+				return false
+			}
+		}
+		return true
+	}
+	if typ.Kind() == reflect.Struct {
+		if node.Kind != yaml.MappingNode {
+			return false
+		}
+		for i := 0; i < len(node.Content); i += 2 {
+			key, value := node.Content[i], node.Content[i+1]
+			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
+				return false
+			}
+			found := false
+			for j := range typ.NumField() {
+				field := typ.Field(j)
+				if field.Tag.Get("yaml") == key.Value {
+					if !matchesSchema(value, field.Type) {
+						return false
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	}
+	if node.Kind != yaml.ScalarNode {
+		return false
+	}
+	if typ.Kind() == reflect.String || typ == reflect.TypeOf(time.Duration(0)) {
+		return node.Tag == "!!str"
+	}
+	switch typ.Kind() {
+	case reflect.Int:
+		return node.Tag == "!!int"
+	case reflect.Bool:
+		return node.Tag == "!!bool"
+	case reflect.Float64:
+		return node.Tag == "!!float" || node.Tag == "!!int"
+	default:
+		return false
+	}
+}
+
+func hostRune(r rune) bool {
+	return asciiAlphaNumeric(r) || r == '-'
+}
+
+func validHost(host string) bool {
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !hostRune(r) {
+				return false
+			}
+		}
+	}
+	return true
+}

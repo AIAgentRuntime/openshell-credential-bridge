@@ -1,0 +1,51 @@
+# Apply once, before starting the Gateway, then delete the completed Job.
+# Use the same namespace, image, ConfigMap, PVC, Secret, and fsGroup as the sidecar.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: credential-bridge-init-storage
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: init-storage
+          image: docker.io/joe4hu/openshell-credential-bridge:<VERSION>
+          args: ["--config", "/etc/openshell/credential-bridge.yaml", "--init-storage"]
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/openshell
+              readOnly: true
+            - name: data
+              mountPath: /data
+            - name: kek
+              mountPath: /etc/credentials
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: credential-bridge-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: tenant-a-bridge-data
+        - name: kek
+          secret:
+            secretName: tenant-a-bridge-kek
+            defaultMode: 0440
+            items:
+              - key: kek
+                path: kek

@@ -1,0 +1,43 @@
+name: Feature request
+description: Propose a change to the OpenShell Credential Bridge.
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The Bridge reads Vault KV v2 and stores only references and encrypted managed credentials in SQLite.
+        Do not include credentials, tokens, JWTs, secret values, or unredacted configuration or logs. Report security issues through [SECURITY.md](https://github.com/fourhu/openshell-credential-bridge/blob/HEAD/SECURITY.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the user need using synthetic examples.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior and alternatives
+      description: Explain the desired outcome and alternatives considered.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Driver and OpenShell versions
+      description: Include versions relevant to your proposal. The current OpenShell compatibility target is v0.1.11.
+      placeholder: Driver commit or version; OpenShell v0.1.11
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility-security
+    attributes:
+      label: Compatibility and security considerations
+      description: Note effects on read-only access, authorization, caching, logging, and existing deployments. Do not disclose vulnerabilities here.
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety check
+      options:
+        - label: This request contains no credentials, secret values, or unredacted sensitive data.
+          required: true

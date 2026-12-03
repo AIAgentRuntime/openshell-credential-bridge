@@ -1,0 +1,77 @@
+package driver
+
+import (
+	"testing"
+
+	model "github.com/fourhu/openshell-credential-bridge/gen/datamodel/v1"
+	"github.com/fourhu/openshell-credential-bridge/internal/backend"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestReference(t *testing.T) {
+	t.Parallel()
+	valid := map[string]backend.Reference{
+		"hcv:secret/data/teams/team-a/ado/user1#pat": {Mount: "secret", Path: "teams/team-a/ado/user1", Key: "pat"},
+		"hcv:kv/data/new-path#new_key":               {Mount: "kv", Path: "new-path", Key: "new_key"},
+		"hcv:kv/data/a.b/c-d#client.secret":          {Mount: "kv", Path: "a.b/c-d", Key: "client.secret"},
+		"hcv:kv/data/data/app#token":                 {Mount: "kv", Path: "data/app", Key: "token"},
+	}
+	for s, want := range valid {
+		t.Run(s, func(t *testing.T) {
+			got, err := ParseReference(s)
+			if err != nil || got != want {
+				t.Fatalf("ParseReference = %v, %v; want %v", got, err, want)
+			}
+		})
+	}
+	invalid := []string{
+		"", "raw-token", "hcv:", "hcv:/data/p#k", "hcv:secret/a#k",
+		"hcv:secret/data#k", "hcv:secret/data/#k", "hcv:secret/metadata/p#k",
+		"hcv:secret/data/a#", "hcv:secret/data/a#k#x", "hcv:secret/data/a/../b#k",
+		"hcv:secret/data/./a#k", "hcv:secret/data//a#k", "hcv:secret/data/a/#k",
+		"hcv:secret/data/a%2fb#k", "hcv:secret/data/a?version=1#k",
+		"hcv:https://vault/data/p#k", "hcv:secret/data/a#nested/key",
+		"hcv:secret/data/a#k\n", " hcv:secret/data/a#k", "hcv:secret/data/a\\b#k",
+	}
+	for _, s := range invalid {
+		t.Run("reject/"+s, func(t *testing.T) {
+			if _, err := ParseReference(s); status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("code=%v", status.Code(err))
+			}
+		})
+	}
+}
+
+func TestHandleBinding(t *testing.T) {
+	t.Parallel()
+	d := testDriver(t, nil, true)
+	o := rpcOwner("tenant", "uuid", "provider", "API_KEY")
+	h := stored(t, d, "API_KEY", "managed-value").Handle
+	if key, err := d.parseHandle(h, o); err != nil || key.ID == "" {
+		t.Fatalf("roundtrip failed: %v", err)
+	}
+	for _, field := range []string{"workspace", "id", "provider", "key"} {
+		t.Run(field, func(t *testing.T) {
+			other := o
+			switch field {
+			case "workspace":
+				other.Workspace = "other"
+			case "id":
+				other.ProviderID = "other"
+			case "provider":
+				other.Provider = "other"
+			case "key":
+				other.CredentialKey = "OTHER"
+			}
+			if _, err := d.parseHandle(h, other); status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("code=%v", status.Code(err))
+			}
+		})
+	}
+	for _, bad := range []*model.CredentialHandle{nil, {Driver: "other", Handle: h.Handle}, {Driver: Name, Handle: "hcv1:obsolete"}, {Driver: Name, Handle: "db:v2:unsupported"}} {
+		if _, err := d.parseHandle(bad, o); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("invalid handle code=%v", status.Code(err))
+		}
+	}
+}

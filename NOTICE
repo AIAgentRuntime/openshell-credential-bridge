@@ -1,0 +1,13 @@
+openshell-credential-bridge
+
+This project is distributed under the Apache License, Version 2.0.
+
+The OpenShell protocol definitions in proto/ and their generated Go bindings
+in gen/ originate from https://github.com/ai-openshell/openshell.
+See proto/UPSTREAM for the source revision and proto/LICENSE for its license.
+
+Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+The upstream license also carries this notice:
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+These attributions do not imply endorsement by NVIDIA or other upstream authors.

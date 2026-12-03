@@ -1,0 +1,11 @@
+{{- if .Values.vault.tls.caPEM }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "bridge.caConfigMapName" . }}
+  labels:
+    {{- include "bridge.labels" . | nindent 4 }}
+data:
+  ca.crt: |
+    {{- .Values.vault.tls.caPEM | nindent 4 }}
+{{- end }}

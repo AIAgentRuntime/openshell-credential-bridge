@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Release checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+
+  build:
+    name: Build release artifact
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      digest: ${{ steps.image.outputs.digest }}
+      archive-sha256: ${{ steps.archive.outputs.sha256 }}
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require protected tag to match VERSION
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          if [[ "$REF_PROTECTED" != true ]]; then
+            echo 'Release tags must be protected by a GitHub tag ruleset.' >&2
+            exit 1
+          fi
+          make release-check
+          echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4
+        with:
+          cache-image: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          cache-binary: false
+      - name: Export multiarchitecture image with attestations
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          pull: true
+          no-cache: true
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            REVISION=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          provenance: mode=max
+          sbom: true
+      - name: Hash exported artifact
+        id: archive
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          archive_sha256="$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d ' ' -f 1)"
+          echo "sha256=$archive_sha256" >> "$GITHUB_OUTPUT"
+          {
+            printf '## Unpublished release artifact\n\n'
+            printf 'Archive SHA-256: `%s`\n\n' "$archive_sha256"
+            printf 'OCI index digest: `%s`\n' "$IMAGE_DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-image
+          path: ${{ runner.temp }}/image.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish and sign image
+    if: github.repository == 'fourhu/openshell-credential-bridge'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      id-token: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      EXPECTED_DIGEST: ${{ needs.build.outputs.digest }}
+      ARCHIVE_SHA256: ${{ needs.build.outputs.archive-sha256 }}
+      IMAGE: docker.io/joe4hu/openshell-credential-bridge
+    steps:
+      # No checkout and no project code executes in this privileged job.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-image
+          path: ${{ runner.temp }}/release-image
+      - name: Install OCI transfer client
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends skopeo
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+      - name: Verify prebuilt archive before authentication
+        run: |
+          cd "$RUNNER_TEMP/release-image"
+          printf '%s  image.tar\n' "$ARCHIVE_SHA256" | sha256sum --check --strict
+          skopeo inspect --raw "oci-archive:$PWD/image.tar" > "$RUNNER_TEMP/manifest.json"
+          digest="sha256:$(sha256sum "$RUNNER_TEMP/manifest.json" | cut -d ' ' -f 1)"
+          test "$digest" = "$EXPECTED_DIGEST"
+          jq -e '
+            .mediaType == "application/vnd.oci.image.index.v1+json" and
+            ([.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]) and
+            ([.manifests[] | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest")] | length == 2)
+          ' "$RUNNER_TEMP/manifest.json"
+      - name: Authenticate to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-auth"
+          mkdir -p "$DOCKER_CONFIG"
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+          printf 'DOCKER_CONFIG=%s\n' "$DOCKER_CONFIG" >> "$GITHUB_ENV"
+      - name: Publish without replacing an existing version
+        run: |
+          authfile="$DOCKER_CONFIG/config.json"
+          if skopeo inspect --authfile "$authfile" --raw "docker://$IMAGE:$VERSION" \
+            > "$RUNNER_TEMP/existing-manifest.json" 2> "$RUNNER_TEMP/inspect-error"; then
+            existing="sha256:$(sha256sum "$RUNNER_TEMP/existing-manifest.json" | cut -d ' ' -f 1)"
+            if [[ "$existing" != "$EXPECTED_DIGEST" ]]; then
+              echo 'The version tag already exists with different content; publish a new version instead.' >&2
+              exit 1
+            fi
+            echo 'The identical image is already published; continuing with signing.'
+          elif grep -Eq 'manifest unknown|name unknown' "$RUNNER_TEMP/inspect-error"; then
+            skopeo copy --all --preserve-digests --authfile "$authfile" \
+              --digestfile "$RUNNER_TEMP/published-digest" \
+              "oci-archive:$RUNNER_TEMP/release-image/image.tar" "docker://$IMAGE:$VERSION"
+            test "$(cat "$RUNNER_TEMP/published-digest")" = "$EXPECTED_DIGEST"
+          else
+            cat "$RUNNER_TEMP/inspect-error" >&2
+            exit 1
+          fi
+      - name: Sign and verify the immutable index digest
+        run: |
+          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF"
+          cosign sign --yes "$IMAGE@$EXPECTED_DIGEST"
+          cosign verify \
+            --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$IMAGE@$EXPECTED_DIGEST"
+          {
+            printf '## Published image\n\n`%s:%s`\n\n' "$IMAGE" "$VERSION"
+            printf 'Pin deployments to `%s@%s`.\n\n' "$IMAGE" "$EXPECTED_DIGEST"
+            printf 'Includes linux/amd64, linux/arm64, SBOM and provenance. No floating tags were changed.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove registry credentials
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/docker-auth"

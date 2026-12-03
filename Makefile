@@ -1,0 +1,34 @@
+PACKAGES := ./internal/cache ./internal/config ./internal/crypto ./internal/driver ./internal/observe ./internal/server ./internal/storage/gormstore ./internal/vault
+MODULE := github.com/fourhu/openshell-credential-bridge
+PROTO_MAP := credential_driver:credentials datamodel:datamodel extension:extension options:options
+VERSION ?= $(shell cat VERSION)
+LDFLAGS := -s -w -X $(MODULE)/internal/driver.Version=$(VERSION)
+
+.PHONY: build check lint fmt fmt-check security release-check test test-integration generate chart-check
+build:
+	CGO_ENABLED=1 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/openshell-credential-bridge ./cmd/driver
+check:
+	go vet ./cmd/driver $(PACKAGES)
+lint:
+	golangci-lint run ./cmd/driver $(PACKAGES)
+fmt:
+	gofmt -w cmd internal tests gen
+fmt-check:
+	@test -z "$$(gofmt -l cmd internal tests gen)" || { gofmt -l cmd internal tests gen; exit 1; }
+security:
+	govulncheck ./cmd/driver $(PACKAGES)
+release-check:
+	bash scripts/check-release.sh
+test:
+	go test -race -count=1 ./cmd/driver $(PACKAGES)
+test-integration:
+	go test -race -count=1 -tags=integration ./tests
+generate:
+	protoc -I proto --go_out=. --go_opt=module=$(MODULE) --go-grpc_out=. --go-grpc_opt=module=$(MODULE) $(foreach pair,$(PROTO_MAP),--go_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1 --go-grpc_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1) proto/*.proto
+chart-check:
+	helm lint charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml >/dev/null
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set storage.initialize=true --show-only templates/init-storage-job.yaml >/dev/null
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set storage.persistence.storageClass=fast-ssd --show-only templates/pvc.yaml | grep -q 'storageClassName: "fast-ssd"'
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set storage.existingClaim=tenant-a-bridge-data --show-only templates/pvc.yaml 2>&1 | grep -q 'could not find template'
+	bash -n charts/openshell-credential-bridge/post-renderer/inject-sidecar.sh

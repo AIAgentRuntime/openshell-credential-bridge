@@ -1,0 +1,135 @@
+# Strategic-merge patch for a single-replica Deployment. Keep the existing
+# Gateway ServiceAccount, TLS, storage, probes, and RBAC. Merge gateway.toml
+# into the mounted Gateway config and disable autoscaling before applying.
+spec:
+  replicas: 1
+  strategy:
+    $patch: replace
+    type: Recreate
+  template:
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1000 # Match the Gateway Pod and the bootstrap Job.
+      initContainers:
+        - name: credential-bridge-socket-setup
+          image: &bridgeImage docker.io/joe4hu/openshell-credential-bridge:<VERSION> # Use a verified tag or digest.
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec", "mkdir -p /socket/openshell; chmod 2750 /socket/openshell"]
+          securityContext: &bridgeSecurity
+            runAsUser: 65532
+            runAsGroup: 65532
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: credential-bridge-socket
+              mountPath: /socket
+        - name: credential-bridge
+          image: *bridgeImage
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          args: ["--config", "/etc/openshell/credential-bridge.yaml"]
+          startupProbe:
+            exec:
+              command: &bridgeProbe ["/openshell-credential-bridge", "--probe-socket", "/run/openshell/credential-bridge.sock"]
+            periodSeconds: 1
+            timeoutSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: *bridgeProbe
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: *bridgeProbe
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext: *bridgeSecurity
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: "1"
+              memory: 128Mi
+          volumeMounts:
+            - name: credential-bridge-socket
+              mountPath: /run/openshell
+              subPath: openshell
+            - name: credential-bridge-vault-token
+              mountPath: /var/run/secrets/credential-bridge
+              readOnly: true
+            - name: credential-bridge-config
+              mountPath: /etc/openshell
+              readOnly: true
+            - name: credential-bridge-data
+              mountPath: /data
+            - name: credential-bridge-kek
+              mountPath: /etc/credentials
+              readOnly: true
+            - name: credential-bridge-vault-ca
+              mountPath: /etc/vault
+              readOnly: true
+      containers:
+        - name: openshell-gateway # Match the existing Gateway container name.
+          volumeMounts:
+            - name: credential-bridge-socket
+              mountPath: /run/openshell
+              subPath: openshell
+            - name: credential-bridge-gateway-api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+      volumes:
+        - name: credential-bridge-socket
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: credential-bridge-vault-token
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: vault # Must match the Vault Kubernetes auth role.
+                  expirationSeconds: 3600
+        - name: credential-bridge-gateway-api
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+        - name: credential-bridge-config
+          configMap:
+            name: credential-bridge-config
+        - name: credential-bridge-data
+          persistentVolumeClaim:
+            claimName: tenant-a-bridge-data
+        - name: credential-bridge-kek
+          secret:
+            secretName: tenant-a-bridge-kek
+            defaultMode: 0440
+            items:
+              - key: kek
+                path: kek
+        - name: credential-bridge-vault-ca
+          configMap:
+            name: vault-ca
+            items:
+              - key: ca.crt
+                path: ca.crt

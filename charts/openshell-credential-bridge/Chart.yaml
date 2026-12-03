@@ -1,0 +1,10 @@
+apiVersion: v2
+name: openshell-credential-bridge
+description: Vault KV v2 and encrypted SQLite credentials for OpenShell Gateway
+type: application
+version: 0.2.0
+appVersion: "0.2.0"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/fourhu/openshell-credential-bridge
+sources:
+  - https://github.com/fourhu/openshell-credential-bridge

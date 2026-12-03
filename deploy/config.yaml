@@ -1,0 +1,34 @@
+vault:
+  address: https://vault.example.com:8200
+  namespace: "" # Enterprise: engineering/team-a
+  allowedPrefixes:
+    - mount: secret
+      prefix: tenant-a/
+  auth:
+    method: kubernetes
+    mount: kubernetes
+    role: team-a-openshell
+    jwtPath: /var/run/secrets/credential-bridge/token
+  tls:
+    caFile: /etc/vault/ca.crt
+  timeout: 5s
+  failFast: false
+  retry:
+    initialInterval: 1s
+    maxInterval: 60s
+    multiplier: 2
+    jitter: 0.2
+server:
+  socketPath: /run/openshell/credential-bridge.sock
+  metricsAddress: "127.0.0.1:9091"
+cache:
+  ttl: 60s
+  maxEntries: 256
+storage:
+  backend: sqlite
+  allowManaged: true # Explicit opt-in for Gateway-generated credentials.
+  sqlite:
+    path: /data/credentials.db
+  encryption:
+    kekFile: /etc/credentials/kek # Exactly 32 raw bytes.
+    kekId: v1

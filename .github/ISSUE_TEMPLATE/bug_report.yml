@@ -1,0 +1,57 @@
+name: Bug report
+description: Report a reproducible, non-security defect in the credential driver.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report vulnerabilities here. Follow [SECURITY.md](https://github.com/fourhu/openshell-credential-bridge/blob/HEAD/SECURITY.md).
+        Never include credentials, Vault tokens, service-account JWTs, secret values, or unredacted configuration or logs. Use synthetic data and redact sensitive paths and references.
+  - type: input
+    id: driver-version
+    attributes:
+      label: Driver version or commit
+      description: Include the image tag and digest if using a container.
+    validations:
+      required: true
+  - type: input
+    id: openshell-version
+    attributes:
+      label: OpenShell version
+      description: The current compatibility target is v0.1.11. State your actual version.
+      placeholder: v0.1.11
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS and architecture, Go version if built locally, Vault version and edition, and deployment type. Do not include endpoints or credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Give minimal steps with synthetic references and credentials only.
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or configuration
+      description: Optional. Remove tokens, JWTs, secret values, internal endpoints, handles, references, and identifying paths before posting.
+      render: text
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety check
+      options:
+        - label: This is not a vulnerability report and contains no credentials or unredacted sensitive data.
+          required: true

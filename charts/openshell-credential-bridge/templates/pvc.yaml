@@ -1,0 +1,20 @@
+{{- if and (not .Values.storage.existingClaim) (not .Values.render.gatewayPatch) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "bridge.claimName" . }}
+  labels:
+    {{- include "bridge.labels" . | nindent 4 }}
+  annotations:
+    # The encrypted credential database must survive `helm uninstall`.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    {{- toYaml .Values.storage.persistence.accessModes | nindent 4 }}
+  {{- if .Values.storage.persistence.storageClass }}
+  storageClassName: {{ if eq .Values.storage.persistence.storageClass "-" }}""{{ else }}{{ .Values.storage.persistence.storageClass | quote }}{{ end }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.storage.persistence.size | quote }}
+{{- end }}

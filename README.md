@@ -1,0 +1,79 @@
+# OpenShell Credential Bridge
+
+[![CI](https://github.com/fourhu/openshell-credential-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/fourhu/openshell-credential-bridge/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+
+The OpenShell Credential Bridge is an external credential driver for [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/tree/v0.1.11). It reads existing HashiCorp Vault KV v2 secrets by reference and stores OpenShell-managed credentials, such as sandbox SSH host keys, encrypted in a tenant-specific SQLite database. The Gateway uses one driver, `credential-bridge`, over a Unix socket.
+
+## Use a Vault reference
+
+```sh
+openshell provider create --name ado-user1 --type azure-devops \
+  --credential 'ADO_ACCESS_TOKEN=hcv:secret/data/tenant-a/ado/user1#pat'
+```
+
+The imported provider profile must declare `ADO_ACCESS_TOKEN`. Use `hcv:<mount>/data/<logical-path>#<key>`: copy the Vault KV v2 data path without `/v1/`, then append `#` and the name of a top-level string field. Include `data/` in the reference, not in the allowlist's logical `prefix`. Missing `data/`, `metadata/` routes, and disallowed paths are rejected rather than stored as regular credentials.
+
+The Bridge stores the reference metadata and returns an opaque handle without reading Vault. Resolve reads Vault on demand or uses an unexpired in-memory entry; values fetched from Vault never enter SQLite. Deleting a reference does not delete the Vault secret. The Bridge does not push changes into running sandboxes.
+
+## Deploy
+
+Follow the [Helm chart guide](charts/openshell-credential-bridge/README.md) for prerequisites and commands. Use one active Gateway replica with a tenant-specific PVC (existing, or created by the chart with a configurable StorageClass), a stable 32-byte raw KEK in an existing Secret, and a Vault role bound to the Gateway Pod's namespace, ServiceAccount and Vault token audience. The Bridge is a native sidecar. Its startup probe negotiates over `/run/openshell/credential-bridge.sock` before the Gateway starts. The Vault-audience token, SQLite volume and KEK are mounted in the Bridge, not in the Gateway or sandboxes; the Gateway retains its own API and peer access.
+
+Initialize a **new** database explicitly using the chart's optional Job, or run [`deploy/init-storage-job.yaml`](deploy/init-storage-job.yaml) once when using the raw deployment. The Job runs `--init-storage` without contacting Vault. Disable or delete the Job when bootstrap succeeds, before starting the Gateway. Normal startup will not create a missing database and refuses the wrong KEK. If the database or KEK is lost, restore the matching backups; do not initialize a replacement for a running tenant. This is a new storage owner, not an in-place migration: do not point a Gateway with existing handles at it.
+
+For a raw Deployment, prepare the tenant PVC and KEK Secret, set the published Bridge image in both manifests, and create the configuration ConfigMap in the Gateway namespace from the edited [`deploy/config.yaml`](deploy/config.yaml):
+
+```sh
+kubectl -n openshell create configmap credential-bridge-config \
+  --from-file=credential-bridge.yaml=deploy/config.yaml
+```
+
+Supply `vault-ca` with `ca.crt`, or remove its mount and `vault.tls` from the sample to use system roots. Run and remove the bootstrap Job, merge [`deploy/gateway.toml`](deploy/gateway.toml) into the Gateway configuration, and merge [`deploy/sidecar-patch.yaml`](deploy/sidecar-patch.yaml) into the existing Deployment. Preserve the Gateway's existing requirements, including RBAC, TLS and its own database. The patch disables automatic token mounting and replaces only the Gateway's Kubernetes API token mount, so any custom containers that depend on automatic mounting need their own explicit projection. Keep Gateway autoscaling off.
+
+Images are published to `docker.io/joe4hu/openshell-credential-bridge` for `linux/amd64` and `linux/arm64`. Use a verified version or digest; `VERSION` is not evidence of publication. See [Releasing](docs/releasing.md).
+
+## Configure
+
+Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration reference. In Kubernetes it is mounted at `/etc/openshell/credential-bridge.yaml`. The YAML parser rejects unknown fields.
+
+| Setting | What to configure |
+| --- | --- |
+| `vault.address`, `vault.namespace` | Vault HTTPS URL; leave namespace empty for Community Vault. |
+| `vault.allowedPrefixes` | Allowed mount and logical path prefix pairs, for example `{mount: secret, prefix: tenant-a/}`. Match the Vault role's read ACL. |
+| `vault.auth`, `vault.tls` | Kubernetes auth mount, role and projected JWT path; optional CA file, otherwise system roots. |
+| `vault.failFast` | `false` by default: serve SQLite without Vault and retry authentication in the background. `true`: require Vault authentication before exposing the socket. |
+| `cache.ttl`, `cache.maxEntries` | Bounded in-memory cache of Vault reads. `ttl: 0s` disables it; expired entries are never used. |
+| `storage.backend`, `storage.sqlite.path` | `sqlite` and the database file on the tenant PVC. |
+| `storage.allowManaged` | Defaults to `false`. Explicitly set it to `true` to support ordinary Gateway writes, including sandbox SSH and refresh material. |
+| `storage.encryption.kekFile`, `kekId` | Read-only file containing exactly 32 raw bytes (no newline, hex, or base64 text) and its stable key ID. |
+| `server.socketPath`, `server.metricsAddress` | Private Unix socket and optional HTTP `/metrics` listener. The deployment examples bind metrics to `127.0.0.1:9091` to avoid the Gateway's port. |
+
+The Vault role needs KV v2 `read` on the selected data paths and the normal token maintenance permissions; it needs no KV list, write, or watch privileges. Submit business credentials as references. With managed writes enabled, the Bridge cannot tell whether an ordinary string was originally read from Vault. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).
+
+## Develop
+
+Install Go 1.26.11 or a later 1.26 patch, GNU Make, and a C compiler for CGO SQLite. Helm is needed for chart checks.
+
+```sh
+make build
+bin/openshell-credential-bridge --version
+make test
+make test-integration
+make chart-check
+```
+
+For a local run, edit a copy of `deploy/config.yaml` with the Vault settings, JWT and KEK file paths, and a writable SQLite location. Use a private socket directory:
+
+```sh
+socket_dir="$(mktemp -d)"
+bin/openshell-credential-bridge --config ./bridge-local.yaml --init-storage
+bin/openshell-credential-bridge --config ./bridge-local.yaml \
+  --bind-socket "$socket_dir/credential-bridge.sock"
+# From another shell (use the same socket path):
+# bin/openshell-credential-bridge --probe-socket "$socket_dir/credential-bridge.sock"
+```
+
+The probe negotiates the protocol without resolving credentials or contacting Vault. Local integration tests do not establish live Kubernetes/Gateway/Vault acceptance. The vendored protocol and Go bindings target v0.1.11; provenance is recorded in [`proto/UPSTREAM`](proto/UPSTREAM). To regenerate the bindings, install `protoc`, `protoc-gen-go`, and `protoc-gen-go-grpc`, then run `make generate`.
+
+See [Contributing](CONTRIBUTING.md), [Changelog](CHANGELOG.md), and [Code of Conduct](CODE_OF_CONDUCT.md). The project is licensed under [Apache-2.0](LICENSE); see [NOTICE](NOTICE) for upstream attribution.

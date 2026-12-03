@@ -1,0 +1,8 @@
+Repository: https://github.com/ai-openshell/openshell
+Tag: v0.1.11
+Commit: 2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2
+Files: credential_driver.proto datamodel.proto extension.proto options.proto
+Source: https://github.com/ai-openshell/openshell/tree/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/proto
+License: Apache-2.0 (see LICENSE)
+Sources are unmodified. Go package mapping is supplied by Makefile.
+Generated bindings are checked in; protoc is not required to build.

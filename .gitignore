@@ -1,0 +1,40 @@
+# Build output
+/bin/
+/dist/
+*.tgz
+*.test
+*.exe
+*.out
+*.prof
+
+# Coverage
+/coverage/
+/coverage.out
+
+# Local runtime files and secrets
+*.sock
+*.log
+.env*
+*.key
+*.jwt
+*.pem
+*.db
+*.db-shm
+*.db-wal
+
+# Temporary and scratch files
+/tmp/
+*.tmp
+*.bak
+*.orig
+*.rej
+*.swp
+
+# Editors, OS, and local agent state
+.DS_Store
+.idea/
+.vscode/
+.omp/
+.claude/
+go.work
+go.work.sum

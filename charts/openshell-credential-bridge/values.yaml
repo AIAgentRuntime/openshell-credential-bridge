@@ -1,0 +1,93 @@
+nameOverride: ""
+fullnameOverride: ""
+
+vault:
+  # -- REQUIRED. Vault address, for example https://vault.example.com:8200.
+  address: ""
+  # -- Vault Enterprise namespace. Empty for Community Edition.
+  namespace: ""
+  # -- Allowed Vault KV v2 mounts and logical path prefixes; no matches by default.
+  allowedPrefixes: []
+  auth:
+    # -- Kubernetes auth mount path.
+    mount: kubernetes
+    # -- REQUIRED. Existing Vault Kubernetes auth role.
+    role: ""
+    # -- Audience configured on the existing Vault role, not the Kubernetes API audience.
+    jwtAudience: vault
+  tls:
+    # -- Existing ConfigMap holding a private Vault CA bundle. Empty uses the
+    # image's system roots unless caPEM is set.
+    existingConfigMap: ""
+    # -- Key in existingConfigMap that holds the CA bundle.
+    key: ca.crt
+    # -- Inline PEM CA bundle. The chart creates a ConfigMap from it and it
+    # takes precedence over existingConfigMap.
+    caPEM: ""
+  timeout: 5s
+  # -- true: exit before creating the socket when the initial Vault
+  # authentication fails. false: serve the socket and retry in the background.
+  failFast: false
+  retry:
+    initialInterval: 1s
+    maxInterval: 60s
+    multiplier: 2
+    jitter: 0.2
+
+cache:
+  # -- 0s disables caching. Expired values are never served.
+  ttl: 60s
+  maxEntries: 256
+
+storage:
+  # -- Existing tenant-specific PVC. Empty: the chart creates `<fullname>-data`
+  # from `persistence` below and keeps it on `helm uninstall`.
+  existingClaim: ""
+  # -- Settings for the chart-created PVC; ignored when existingClaim is set.
+  persistence:
+    # -- StorageClass name. Empty uses the cluster default class; "-" sets
+    # storageClassName "" to disable dynamic provisioning. Immutable after creation.
+    storageClass: ""
+    # -- Requested capacity; the SQLite database is small.
+    size: 1Gi
+    # -- Prefer ReadWriteOncePod if the CSI driver supports it.
+    accessModes: [ReadWriteOnce]
+  # -- Set true only to create the offline bootstrap Job for a new PVC.
+  initialize: false
+  # -- Explicit opt-in for persisting non-reference credentials.
+  allowManaged: false
+  encryption:
+    # -- Existing Secret; its named item must contain exactly 32 raw bytes.
+    existingSecret: ""
+    secretKey: kek
+    kekId: v1
+
+driver:
+  image:
+    repository: docker.io/joe4hu/openshell-credential-bridge
+    # -- Defaults to the chart appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  # -- Prometheus listener inside the Pod network namespace. Empty disables it.
+  metricsAddress: "127.0.0.1:9091"
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: "1"
+      memory: 128Mi
+
+gateway:
+  # -- Name of the Gateway Deployment or StatefulSet to patch.
+  workloadName: openshell
+  # -- Name of the Gateway container that receives the socket mount.
+  containerName: openshell-gateway
+  # -- Leave unset to preserve the existing Gateway Pod fsGroup (upstream defaults to 1000).
+  # Set it to match a customized Gateway group for SQLite bootstrap and restarts.
+  fsGroup: null
+
+render:
+  # -- Render the Gateway Pod patch. Used only by post-renderer/inject-sidecar.sh
+  # through `helm template`; never enable it on install.
+  gatewayPatch: false
