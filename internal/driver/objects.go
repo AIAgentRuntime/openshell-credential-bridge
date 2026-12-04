@@ -85,7 +85,7 @@ func (d *Driver) parseHandle(h *model.CredentialHandle, o storage.Owner) (storag
 	}
 	for i := range len(id) {
 		c := id[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return storage.Key{}, invalid
 		}
 	}
@@ -143,9 +143,9 @@ func (d *Driver) put(ctx context.Context, key storage.Key, o storage.Owner, ref 
 }
 
 func (d *Driver) decode(obj storage.Object) (string, error) {
-	if obj.Key.ObjectType == storage.TypeReference {
+	if obj.ObjectType == storage.TypeReference {
 		var ref referencePayload
-		if err := json.Unmarshal(obj.Payload, &ref); err != nil || ref.Version != 1 || ref.ID != obj.Key.ID ||
+		if err := json.Unmarshal(obj.Payload, &ref); err != nil || ref.Version != 1 || ref.ID != obj.ID ||
 			!hmac.Equal(ref.Tag, d.referenceTag(obj.Key, obj.Owner, ref)) {
 			return "", status.Error(codes.DataLoss, "invalid stored Vault reference")
 		}
