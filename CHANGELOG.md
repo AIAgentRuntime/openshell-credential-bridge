@@ -6,6 +6,12 @@ not an announcement of a published release.
 
 ## [Unreleased]
 
+## [0.3.3]
+
+### Fixed
+
+- Omit the Vault namespace from global health probes while retaining it for authentication and KV reads.
+
 ## [0.3.1]
 
 ### Added
