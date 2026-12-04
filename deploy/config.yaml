@@ -19,6 +19,7 @@ vault:
     multiplier: 2
     jitter: 0.2
 server:
+  logLevel: info # Set debug to include successful Vault requests and cache statistics.
   socketPath: /run/openshell/credential-bridge.sock
   metricsAddress: "127.0.0.1:9091"
 cache:

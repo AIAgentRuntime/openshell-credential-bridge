@@ -3,6 +3,7 @@ package vault
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -80,7 +81,9 @@ func (c *Client) maintain(ctx, callerCtx context.Context, invalid *tokenState, p
 		now := c.now()
 		if c.lastAuthErr != nil && now.Before(c.nextAttempt) {
 			err := c.lastAuthErr
+			delay := c.nextAttempt.Sub(now)
 			c.mu.Unlock()
+			c.observer.Log().DebugContext(ctx, "vault retry cooldown", "category", failureCategory(err), "retry_in", delay)
 			return nil, err
 		}
 		state := c.state
@@ -117,13 +120,13 @@ func (c *Client) maintain(ctx, callerCtx context.Context, invalid *tokenState, p
 			if errors.Is(err, backend.ErrTransient) && c.denial != nil {
 				// Only successful recovery may clear an observed denial,
 				// including across intervening non-transient failures.
-				err = c.denial
+				err = diagnosticCause(err, c.denial)
 			}
 			if state != nil && state.invalidated.Load() {
 				if err != nil && errors.Is(err, backend.ErrTransient) {
 					// A known invalid token cannot authorize stale fallback just
 					// because the subsequent login encounters an outage.
-					err = backend.ErrUnauthenticated
+					err = diagnosticCause(err, backend.ErrUnauthenticated)
 				} else if err == nil && !forceLogin && refreshed.sdk.Token() == state.sdk.Token() {
 					// A concurrent read rejected this token during renewal or
 					// probing. Do not republish the same rejected credential.
@@ -132,7 +135,7 @@ func (c *Client) maintain(ctx, callerCtx context.Context, invalid *tokenState, p
 				}
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
-				err = backend.ErrTransient
+				err = diagnosticCause(err, backend.ErrTransient)
 			}
 			if refreshed != nil {
 				c.state = refreshed
@@ -155,20 +158,40 @@ func (c *Client) maintain(ctx, callerCtx context.Context, invalid *tokenState, p
 	}
 }
 
-func (c *Client) health(ctx context.Context, state *tokenState) error {
+func (c *Client) health(ctx context.Context, state *tokenState) (err error) {
+	start := time.Now()
+	defer func() { c.logOperation(ctx, "health", start, err) }()
+	ctx = operationContext(ctx, "health")
 	health, err := state.sdk.Sys().HealthWithContext(ctx)
 	if err != nil {
-		classified := classify(err, false)
-		if errors.Is(classified, backend.ErrNotFound) {
+		failure := diagnosticFailure(ctx, err, "health", false)
+		if errors.Is(failure, backend.ErrNotFound) {
 			// A missing system endpoint says nothing about secret existence.
-			return backend.ErrUnavailable
+			return diagnosticCause(failure, backend.ErrUnavailable)
 		}
-		return classified
+		return failure
 	}
 	if health == nil || !health.Initialized || health.Sealed ||
 		(health.RemovedFromCluster != nil && *health.RemovedFromCluster) ||
 		(health.HAConnectionHealthy != nil && !*health.HAConnectionHealthy) {
-		return backend.ErrUnavailable
+		reason := "missing_health_response"
+		if health != nil {
+			switch {
+			case !health.Initialized:
+				reason = "uninitialized"
+			case health.Sealed:
+				reason = "sealed"
+			case health.RemovedFromCluster != nil && *health.RemovedFromCluster:
+				reason = "removed_from_cluster"
+			default:
+				reason = "ha_connection_unhealthy"
+			}
+		}
+		status := 0
+		if info, _ := ctx.Value(operationKey{}).(*operationInfo); info != nil {
+			status = int(info.status.Load())
+		}
+		return &diagnosticError{cause: backend.ErrUnavailable, operation: "health", reason: reason, status: status}
 	}
 	return nil
 }
@@ -201,7 +224,9 @@ func (c *Client) failureLocked(err error) {
 	c.nextAttempt = c.now().Add(delay)
 	c.availabilityLocked(false)
 	c.observer.Retry()
-	c.observer.Log().Warn("vault retry scheduled", "category", failureCategory(err), "retry_in", delay)
+	attrs := []slog.Attr{slog.String("category", failureCategory(err)), slog.Duration("retry_in", delay)}
+	attrs = append(attrs, diagnosticAttrs(err)...)
+	c.observer.Log().LogAttrs(context.Background(), slog.LevelWarn, "vault retry scheduled", attrs...)
 }
 
 func (c *Client) availabilityLocked(available bool) {
@@ -241,6 +266,8 @@ func failureCategory(err error) string {
 		return "unauthenticated"
 	case errors.Is(err, backend.ErrForbidden):
 		return "forbidden"
+	case errors.Is(err, backend.ErrNotFound):
+		return "not_found"
 	case errors.Is(err, backend.ErrTLS):
 		return "tls"
 	case errors.Is(err, backend.ErrInvalidData):
@@ -266,12 +293,34 @@ func (t *observedTransport) RoundTrip(request *http.Request) (*http.Response, er
 	start := time.Now()
 	response, err := t.base.RoundTrip(request)
 	result := operationResult(err)
+	info, _ := request.Context().Value(operationKey{}).(*operationInfo)
+	if info != nil && response != nil {
+		info.status.Store(int64(response.StatusCode))
+	}
 	if response != nil && response.StatusCode >= 300 {
 		result = "error"
 	}
-	// Only fixed labels are recorded. URLs, headers and response bodies are
-	// deliberately not inspected or passed to the observer.
-	t.client.observer.Record("vault_request", result, time.Since(start))
+	elapsed := time.Since(start)
+	t.client.observer.Record("vault_request", result, elapsed)
+	if logger := t.client.observer.Log(); logger.Enabled(request.Context(), slog.LevelDebug) {
+		operation := ""
+		if info != nil {
+			operation = info.name
+		}
+		status := 0
+		if response != nil {
+			status = response.StatusCode
+		}
+		reason := diagnosticReason(err)
+		if err == nil && result == "error" {
+			reason = "http_status"
+		}
+		// Only allowlisted metadata: no URL, headers, bodies or raw errors.
+		logger.LogAttrs(request.Context(), slog.LevelDebug, "vault HTTP request",
+			slog.String("operation", operation), slog.Int("status", status),
+			slog.String("result", result), slog.String("reason", reason),
+			slog.Duration("duration", elapsed))
+	}
 	return response, err
 }
 

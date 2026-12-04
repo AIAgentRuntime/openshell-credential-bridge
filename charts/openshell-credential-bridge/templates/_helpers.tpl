@@ -66,6 +66,7 @@ vault:
     multiplier: {{ .Values.vault.retry.multiplier }}
     jitter: {{ .Values.vault.retry.jitter }}
 server:
+  logLevel: {{ .Values.driver.logLevel | quote }}
   socketPath: /run/openshell/credential-bridge.sock
   metricsAddress: {{ .Values.driver.metricsAddress | quote }}
 cache:

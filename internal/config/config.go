@@ -60,6 +60,7 @@ type TLS struct {
 type Server struct {
 	SocketPath     string `yaml:"socketPath"`
 	MetricsAddress string `yaml:"metricsAddress"`
+	LogLevel       string `yaml:"logLevel"`
 }
 
 type Cache struct {
@@ -91,7 +92,7 @@ func defaults() Config {
 				Method: "kubernetes", Mount: "kubernetes",
 				JWTPath: "/var/run/secrets/kubernetes.io/serviceaccount/token",
 			}},
-		Server: Server{SocketPath: "/run/openshell/credential-bridge.sock", MetricsAddress: "127.0.0.1:9090"},
+		Server: Server{SocketPath: "/run/openshell/credential-bridge.sock", MetricsAddress: "127.0.0.1:9090", LogLevel: "info"},
 		Cache:  Cache{TTL: time.Minute, MaxEntries: 256},
 		Storage: Storage{
 			Backend: "sqlite", SQLite: SQLite{Path: "/data/credentials.db"},
@@ -132,6 +133,11 @@ func Load(path string) (Config, error) {
 func (c Config) Validate() error {
 	if err := c.Vault.Validate(); err != nil {
 		return err
+	}
+	switch c.Server.LogLevel {
+	case "debug", "info", "warn", "error":
+	default:
+		return errors.New("server.logLevel must be debug, info, warn or error")
 	}
 	if !absoluteFile(c.Server.SocketPath) {
 		return errors.New("server.socketPath must be an absolute file path")

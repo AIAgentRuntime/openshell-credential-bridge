@@ -66,6 +66,9 @@ storage:
     kekId: v1
 
 driver:
+  # -- debug, info, warn or error. Debug logs successful Vault operations too;
+  # failures remain visible at warn without exposing credentials or bodies.
+  logLevel: info
   image:
     repository: docker.io/joe4hu/openshell-credential-bridge
     # -- Defaults to the chart appVersion.

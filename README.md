@@ -72,8 +72,30 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | `storage.allowManaged` | Defaults to `false`. Explicitly set it to `true` to support ordinary Gateway writes, including sandbox SSH and refresh material. |
 | `storage.encryption.kekFile`, `kekId` | Read-only file containing exactly 32 raw bytes (no newline, hex, or base64 text) and its stable key ID. |
 | `server.socketPath`, `server.metricsAddress` | Private Unix socket and optional HTTP `/metrics` listener. The deployment examples bind metrics to `127.0.0.1:9091` to avoid the Gateway's port. |
+| `server.logLevel` | `debug`, `info` (default), `warn`, or `error`. Override for one run with `--log-level debug`. Helm uses `driver.logLevel`. |
 
 The Vault role needs KV v2 `read` on the selected data paths and the normal token maintenance permissions; it needs no KV list, write, or watch privileges. Submit business credentials as references. With managed writes enabled, the Bridge cannot tell whether an ordinary string was originally read from Vault. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).
+
+### Diagnose Vault failures
+
+Set `driver.logLevel: debug` in Helm values, `server.logLevel: debug` in the
+Bridge YAML, or run `openshell-credential-bridge --config bridge.yaml --log-level debug`.
+Restart the Bridge after changing its configuration.
+
+At the default `info` level, logs show startup CA source/file, availability
+changes, RPC summaries and failures. `vault retry scheduled` includes the failed
+operation (`auth`, `renew`, or `health`), HTTP status when available, a fixed
+reason such as `tls_unknown_authority`, `connection_refused`, `sealed` or
+`ha_connection_unhealthy`, and the retry delay. Failed Vault reads include their
+reason and status as well. Debug additionally shows individual HTTP requests,
+successful operations, retry cooldowns and cache statistics; Prometheus metrics
+remain available separately and are not dumped into logs.
+
+No level prints Secret values, JWTs, Vault tokens, request/response bodies,
+headers, Secret paths or raw backend error messages. HTTP status `299` in a
+debug health request is the Vault SDK's diagnostic status override, not proof
+of health: use the subsequent health result/retry reason. CA files are read
+at startup; their contents are never logged.
 
 ## Develop
 

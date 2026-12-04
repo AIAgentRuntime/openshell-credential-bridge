@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -71,11 +72,14 @@ func New(cfg config.Vault) (*Client, error) {
 	if cfg.TLS.CAFile != "" {
 		pem, err := os.ReadFile(cfg.TLS.CAFile)
 		if err != nil {
-			return nil, backend.ErrTLS
+			return nil, fmt.Errorf("%w: CA file unreadable (%s)", backend.ErrTLS, diagnosticReason(err))
 		}
 		pool, err := x509.SystemCertPool()
-		if err != nil || !pool.AppendCertsFromPEM(pem) {
-			return nil, backend.ErrTLS
+		if err != nil {
+			return nil, fmt.Errorf("%w: system CA pool unavailable", backend.ErrTLS)
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("%w: CA bundle contains no usable certificates", backend.ErrTLS)
 		}
 		tlsConfig.RootCAs = pool
 	}
@@ -129,6 +133,8 @@ func (c *Client) Read(ctx context.Context, mount, path string) (data map[string]
 	callerCtx := ctx
 	authorizationDenied := false
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
+	ctx = operationContext(ctx, "read")
+	start := time.Now()
 	defer cancel()
 	defer func() {
 		if callerErr := callerCtx.Err(); callerErr != nil {
@@ -137,11 +143,12 @@ func (c *Client) Read(ctx context.Context, mount, path string) (data map[string]
 			!errors.Is(err, backend.ErrNotFound) && !errors.Is(err, backend.ErrTLS) &&
 			!errors.Is(err, backend.ErrInvalidData) {
 			// Preserve the denial when authentication recovery cannot finish.
-			data, err = nil, backend.ErrForbidden
+			data, err = nil, diagnosticCause(err, backend.ErrForbidden)
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			// Distinguish a Vault-local timeout from an expired caller deadline.
-			data, err = nil, backend.ErrTransient
+			data, err = nil, diagnosticCause(err, backend.ErrTransient)
 		}
+		c.logOperation(ctx, "read", start, err)
 	}()
 	state, err := c.maintain(ctx, callerCtx, nil, false)
 	if err != nil {
@@ -173,11 +180,11 @@ func (c *Client) Read(ctx context.Context, mount, path string) (data map[string]
 		c.reject(state)
 	}
 	if err != nil {
-		return nil, classify(err, false)
+		return nil, diagnosticFailure(ctx, err, "read", false)
 	}
 	if secret == nil || secret.Data == nil || (secret.VersionMetadata != nil &&
 		(secret.VersionMetadata.Destroyed || !secret.VersionMetadata.DeletionTime.IsZero())) {
-		return nil, backend.ErrNotFound
+		return nil, diagnosticFailure(ctx, api.ErrSecretNotFound, "read", false)
 	}
 	return secret.Data, nil
 }
@@ -191,20 +198,23 @@ func (c *Client) authenticate(ctx context.Context, invalid *tokenState) (*tokenS
 func (c *Client) refresh(ctx context.Context, current *tokenState, forceLogin bool) (*tokenState, error) {
 	if current != nil && !forceLogin && current.renewable && c.now().Before(current.expires) {
 		start := time.Now()
-		secret, err := current.sdk.Auth().Token().RenewSelfWithContext(ctx, 0)
+		renewCtx := operationContext(ctx, "renew")
+		secret, err := current.sdk.Auth().Token().RenewSelfWithContext(renewCtx, 0)
 		if err == nil && !current.invalidated.Load() {
 			state, stateErr := c.tokenState(secret, current.sdk.Token())
 			if stateErr == nil && state.sdk.Token() == current.sdk.Token() {
 				state.invalidated = current.invalidated
 			}
 			c.observer.Record("renew", operationResult(stateErr), time.Since(start))
+			c.logOperation(ctx, "renew", start, stateErr)
 			return state, stateErr
 		}
 		c.observer.Record("renew", operationResult(err), time.Since(start))
+		c.logOperation(ctx, "renew", start, err)
 		var response *api.ResponseError
 		if err != nil && (!errors.As(err, &response) ||
 			(response.StatusCode != 400 && response.StatusCode != 401 && response.StatusCode != 403)) {
-			return nil, classify(err, true)
+			return nil, diagnosticFailure(renewCtx, err, "renew", true)
 		}
 		// Tokens with no renew-self capability, or at their maximum TTL,
 		// are replaced through the same configured Kubernetes identity.
@@ -212,10 +222,12 @@ func (c *Client) refresh(ctx context.Context, current *tokenState, forceLogin bo
 	start := time.Now()
 	state, err := c.login(ctx)
 	c.observer.Record("auth", operationResult(err), time.Since(start))
+	c.logOperation(ctx, "auth", start, err)
 	return state, err
 }
 
 func (c *Client) login(ctx context.Context) (*tokenState, error) {
+	ctx = operationContext(ctx, "auth")
 	sdk, err := c.newSDK()
 	if err != nil {
 		return nil, err
@@ -224,11 +236,11 @@ func (c *Client) login(ctx context.Context) (*tokenState, error) {
 	// the SDK's auth object snapshots the file contents during construction.
 	rawJWT, err := os.ReadFile(c.cfg.Auth.JWTPath)
 	if err != nil {
-		return nil, backend.ErrUnauthenticated
+		return nil, &diagnosticError{cause: backend.ErrUnauthenticated, operation: "auth", reason: diagnosticReason(err)}
 	}
 	jwt := strings.TrimSpace(string(rawJWT))
 	if jwt == "" {
-		return nil, backend.ErrUnauthenticated
+		return nil, &diagnosticError{cause: backend.ErrUnauthenticated, operation: "auth", reason: "jwt_empty"}
 	}
 	method, err := kubernetes.NewKubernetesAuth(c.cfg.Auth.Role,
 		kubernetes.WithMountPath(c.cfg.Auth.Mount),
@@ -238,7 +250,7 @@ func (c *Client) login(ctx context.Context) (*tokenState, error) {
 	}
 	secret, err := sdk.Auth().Login(ctx, method)
 	if err != nil {
-		return nil, classify(err, true)
+		return nil, diagnosticFailure(ctx, err, "auth", true)
 	}
 	return c.tokenState(secret, "")
 }
@@ -298,7 +310,7 @@ func genericForbidden(err error) bool {
 }
 
 func lookupDenied(ctx context.Context, state *tokenState) bool {
-	_, err := state.sdk.Auth().Token().LookupSelfWithContext(ctx)
+	_, err := state.sdk.Auth().Token().LookupSelfWithContext(operationContext(ctx, "lookup"))
 	var response *api.ResponseError
 	return errors.As(err, &response) &&
 		(response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden)

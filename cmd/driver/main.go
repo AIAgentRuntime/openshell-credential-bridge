@@ -25,19 +25,21 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if err := run(logger); err != nil {
+	var level slog.LevelVar
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: &level}))
+	if err := run(logger, &level); err != nil {
 		logger.Error("credential driver failed", "reason", err.Error())
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger) error {
+func run(logger *slog.Logger, level *slog.LevelVar) error {
 	configPath := flag.String("config", "/etc/openshell/credential-bridge.yaml", "bridge YAML configuration")
 	socket := flag.String("bind-socket", "", "override configured Unix socket (gateway-managed launch)")
 	version := flag.Bool("version", false, "print driver version")
 	probe := flag.String("probe-socket", "", "negotiate with a running driver (no Vault access)")
 	initStorage := flag.Bool("init-storage", false, "initialize or verify the configured SQLite store and exit")
+	logLevel := flag.String("log-level", "", "override server.logLevel (debug, info, warn, error)")
 	flag.Parse()
 	if *version {
 		fmt.Println(driver.Version)
@@ -55,6 +57,18 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if *logLevel != "" {
+		cfg.Server.LogLevel = *logLevel
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	var configuredLevel slog.Level
+	if err := configuredLevel.UnmarshalText([]byte(cfg.Server.LogLevel)); err != nil {
+		return errors.New("invalid log level")
+	}
+	level.Set(configuredLevel)
+	logger.Debug("configuration loaded", "log_level", cfg.Server.LogLevel)
 	if *socket != "" {
 		cfg.Server.SocketPath = *socket
 		if err := cfg.Validate(); err != nil {
@@ -103,9 +117,13 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		logger.Info("credential driver stopped")
 	}()
 	logger.Info("credential driver starting", "fail_fast", cfg.Vault.FailFast)
+	logger.Info("vault client configuration", "tls_ca_source", caSource(cfg.Vault.TLS.CAFile),
+		"ca_file", cfg.Vault.TLS.CAFile, "timeout", cfg.Vault.Timeout,
+		"log_level", cfg.Server.LogLevel)
 	observer := observe.New(logger)
 	client, err := vault.New(cfg.Vault)
 	if err != nil {
+		logger.Error("vault client initialization failed", "reason", err.Error())
 		return err
 	}
 	client.SetObserver(observer)
@@ -149,4 +167,11 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		logger.Info("credential driver ready", "fail_fast", cfg.Vault.FailFast)
 		workers.Go(func() { client.Run(ctx) })
 	})
+}
+
+func caSource(file string) string {
+	if file != "" {
+		return "system_and_custom"
+	}
+	return "system"
 }

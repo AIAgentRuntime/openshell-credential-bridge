@@ -97,6 +97,7 @@ restart deliberately after changing an external CA ConfigMap.
 | `vault.tls.caPEM` or `vault.tls.existingConfigMap`, `vault.tls.key` | Private CA source. Inline CA PEM takes precedence. |
 | `vault.timeout`, `vault.failFast`, `vault.retry` | Vault timeout, startup policy, and auth backoff. |
 | `cache.ttl`, `cache.maxEntries` | In-memory cache TTL and size; `0s` disables caching. |
+| `driver.logLevel` | `debug`, `info` (default), `warn`, or `error`. Debug adds request/operation diagnostics and cache statistics without logging credentials, bodies, headers or Secret paths. |
 | `storage.existingClaim`, `storage.allowManaged`, `storage.initialize` | Existing PVC (empty: the chart creates `<release>-data`), managed write opt-in (default `false`), and one-time Job opt-in (default `false`). |
 | `storage.persistence.storageClass`, `size`, `accessModes` | For the chart-created PVC: StorageClass (empty = cluster default, `-` = `storageClassName: ""`), capacity (default `1Gi`) and access modes (default `ReadWriteOnce`). The PVC is annotated `helm.sh/resource-policy: keep`, so `helm uninstall` never deletes the encrypted database; its StorageClass and size cannot be changed by upgrading the release. |
 | `storage.encryption.existingSecret`, `secretKey`, `kekId` | Existing KEK Secret, binary data item (default `kek`), and key ID (default `v1`). |

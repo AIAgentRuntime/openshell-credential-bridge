@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -228,5 +229,80 @@ func TestDeferredStartupRecoversAndPreservesCacheSecurity(t *testing.T) {
 		if strings.Contains(logs.String(), canary) {
 			t.Fatal("sensitive value in structured logs")
 		}
+	}
+}
+
+func TestCLIConfiguredLogLevels(t *testing.T) {
+	for _, tc := range []struct {
+		name, configured, override string
+		debug, info, invalid       bool
+	}{
+		{"info", "info", "", false, true, false},
+		{"debug", "debug", "", true, true, false},
+		{"warn", "warn", "", false, false, false},
+		{"error", "error", "", false, false, false},
+		{"flag enables debug", "error", "debug", true, true, false},
+		{"flag suppresses debug", "debug", "warn", false, false, false},
+		{"invalid flag", "info", "INVALID_LEVEL_CANARY", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := startupConfig(t, "http://127.0.0.1:1", false)
+			path := filepath.Join(filepath.Dir(cfg.Vault.Auth.JWTPath), "config.yaml")
+			text, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text = bytes.Replace(text, []byte("server:\n"), []byte("server:\n  logLevel: "+tc.configured+"\n"), 1)
+			if err := os.WriteFile(path, text, 0600); err != nil {
+				t.Fatal(err)
+			}
+			previousFlags, previousArgs := flag.CommandLine, os.Args
+			t.Cleanup(func() { flag.CommandLine, os.Args = previousFlags, previousArgs })
+			flag.CommandLine = flag.NewFlagSet("bridge", flag.ContinueOnError)
+			os.Args = []string{"bridge", "--config", path, "--init-storage"}
+			if tc.override != "" {
+				os.Args = append(os.Args, "--log-level", tc.override)
+			}
+			var logs bytes.Buffer
+			var level slog.LevelVar
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: &level}))
+			err = run(logger, &level)
+			if (err != nil) != tc.invalid {
+				t.Fatalf("unexpected CLI result: %v", err)
+			}
+			if err != nil && strings.Contains(err.Error(), "INVALID_LEVEL_CANARY") {
+				t.Fatal("invalid log level was echoed")
+			}
+			if strings.Contains(logs.String(), `"msg":"configuration loaded"`) != tc.debug ||
+				strings.Contains(logs.String(), `"msg":"credential storage initialized"`) != tc.info {
+				t.Fatalf("incorrect log filtering: %s", logs.String())
+			}
+		})
+	}
+}
+
+func TestCAInitializationFailureLogs(t *testing.T) {
+	for _, tc := range []struct{ name, reason string }{
+		{"missing CA file", "file_not_found"},
+		{"invalid CA PEM", "CA bundle contains no usable certificates"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := startupConfig(t, "https://vault.example.com", false)
+			cfg.Vault.TLS.CAFile = filepath.Join(t.TempDir(), "ca.crt")
+			if tc.name == "invalid CA PEM" {
+				if err := os.WriteFile(cfg.Vault.TLS.CAFile, []byte("PRIVATE_CA_CONTENT_CANARY"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logs bytes.Buffer
+			err := serve(t.Context(), cfg, slog.New(slog.NewJSONHandler(&logs, nil)))
+			if err == nil || !strings.Contains(logs.String(), tc.reason) ||
+				!strings.Contains(logs.String(), `"tls_ca_source":"system_and_custom"`) {
+				t.Fatalf("CA startup failure is not actionable: %v; %s", err, logs.String())
+			}
+			if strings.Contains(logs.String(), "PRIVATE_CA_CONTENT_CANARY") {
+				t.Fatal("CA content leaked")
+			}
+		})
 	}
 }

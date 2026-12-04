@@ -44,6 +44,18 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestLogLevels(t *testing.T) {
+	t.Parallel()
+	for _, level := range []string{"debug", "info", "warn", "error"} {
+		t.Run(level, func(t *testing.T) {
+			cfg, err := loadText(t, minimal+"server:\n  logLevel: "+level+"\n")
+			if err != nil || cfg.Server.LogLevel != level {
+				t.Fatalf("log level lost: %v", err)
+			}
+		})
+	}
+}
+
 func TestNestedMountAllowlist(t *testing.T) {
 	t.Parallel()
 	for _, prefix := range []string{"key", "team/", "", "*"} {
@@ -123,6 +135,9 @@ func TestLoadRejectsInvalidDocuments(t *testing.T) {
 		{"empty document", ""},
 		{"wrong root", "- one\n- two\n"},
 		{"malformed yaml", "vault: [accidental-secret\n"},
+		{"invalid log level", minimal + "server:\n  logLevel: accidental-secret\n"},
+		{"numeric log level", minimal + "server:\n  logLevel: 1\n"},
+		{"null log level", minimal + "server:\n  logLevel: null\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

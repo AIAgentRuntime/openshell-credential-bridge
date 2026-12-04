@@ -3,6 +3,12 @@
   "type": "object",
   "required": ["vault", "storage"],
   "properties": {
+    "driver": {
+      "type": "object",
+      "properties": {
+        "logLevel": { "type": "string", "enum": ["debug", "info", "warn", "error"] }
+      }
+    },
     "vault": {
       "type": "object",
       "additionalProperties": false,

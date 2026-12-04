@@ -6,6 +6,13 @@ not an announcement of a published release.
 
 ## [Unreleased]
 
+## [0.3.1]
+
+### Added
+
+- Configurable log levels through `server.logLevel`, `--log-level`, and Helm `driver.logLevel`.
+- Safe Vault failure diagnostics with operation, HTTP status, reason and retry delay; request-level logs are debug-only and never include credentials or response bodies.
+
 ## [0.3.0]
 
 ### Added
