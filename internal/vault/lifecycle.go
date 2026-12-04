@@ -291,6 +291,10 @@ type observedTransport struct {
 
 func (t *observedTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	start := time.Now()
+	if info, _ := request.Context().Value(operationKey{}).(*operationInfo); info != nil && info.name == "health" {
+		// Vault's system health endpoint is global, not namespaced.
+		request.Header.Del("X-Vault-Namespace")
+	}
 	response, err := t.base.RoundTrip(request)
 	result := operationResult(err)
 	info, _ := request.Context().Value(operationKey{}).(*operationInfo)

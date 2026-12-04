@@ -72,14 +72,14 @@ func readOK(t *testing.T, c *Client) {
 func TestSDKPathsNamespaceAndTokenReuse(t *testing.T) {
 	var logins, reads atomic.Int32
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Vault-Namespace") != "engineering/team-a" {
-			t.Error("namespace not applied")
-		}
-		if r.URL.RawQuery != "" {
-			t.Error("unexpected version or metadata query")
-		}
 		switch r.URL.Path {
 		case "/v1/auth/custom/kubernetes/login":
+			if r.URL.RawQuery != "" {
+				t.Error("unexpected login query")
+			}
+			if r.Header.Get("X-Vault-Namespace") != "engineering/team-a" {
+				t.Error("namespace not applied to login")
+			}
 			if r.Method != "PUT" {
 				t.Error("unexpected login method")
 			}
@@ -96,11 +96,22 @@ func TestSDKPathsNamespaceAndTokenReuse(t *testing.T) {
 			logins.Add(1)
 			authJSON(t, w, "vault-token-one", 3600, true)
 		case "/v1/platform/secret/data/team/path":
+			if r.URL.RawQuery != "" {
+				t.Error("unexpected version or metadata query")
+			}
+			if r.Header.Get("X-Vault-Namespace") != "engineering/team-a" {
+				t.Error("namespace not applied to KV read")
+			}
 			if r.Method != "GET" || r.Header.Get("X-Vault-Token") != "vault-token-one" {
 				t.Error("incorrect authenticated KV read")
 			}
 			reads.Add(1)
 			dataJSON(t, w)
+		case "/v1/sys/health":
+			if r.Header.Get("X-Vault-Namespace") != "" {
+				t.Error("namespace applied to global health endpoint")
+			}
+			healthyJSON(t, w, false)
 		default:
 			t.Error("unexpected Vault endpoint")
 			writeJSON(t, w, 400, map[string]any{"errors": []string{"unexpected"}})
@@ -110,6 +121,9 @@ func TestSDKPathsNamespaceAndTokenReuse(t *testing.T) {
 	c := newClient(t, testConfig(t, s.URL))
 	readOK(t, c)
 	readOK(t, c)
+	if _, err := c.maintain(t.Context(), t.Context(), nil, true); err != nil {
+		t.Fatalf("health probe failed: %v", err)
+	}
 	if logins.Load() != 1 || reads.Load() != 2 {
 		t.Fatal("token was not reused independently of secret reads")
 	}
