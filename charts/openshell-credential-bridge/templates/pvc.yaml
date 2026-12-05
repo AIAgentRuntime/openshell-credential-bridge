@@ -1,4 +1,4 @@
-{{- if and (not .Values.storage.existingClaim) (not .Values.render.gatewayPatch) }}
+{{- if and (eq (include "bridge.storageBackend" .) "sqlite") (not .Values.storage.existingClaim) (not .Values.render.gatewayPatch) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

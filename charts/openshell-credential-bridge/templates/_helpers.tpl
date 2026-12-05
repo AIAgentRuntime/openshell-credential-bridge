@@ -43,16 +43,38 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- if .Values.vault.tls.caPEM -}}ca.crt{{- else -}}{{- .Values.vault.tls.key -}}{{- end -}}
 {{- end -}}
 
+{{- define "bridge.readerBackend" -}}
+{{- $reader := .Values.reader | default dict -}}
+{{- $reader.backend | default "vault" -}}
+{{- end -}}
+
+{{- define "bridge.storageBackend" -}}
+{{- $storage := .Values.storage | default dict -}}
+{{- $storage.backend | default "sqlite" -}}
+{{- end -}}
+
 {{- define "bridge.config" -}}
+{{- $readerBackend := include "bridge.readerBackend" . -}}
+{{- $storageBackend := include "bridge.storageBackend" . -}}
+{{- if eq $readerBackend "files" }}
+reader:
+  backend: files
+  files:
+    mountRoots:
+      {{- toYaml .Values.reader.files.mountRoots | nindent 6 }}
+    mappings:
+      {{- toYaml .Values.reader.files.mappings | nindent 6 }}
+{{- end }}
 vault:
-  address: {{ .Values.vault.address | quote }}
-  namespace: {{ .Values.vault.namespace | quote }}
   allowedPrefixes:
     {{- toYaml .Values.vault.allowedPrefixes | nindent 4 }}
+  {{- if eq $readerBackend "vault" }}
+  address: {{ required "vault.address is required for reader.backend=vault" .Values.vault.address | quote }}
+  namespace: {{ .Values.vault.namespace | quote }}
   auth:
     method: kubernetes
     mount: {{ .Values.vault.auth.mount | quote }}
-    role: {{ .Values.vault.auth.role | quote }}
+    role: {{ required "vault.auth.role is required for reader.backend=vault" .Values.vault.auth.role | quote }}
     jwtPath: /var/run/secrets/credential-bridge/token
   {{- if include "bridge.caConfigMapName" . }}
   tls:
@@ -65,6 +87,7 @@ vault:
     maxInterval: {{ .Values.vault.retry.maxInterval | quote }}
     multiplier: {{ .Values.vault.retry.multiplier }}
     jitter: {{ .Values.vault.retry.jitter }}
+  {{- end }}
 server:
   logLevel: {{ .Values.driver.logLevel | quote }}
   socketPath: /run/openshell/credential-bridge.sock
@@ -73,10 +96,15 @@ cache:
   ttl: {{ .Values.cache.ttl | quote }}
   maxEntries: {{ .Values.cache.maxEntries }}
 storage:
-  backend: sqlite
+  backend: {{ $storageBackend | quote }}
   allowManaged: {{ .Values.storage.allowManaged }}
+  {{- if eq $storageBackend "sqlite" }}
   sqlite:
     path: /data/credentials.db
+  {{- else if eq $storageBackend "postgres" }}
+  postgres:
+    dsnFile: /etc/storage-postgres/dsn
+  {{- end }}
   encryption:
     kekFile: /etc/credentials/kek
     kekId: {{ .Values.storage.encryption.kekId | quote }}
@@ -98,8 +126,14 @@ capabilities:
 - name: credential-bridge-config
   mountPath: /etc/openshell
   readOnly: true
+{{- if eq (include "bridge.storageBackend" .) "sqlite" }}
 - name: credential-bridge-data
   mountPath: /data
+{{- else if eq (include "bridge.storageBackend" .) "postgres" }}
+- name: credential-bridge-postgres
+  mountPath: /etc/storage-postgres
+  readOnly: true
+{{- end }}
 - name: credential-bridge-kek
   mountPath: /etc/credentials
   readOnly: true
@@ -113,9 +147,19 @@ capabilities:
 - name: credential-bridge-config
   configMap:
     name: {{ include "bridge.configMapName" . }}
+{{- if eq (include "bridge.storageBackend" .) "sqlite" }}
 - name: credential-bridge-data
   persistentVolumeClaim:
     claimName: {{ include "bridge.claimName" . | quote }}
+{{- else if eq (include "bridge.storageBackend" .) "postgres" }}
+- name: credential-bridge-postgres
+  secret:
+    secretName: {{ required "storage.postgres.existingSecret is required for storage.backend=postgres" .Values.storage.postgres.existingSecret | quote }}
+    defaultMode: 0440
+    items:
+      - key: {{ .Values.storage.postgres.secretKey | quote }}
+        path: dsn
+{{- end }}
 - name: credential-bridge-kek
   secret:
     secretName: {{ .Values.storage.encryption.existingSecret | quote }}

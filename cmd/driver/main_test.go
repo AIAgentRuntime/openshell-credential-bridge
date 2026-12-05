@@ -71,6 +71,43 @@ func startupConfig(t *testing.T, address string, failFast bool) config.Config {
 	return cfg
 }
 
+func startupFilesConfig(t *testing.T) (config.Config, string) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "hcv-file-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kek := filepath.Join(dir, "kek")
+	if err := os.WriteFile(kek, bytes.Repeat([]byte{1}, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	credential := filepath.Join(dir, "token")
+	if err := os.WriteFile(credential, []byte("FILE_SECRET_FIRST\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	text := fmt.Sprintf("reader:\n  backend: files\n  files:\n    mountRoots: [%s]\n    mappings:\n      - {mount: secret, path: team/service, key: pat, file: %s}\nvault:\n  allowedPrefixes: [{mount: secret, prefix: team/}]\nserver:\n  socketPath: %s\n  metricsAddress: \"\"\ncache:\n  ttl: 1h\n  maxEntries: 100\nstorage:\n  sqlite: {path: %s}\n  encryption: {kekFile: %s}\n", dir, credential, filepath.Join(dir, "driver.sock"), filepath.Join(dir, "db"), kek)
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, _, err := openStorage(t.Context(), cfg.Storage, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg, credential
+}
+
 func eventually(t *testing.T, check func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -79,6 +116,51 @@ func eventually(t *testing.T, check func() bool) {
 			t.Fatal("condition did not recover within deadline")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestFilesReaderStartupAndRotationWithoutVault(t *testing.T) {
+	cfg, credential := startupFilesConfig(t)
+	logs := new(logBuffer)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, cfg, slog.New(slog.NewJSONHandler(logs, nil))) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	eventually(t, func() bool { return server.Probe(t.Context(), cfg.Server.SocketPath) == nil })
+	conn, err := grpc.NewClient("unix://"+cfg.Server.SocketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	client := pb.NewCredentialDriverClient(conn)
+	stored, err := client.StoreCredential(t.Context(), &pb.StoreCredentialRequest{
+		Workspace: "default", ProviderId: "id", Provider: "service", CredentialKey: "TOKEN",
+		Value: "hcv:secret/data/team/service#pat",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(want string) {
+		t.Helper()
+		res, err := client.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{{
+			RequestId: "one", Workspace: "default", ProviderId: "id", Provider: "service", CredentialKey: "TOKEN", Handle: stored.Handle,
+		}}})
+		if err != nil || len(res.Credentials) != 1 || res.Credentials[0].Value != want {
+			t.Fatalf("resolved file credential = %+v, %v; want %q", res, err, want)
+		}
+	}
+	resolve("FILE_SECRET_FIRST\n")
+	if err := os.WriteFile(credential, []byte("FILE_SECRET_SECOND\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolve("FILE_SECRET_SECOND\n")
+	if strings.Contains(logs.String(), "FILE_SECRET_") {
+		t.Fatal("file credential content leaked to logs")
 	}
 }
 

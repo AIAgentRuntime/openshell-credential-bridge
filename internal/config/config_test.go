@@ -184,7 +184,7 @@ func TestValidateRejectsUnsafeParameters(t *testing.T) {
 		{"auth traversal", func(c *Config) { c.Vault.Auth.Mount = "kubernetes/../token" }},
 		{"auth encoded slash", func(c *Config) { c.Vault.Auth.Mount = "kubernetes%2Ftoken" }},
 		{"auth method", func(c *Config) { c.Vault.Auth.Method = "token" }},
-		{"unsupported storage", func(c *Config) { c.Storage.Backend = "postgres" }},
+		{"unsupported storage", func(c *Config) { c.Storage.Backend = "mysql" }},
 		{"relative database path", func(c *Config) { c.Storage.SQLite.Path = "bridge.db" }},
 		{"unsafe key ID", func(c *Config) { c.Storage.Encryption.KEKID = "one/two" }},
 		{"zero timeout", func(c *Config) { c.Vault.Timeout = 0 }},
@@ -221,6 +221,77 @@ func TestCacheDisabledIgnoresOtherSettings(t *testing.T) {
 	}
 	if cfg.Cache.TTL != 0 {
 		t.Fatal("secret cache was not disabled")
+	}
+}
+
+func TestPostgresStorageConfiguration(t *testing.T) {
+	t.Parallel()
+	cfg, err := loadText(t, minimal+"storage:\n  backend: postgres\n  postgres:\n    dsnFile: /etc/credentials/postgres-dsn\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.Backend != "postgres" || cfg.Storage.Postgres.DSNFile != "/etc/credentials/postgres-dsn" {
+		t.Fatalf("unexpected postgres config: %+v", cfg.Storage)
+	}
+	cfg.Storage.Postgres.DSNFile = "relative"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("relative postgres DSN file succeeded")
+	}
+}
+
+func TestFilesReaderDoesNotRequireVaultAuthentication(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	file := filepath.Join(root, "token")
+	cfg, err := loadText(t, "reader:\n  backend: files\n  files:\n    mountRoots:\n      - "+root+"\n    mappings:\n      - mount: secret\n        path: team/service\n        key: token\n        file: "+file+"\nvault:\n  allowedPrefixes:\n    - mount: secret\n      prefix: team/\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Reader.Backend != "files" || cfg.Vault.Address != "" || cfg.Vault.Auth.Role != "" {
+		t.Fatalf("unexpected file reader config: %+v", cfg)
+	}
+}
+
+func TestFilesReaderValidation(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	base := FilesReader{
+		MountRoots: []string{root},
+		Mappings:   []FileMapping{{Mount: "secret", Path: "team/service", Key: "token", File: filepath.Join(root, "token")}},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, mount := range []string{"data", "data/kv", "platform/kv"} {
+		cfg := base
+		cfg.Mappings = []FileMapping{{Mount: mount, Path: "team/service", Key: "token", File: filepath.Join(root, "token")}}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("round-trip-safe mount %q rejected: %v", mount, err)
+		}
+	}
+	cases := []struct {
+		name string
+		edit func(*FilesReader)
+	}{
+		{name: "relative root", edit: func(c *FilesReader) { c.MountRoots[0] = "relative" }},
+		{name: "duplicate root", edit: func(c *FilesReader) { c.MountRoots = append(c.MountRoots, c.MountRoots[0]) }},
+		{name: "no mappings", edit: func(c *FilesReader) { c.Mappings = nil }},
+		{name: "duplicate mapping", edit: func(c *FilesReader) { c.Mappings = append(c.Mappings, c.Mappings[0]) }},
+		{name: "outside root", edit: func(c *FilesReader) { c.Mappings[0].File = filepath.Join(filepath.Dir(root), "outside") }},
+		{name: "unsafe reference", edit: func(c *FilesReader) { c.Mappings[0].Path = "../escape" }},
+		{name: "ambiguous mount data segment", edit: func(c *FilesReader) { c.Mappings[0].Mount = "platform/data/kv" }},
+		{name: "ambiguous mount data suffix", edit: func(c *FilesReader) { c.Mappings[0].Mount = "platform/data" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base
+			cfg.MountRoots = append([]string(nil), base.MountRoots...)
+			cfg.Mappings = append([]FileMapping(nil), base.Mappings...)
+			tc.edit(&cfg)
+			if err := cfg.Validate(); err == nil {
+				t.Fatal("invalid files reader configuration succeeded")
+			}
+		})
 	}
 }
 

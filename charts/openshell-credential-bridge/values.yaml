@@ -1,6 +1,23 @@
 nameOverride: ""
 fullnameOverride: ""
 
+reader:
+  # -- vault (default) reads Vault KV v2 directly. files reads only exact mapped
+  # fields from read-only volumes and does not create a Vault client.
+  backend: vault
+  files:
+    # -- Absolute directories that form the file-reader trust boundary.
+    mountRoots: []
+    # -- Exact hcv identity to one file. File bytes are returned unchanged.
+    mappings: []
+    # -- Volumes mounted only into credential-bridge unless also referenced by
+    # an explicitly configured file-sidecar below.
+    volumes: []
+    volumeMounts: []
+    # -- Optional native sidecars placed before credential-bridge in
+    # initContainers, for example a Vault Agent with restartPolicy: Always.
+    initContainers: []
+
 vault:
   # -- REQUIRED. Vault address, for example https://vault.example.com:8200.
   address: ""
@@ -43,10 +60,17 @@ cache:
   maxEntries: 256
 
 storage:
-  # -- Existing tenant-specific PVC. Empty: the chart creates `<fullname>-data`
+  # -- sqlite (default) or postgres. Switching backend does not migrate data.
+  backend: sqlite
+  # -- Existing tenant-specific SQLite PVC. Empty: the chart creates `<fullname>-data`
   # from `persistence` below and keeps it on `helm uninstall`.
   existingClaim: ""
-  # -- Settings for the chart-created PVC; ignored when existingClaim is set.
+  postgres:
+    # -- Existing Secret containing a PostgreSQL URL or keyword/value DSN.
+    # The DSN is mounted as a file and never rendered into the ConfigMap.
+    existingSecret: ""
+    secretKey: dsn
+  # -- Settings for the chart-created SQLite PVC; ignored for postgres.
   persistence:
     # -- StorageClass name. Empty uses the cluster default class; "-" sets
     # storageClassName "" to disable dynamic provisioning. Immutable after creation.
@@ -57,7 +81,7 @@ storage:
     accessModes: [ReadWriteOnce]
   # -- Set true only to create the offline bootstrap Job for a new PVC.
   initialize: false
-  # -- Explicit opt-in for persisting non-reference credentials.
+  # -- Explicit opt-in for persisting non-reference credentials in the ObjectStore.
   allowManaged: false
   encryption:
     # -- Existing Secret; its named item must contain exactly 32 raw bytes.

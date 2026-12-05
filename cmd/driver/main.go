@@ -5,19 +5,23 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/fourhu/openshell-credential-bridge/internal/backend"
 	"github.com/fourhu/openshell-credential-bridge/internal/cache"
 	"github.com/fourhu/openshell-credential-bridge/internal/config"
 	"github.com/fourhu/openshell-credential-bridge/internal/crypto"
 	"github.com/fourhu/openshell-credential-bridge/internal/driver"
+	"github.com/fourhu/openshell-credential-bridge/internal/mountedfile"
 	"github.com/fourhu/openshell-credential-bridge/internal/observe"
 	"github.com/fourhu/openshell-credential-bridge/internal/server"
 	"github.com/fourhu/openshell-credential-bridge/internal/storage/gormstore"
@@ -95,8 +99,42 @@ func openStorage(ctx context.Context, cfg config.Storage, initialize bool) (*gor
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	store, err := gormstore.Open(ctx, cfg.SQLite.Path, codec.Tag("storage-key-check", cfg.Encryption.KEKID), initialize)
+	verifier := codec.Tag("storage-key-check", cfg.Encryption.KEKID)
+	var store *gormstore.Store
+	switch cfg.Backend {
+	case "sqlite":
+		store, err = gormstore.Open(ctx, cfg.SQLite.Path, verifier, initialize)
+	case "postgres":
+		var dsn string
+		dsn, err = readSecretString(cfg.Postgres.DSNFile)
+		if err == nil {
+			store, err = gormstore.OpenPostgres(ctx, dsn, verifier, initialize)
+		}
+	default:
+		err = errors.New("unsupported storage backend")
+	}
 	return store, codec, err
+}
+
+func readSecretString(path string) (string, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", errors.New("cannot open storage secret file")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 16*1024 {
+		return "", errors.New("invalid storage secret file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 16*1024+1))
+	if err != nil || len(data) == 0 || len(data) > 16*1024 {
+		return "", errors.New("invalid storage secret file")
+	}
+	value := string(data)
+	if strings.TrimSpace(value) != value || strings.ContainsRune(value, '\x00') {
+		return "", errors.New("invalid storage secret file")
+	}
+	return value, nil
 }
 
 func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error {
@@ -116,23 +154,45 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		workers.Wait()
 		logger.Info("credential driver stopped")
 	}()
-	logger.Info("credential driver starting", "fail_fast", cfg.Vault.FailFast)
-	logger.Info("vault client configuration", "tls_ca_source", caSource(cfg.Vault.TLS.CAFile),
-		"ca_file", cfg.Vault.TLS.CAFile, "timeout", cfg.Vault.Timeout,
-		"log_level", cfg.Server.LogLevel)
+	logger.Info("credential driver starting", "reader_backend", cfg.Reader.Backend, "fail_fast", cfg.Vault.FailFast)
 	observer := observe.New(logger)
-	client, err := vault.New(cfg.Vault)
-	if err != nil {
-		logger.Error("vault client initialization failed", "reason", err.Error())
-		return err
-	}
-	client.SetObserver(observer)
-	if cfg.Vault.FailFast {
-		if err := client.Check(ctx); err != nil {
-			return fmt.Errorf("startup Vault authentication failed: %w", err)
+	var reader backend.Reader
+	var runReader func(context.Context)
+	cacheOptions := cache.Options{TTL: cfg.Cache.TTL, MaxEntries: cfg.Cache.MaxEntries}
+	switch cfg.Reader.Backend {
+	case "vault":
+		logger.Info("vault client configuration", "tls_ca_source", caSource(cfg.Vault.TLS.CAFile),
+			"ca_file", cfg.Vault.TLS.CAFile, "timeout", cfg.Vault.Timeout,
+			"log_level", cfg.Server.LogLevel)
+		client, err := vault.New(cfg.Vault)
+		if err != nil {
+			logger.Error("vault client initialization failed", "reason", err.Error())
+			return err
 		}
+		client.SetObserver(observer)
+		if cfg.Vault.FailFast {
+			if err := client.Check(ctx); err != nil {
+				return fmt.Errorf("startup Vault authentication failed: %w", err)
+			}
+		}
+		reader = client
+		runReader = client.Run
+	case "files":
+		files, err := mountedfile.New(cfg.Reader.Files)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := files.Close(); err != nil {
+				logger.Error("mounted-file reader close failed")
+			}
+		}()
+		reader = files
+		cacheOptions = cache.Options{FileBudget: cache.NewFileResolveBudget()}
+	default:
+		return errors.New("unsupported credential reader backend")
 	}
-	resolver, err := cache.New(client, cfg.Vault.Namespace, cache.Options{TTL: cfg.Cache.TTL, MaxEntries: cfg.Cache.MaxEntries})
+	resolver, err := cache.New(reader, cfg.Vault.Namespace, cacheOptions)
 	if err != nil {
 		return err
 	}
@@ -164,8 +224,10 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		s := resolver.Stats()
 		return []slog.Attr{slog.Uint64("cache_hit", s.Hit), slog.Uint64("cache_miss", s.Miss)}
 	}, observer, func() {
-		logger.Info("credential driver ready", "fail_fast", cfg.Vault.FailFast)
-		workers.Go(func() { client.Run(ctx) })
+		logger.Info("credential driver ready", "reader_backend", cfg.Reader.Backend, "fail_fast", cfg.Vault.FailFast)
+		if runReader != nil {
+			workers.Go(func() { runReader(ctx) })
+		}
 	})
 }
 

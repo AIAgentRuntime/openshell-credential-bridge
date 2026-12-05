@@ -1,6 +1,6 @@
 apiVersion: v2
 name: openshell-credential-bridge
-description: Vault KV v2 and encrypted SQLite credentials for OpenShell Gateway
+description: Vault or mounted-file credentials with encrypted ObjectStore for OpenShell Gateway
 type: application
 version: 0.3.1
 appVersion: "0.3.1"

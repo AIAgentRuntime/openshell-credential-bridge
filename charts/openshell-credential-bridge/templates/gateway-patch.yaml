@@ -2,7 +2,8 @@
 Strategic-merge patches consumed by the Gateway chart's post-renderer.
 */ -}}
 {{- if .Values.render.gatewayPatch }}
-{{- $caName := include "bridge.caConfigMapName" . }}
+{{- $vaultReader := eq (include "bridge.readerBackend" .) "vault" }}
+{{- $caName := ternary (include "bridge.caConfigMapName" .) "" $vaultReader }}
 {{- range $kind := list "Deployment" "StatefulSet" }}
 ---
 apiVersion: apps/v1
@@ -36,6 +37,11 @@ spec:
           volumeMounts:
             - name: credential-bridge-socket
               mountPath: /socket
+        {{- if eq (include "bridge.readerBackend" $) "files" }}
+        {{- with $.Values.reader.files.initContainers }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- end }}
         - name: credential-bridge
           image: {{ include "bridge.image" $ | quote }}
           imagePullPolicy: {{ $.Values.driver.image.pullPolicy }}
@@ -66,10 +72,17 @@ spec:
             - name: credential-bridge-socket
               mountPath: /run/openshell
               subPath: openshell
+            {{- if $vaultReader }}
             - name: credential-bridge-vault-token
               mountPath: /var/run/secrets/credential-bridge
               readOnly: true
+            {{- end }}
             {{- include "bridge.storageMounts" $ | nindent 12 }}
+            {{- if eq (include "bridge.readerBackend" $) "files" }}
+            {{- with $.Values.reader.files.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- end }}
             {{- if $caName }}
             - name: credential-bridge-vault-ca
               mountPath: /etc/vault
@@ -89,6 +102,7 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
+        {{- if $vaultReader }}
         - name: credential-bridge-vault-token
           projected:
             defaultMode: 0440
@@ -97,6 +111,7 @@ spec:
                   path: token
                   audience: {{ $.Values.vault.auth.jwtAudience | quote }}
                   expirationSeconds: 3600
+        {{- end }}
         # Restore in-cluster Kubernetes API access without sharing its JWT with the sidecar.
         - name: credential-bridge-gateway-api
           projected:
@@ -114,6 +129,11 @@ spec:
                       fieldRef:
                         fieldPath: metadata.namespace
         {{- include "bridge.storageVolumes" $ | nindent 8 }}
+        {{- if eq (include "bridge.readerBackend" $) "files" }}
+        {{- with $.Values.reader.files.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- end }}
         {{- if $caName }}
         - name: credential-bridge-vault-ca
           configMap:

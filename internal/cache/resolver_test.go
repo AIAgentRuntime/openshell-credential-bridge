@@ -21,6 +21,33 @@ import (
 
 type readFunc func(context.Context, string, string) (map[string]any, error)
 
+type fieldReadFunc func(context.Context, backend.Reference) (string, error)
+
+type sizedFieldReadFunc struct {
+	read func(context.Context, backend.Reference) (string, error)
+	size int64
+}
+
+func (f sizedFieldReadFunc) FieldSize(context.Context, backend.Reference) (int64, error) {
+	return f.size, nil
+}
+
+func (f sizedFieldReadFunc) ReadField(ctx context.Context, ref backend.Reference) (string, error) {
+	return f.read(ctx, ref)
+}
+
+func (f sizedFieldReadFunc) Read(ctx context.Context, mount, path string) (map[string]any, error) {
+	return nil, backend.ErrUnavailable
+}
+
+func (f fieldReadFunc) Read(ctx context.Context, mount, path string) (map[string]any, error) {
+	return nil, backend.ErrUnavailable
+}
+
+func (f fieldReadFunc) ReadField(ctx context.Context, ref backend.Reference) (string, error) {
+	return f(ctx, ref)
+}
+
 func (f readFunc) Read(ctx context.Context, mount, path string) (map[string]any, error) {
 	return f(ctx, mount, path)
 }
@@ -142,6 +169,179 @@ func TestNewRejectsInvalidOptions(t *testing.T) {
 			t.Fatalf("New = %v, %v; want nil and an error", r, err)
 		}
 	})
+}
+
+func TestResolveFileBatchBudgetAllowsManySmallValues(t *testing.T) {
+	t.Parallel()
+	value := "short-token"
+	r, err := New(sizedFieldReadFunc{
+		read: func(context.Context, backend.Reference) (string, error) { return value, nil },
+		size: int64(len(value)),
+	}, "", Options{FileBudget: NewFileResolveBudget()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := make([]backend.Reference, 65)
+	for i := range refs {
+		refs[i] = ref(fmt.Sprintf("path-%d", i), "token")
+	}
+	values, err := r.Resolve(t.Context(), refs)
+	if err != nil || len(values) != len(refs) {
+		t.Fatalf("Resolve = %d values, %v; want %d values, nil", len(values), err, len(refs))
+	}
+}
+
+func TestResolveConcurrentGrowthDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
+	const requests = 8
+	const refsPerRequest = 16
+	value := strings.Repeat("x", 1<<20)
+	firstReads := atomic.Int64{}
+	readGate := make(chan struct{})
+	var releaseGate sync.Once
+	r, err := New(sizedFieldReadFunc{
+		read: func(context.Context, backend.Reference) (string, error) {
+			if firstReads.Add(1) == requests {
+				releaseGate.Do(func() { close(readGate) })
+			}
+			<-readGate
+			return value, nil
+		},
+		size: 1 << 19,
+	}, "", Options{FileBudget: NewFileResolveBudget()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	results := make(chan error, requests)
+	for request := 0; request < requests; request++ {
+		refs := make([]backend.Reference, refsPerRequest)
+		for i := range refs {
+			refs[i] = ref(fmt.Sprintf("request-%d-path-%d", request, i), "token")
+		}
+		go func(refs []backend.Reference) {
+			<-start
+			_, err := r.Resolve(t.Context(), refs)
+			results <- err
+		}(refs)
+	}
+	close(start)
+	exhausted := 0
+	for range requests {
+		select {
+		case err := <-results:
+			if errors.Is(err, backend.ErrResourceExhausted) {
+				exhausted++
+			} else if err != nil {
+				t.Errorf("Resolve growth = %v, want success or resource exhausted", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("concurrent reservation growth deadlocked")
+		}
+	}
+	if exhausted == 0 {
+		t.Fatal("concurrent growth did not exercise the global budget limit")
+	}
+}
+
+func TestResolveChargesEachFieldBeforeReadingNext(t *testing.T) {
+	t.Parallel()
+	budget := NewFileResolveBudget()
+	holder, err := budget.Acquire(t.Context(), 56<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	value := strings.Repeat("x", 1<<20)
+	var reads atomic.Int64
+	r, err := New(sizedFieldReadFunc{
+		read: func(context.Context, backend.Reference) (string, error) {
+			reads.Add(1)
+			return value, nil
+		},
+		size: 1 << 19,
+	}, "", Options{FileBudget: budget})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := make([]backend.Reference, 16)
+	for i := range refs {
+		refs[i] = ref(fmt.Sprintf("path-%d", i), "token")
+	}
+	wantError(t, r, refs, backend.ErrResourceExhausted)
+	if got := reads.Load(); got >= int64(len(refs)) {
+		t.Fatalf("ReadField calls = %d, want fewer than %d after growth rejection", got, len(refs))
+	}
+}
+
+func TestResolveFileBatchBudgetRejectsBeforeReading(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int64
+	budget := NewFileResolveBudget()
+	value := strings.Repeat("x", 1<<20)
+	r, err := New(fieldReadFunc(func(context.Context, backend.Reference) (string, error) {
+		reads.Add(1)
+		return value, nil
+	}), "", Options{FileBudget: budget})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := make([]backend.Reference, 65)
+	for i := range refs {
+		refs[i] = ref(fmt.Sprintf("path-%d", i), "token")
+	}
+	wantError(t, r, refs, backend.ErrResourceExhausted)
+	if got := reads.Load(); got != 0 {
+		t.Fatalf("file reads before budget rejection = %d", got)
+	}
+}
+
+func TestResolveFileBatchBudgetAllowsExactBoundary(t *testing.T) {
+	t.Parallel()
+	value := strings.Repeat("x", 1<<20)
+	r, err := New(sizedFieldReadFunc{
+		read: func(context.Context, backend.Reference) (string, error) { return value, nil },
+		size: 1 << 20,
+	}, "", Options{FileBudget: NewFileResolveBudget()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := make([]backend.Reference, 16)
+	for i := range refs {
+		refs[i] = ref(fmt.Sprintf("path-%d", i), "token")
+	}
+	values, err := r.Resolve(t.Context(), refs)
+	if err != nil || len(values) != len(refs) {
+		t.Fatalf("Resolve = %d values, %v; want %d values, nil", len(values), err, len(refs))
+	}
+}
+
+func TestResolveFileBatchBudgetCountsDuplicateValues(t *testing.T) {
+	t.Parallel()
+	value := strings.Repeat("x", 1<<20)
+	r, err := New(fieldReadFunc(func(context.Context, backend.Reference) (string, error) {
+		return value, nil
+	}), "", Options{FileBudget: NewFileResolveBudget()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := make([]backend.Reference, 17)
+	for i := 0; i < 16; i++ {
+		refs[i] = ref(fmt.Sprintf("path-%d", i), "token")
+	}
+	refs[16] = refs[0]
+	wantError(t, r, refs, backend.ErrResourceExhausted)
+}
+
+func TestResolvePreservesResourceExhaustedFieldErrors(t *testing.T) {
+	t.Parallel()
+	r, err := New(fieldReadFunc(func(context.Context, backend.Reference) (string, error) {
+		return "", backend.ErrResourceExhausted
+	}), "", Options{FileBudget: NewFileResolveBudget()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantError(t, r, []backend.Reference{ref("path", "token")}, backend.ErrResourceExhausted)
 }
 
 func TestResolveEmptyBatch(t *testing.T) {
