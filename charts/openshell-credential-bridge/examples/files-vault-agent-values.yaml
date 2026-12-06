@@ -1,0 +1,73 @@
+# Required: set driver.image.tag to an image containing the mounted-file Reader.
+# The chart default appVersion 0.3.1 supports Vault/SQLite only.
+reader:
+  backend: files
+  files:
+    mountRoots:
+      - /var/run/credential-files/vault
+    mappings:
+      - mount: secret
+        path: tenant-a/service
+        key: token
+        file: /var/run/credential-files/vault/service-token
+    volumes:
+      - name: credential-files-vault-agent
+        emptyDir:
+          medium: Memory
+          # Headroom for a rendered file plus Agent's temporary replacement and peers.
+          sizeLimit: 32Mi
+      - name: credential-files-vault-agent-config
+        configMap:
+          name: tenant-a-bridge-vault-agent
+      - name: credential-files-vault-agent-token
+        projected:
+          defaultMode: 0440
+          sources:
+            - serviceAccountToken:
+                path: token
+                audience: vault
+                expirationSeconds: 3600
+    volumeMounts:
+      - name: credential-files-vault-agent
+        mountPath: /var/run/credential-files/vault
+        readOnly: true
+    initContainers:
+      # Kubernetes native sidecar: because this appears before credential-bridge
+      # in initContainers, its startupProbe must succeed before the bridge starts.
+      - name: vault-agent
+        image: hashicorp/vault:1.21.2
+        restartPolicy: Always
+        args: ["agent", "-config=/etc/vault-agent/config.hcl"]
+        startupProbe:
+          exec:
+            command: ["/bin/sh", "-ec", "test -s /var/run/credential-files/vault/service-token"]
+          periodSeconds: 1
+          timeoutSeconds: 1
+          failureThreshold: 60
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 100
+          runAsGroup: 65532
+        volumeMounts:
+          - name: credential-files-vault-agent
+            mountPath: /var/run/credential-files/vault
+          - name: credential-files-vault-agent-config
+            mountPath: /etc/vault-agent
+            readOnly: true
+          - name: credential-files-vault-agent-token
+            mountPath: /var/run/secrets/vault-agent
+            readOnly: true
+
+vault:
+  allowedPrefixes:
+    - mount: secret
+      prefix: tenant-a/
+
+storage:
+  allowManaged: true
+  encryption:
+    existingSecret: tenant-a-bridge-kek

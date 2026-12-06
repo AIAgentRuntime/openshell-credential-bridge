@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -14,6 +18,84 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
+
+func TestPostgresDSNSecretFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "..data-dsn")
+	const dsn = "postgres://bridge:password@database.example/bridge?sslmode=require"
+	if err := os.WriteFile(target, []byte(dsn), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "dsn")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	value, err := readSecretString(link)
+	if err != nil || value != dsn {
+		t.Fatalf("read DSN secret = %q, %v", value, err)
+	}
+	for name, data := range map[string][]byte{
+		"empty":   nil,
+		"newline": []byte(dsn + "\n"),
+		"nul":     []byte(dsn + "\x00"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "dsn")
+			if err := os.WriteFile(path, data, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readSecretString(path); err == nil || strings.Contains(err.Error(), dsn) || strings.Contains(err.Error(), path) {
+				t.Fatalf("unsafe DSN result: %v", err)
+			}
+		})
+	}
+}
+
+func TestPostgresDSNSecretFileRejectsFIFOWithoutBlocking(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "dsn")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := readSecretString(path)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("FIFO DSN read succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("FIFO DSN read blocked")
+	}
+}
+
+func TestPostgresConnectionErrorRedactsDSN(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	kek := filepath.Join(dir, "kek")
+	if err := os.WriteFile(kek, bytes.Repeat([]byte{1}, 32), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	const canary = "POSTGRES_PASSWORD_CANARY"
+	dsnFile := filepath.Join(dir, "dsn")
+	if err := os.WriteFile(dsnFile, []byte("postgres://bridge:"+canary+"@127.0.0.1:1/bridge?sslmode=disable"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Storage{
+		Backend: "postgres", Postgres: config.Postgres{DSNFile: dsnFile},
+		Encryption: config.Encryption{KEKFile: kek, KEKID: "v1"},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	_, _, err := openStorage(ctx, cfg, false)
+	if err == nil || strings.Contains(err.Error(), canary) || strings.Contains(err.Error(), dsnFile) {
+		t.Fatalf("postgres error leaked DSN: %v", err)
+	}
+}
 
 func TestStorageStartupAndRestart(t *testing.T) {
 	t.Parallel()

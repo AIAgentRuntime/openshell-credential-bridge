@@ -1,6 +1,6 @@
 # OpenShell Credential Bridge design
 
-The Bridge is an external credential driver for the unmodified OpenShell v0.1.11 Gateway. A tenant runs one Gateway and one Bridge, sharing a private Unix socket. The Gateway's own database stores opaque references to credentials; the Bridge's separate SQLite database holds the durable credential records. There is no network credential listener or fallback driver.
+The Bridge is an external credential driver for the unmodified OpenShell v0.1.11 Gateway. A tenant runs one Gateway and one Bridge, sharing a private Unix socket. The Gateway's own database stores opaque references to credentials; the Bridge's separate SQLite or PostgreSQL ObjectStore holds the durable credential records. There is no network credential listener or fallback driver.
 
 ## Routing and lifetime
 
@@ -20,15 +20,21 @@ Kubernetes auth uses a rotating Vault-audience JWT projected only to the Bridge.
 
 The cache is in memory, bounded, and initialized empty on restart. A value is read again on demand after its TTL. When that read fails, the expired value is not served. No events or background secret polling are required. Vault authentication and token lifecycle maintenance are separate from secret reads.
 
+## Mounted-file boundary
+
+An explicit file Reader can replace direct Vault reads without changing `hcv:` references, handles, ownership checks, allowlist authorization, or RPC status mapping. Deployment configuration maps each exact mount/path/key identity to one file below one of several configured read-only roots. The Reader retains paths only, resolves symlinks inside the root, and opens the resolved regular file for every request. It preserves file bytes as the string value, does not use the Vault value cache, and observes CSI or renderer atomic rotation on the next resolve. Missing, empty, unmapped, non-regular, and root-escaping targets fail closed. File mode creates no Vault client and needs no Vault authentication configuration.
+
 ## Durable storage
 
-SQLite is hosted on a dedicated tenant PVC with correct local-style filesystem locking, not the Gateway's SQLite file or a shared NFS filesystem. Run one active Gateway replica, including during upgrades. The operator supplies a stable 256-bit KEK as a read-only binary file. Each managed credential write encrypts the value with its own random data encryption key and uses AES-256-GCM to wrap that key with the KEK. Authenticated metadata binds the ciphertext to the credential's identity and scope. The database layer only receives managed ciphertext and Vault reference metadata; it does not receive Vault-resolved values or a KEK.
+SQLite remains the default and is hosted on a dedicated tenant PVC with correct local-style filesystem locking, not the Gateway's SQLite file or a shared NFS filesystem. PostgreSQL is an explicit external-library alternative and does not mount the SQLite PVC. Run one active Gateway replica, including during upgrades, for both backends.
 
-The offline `--init-storage` operation initializes a new database with its key. Normal startup refuses missing storage or a missing or wrong KEK. Protect database backups and key backups separately; restore the matching pair. Key rotation and importing records from another driver are not supported.
+The operator supplies a stable 256-bit KEK as a read-only binary file. Each managed credential write encrypts the value with its own random data encryption key and uses AES-256-GCM to wrap that key with the KEK. Authenticated metadata binds the ciphertext to the credential's identity and scope. The database layer receives only managed ciphertext and reference metadata; it does not receive resolved values or a KEK.
+
+The offline `--init-storage` operation initializes a new schema with its key verifier. PostgreSQL initialization is serialized with a transaction advisory lock. Normal startup performs no DDL and refuses missing/unsupported schema or a missing/wrong KEK. It selects and retains the validated `current_schema` for runtime-qualified metadata and object SQL; later `search_path` changes cannot redirect CRUD to another schema, and loss of the selected tables fails closed. Its DSN is read from a Secret-mounted file and never belongs in configuration output. During runtime, the DSN and any HA, DNS, or proxy route must continue to resolve to the same logical PostgreSQL database whose schema and KEK were validated. The Bridge reconnects according to the DSN but does not identify or reject a switch to an independent database; operators own that deployment guarantee, and a single hostname does not prove backend identity. Session pooling is supported only under that same-logical-database condition; transaction pooling is unsupported. Protect database backups and key backups separately; restore the matching pair. Choosing PostgreSQL for new writes and moving existing SQLite records are separate operations: this implementation provides no data migration, key rotation, MySQL backend, or record-import tool.
 
 ## Startup and deployment
 
-The [Helm chart](../charts/openshell-credential-bridge/README.md) installs non-secret configuration and a separate, opt-in storage bootstrap Job. Only the Bridge sidecar mounts the database, KEK and Vault token in the Gateway Pod. The bootstrap Job mounts the database and KEK but no service-account token. The Gateway keeps its own Kubernetes and peer credentials and never receives the Vault token.
+The [Helm chart](../charts/openshell-credential-bridge/README.md) installs non-secret configuration and a separate, opt-in storage bootstrap Job. In SQLite mode only the Bridge mounts the PVC; in PostgreSQL mode only the Bridge mounts the DSN Secret file. The Bridge always mounts the KEK. The bootstrap Job mounts the selected storage inputs and KEK but no service-account token. The Gateway keeps its own Kubernetes and peer credentials and never receives the Vault token, DSN, KEK, or mounted credential files.
 
 A non-root init container creates a private socket directory on a dedicated `emptyDir`. The Bridge serves the socket only after its database and KEK are validated. A native sidecar startup probe negotiates the protocol before Kubernetes starts the Gateway. With `vault.failFast: false`, managed RPCs continue while Vault is unavailable; Vault-backed operations that need a read fail. With `vault.failFast: true`, an initial Vault auth failure prevents the socket from becoming ready. The probe itself does not read credentials or check Vault.
 

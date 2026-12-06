@@ -1,0 +1,37 @@
+# Required: set driver.image.tag to an image containing the mounted-file Reader.
+# The chart default appVersion 0.3.1 supports Vault/SQLite only.
+reader:
+  backend: files
+  files:
+    mountRoots:
+      - /var/run/credential-files/csi
+    mappings:
+      - mount: secret
+        path: tenant-a/service
+        key: token
+        file: /var/run/credential-files/csi/service-token
+    volumes:
+      - name: credential-files-csi
+        csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: tenant-a-bridge-credentials
+    volumeMounts:
+      # Mount the CSI directory. Do not use subPath: atomic ..data rotations
+      # must remain visible to the file reader.
+      - name: credential-files-csi
+        mountPath: /var/run/credential-files/csi
+        readOnly: true
+    initContainers: []
+
+# Authorization remains the same hcv mount/path policy used by Vault mode.
+vault:
+  allowedPrefixes:
+    - mount: secret
+      prefix: tenant-a/
+
+storage:
+  allowManaged: true
+  encryption:
+    existingSecret: tenant-a-bridge-kek

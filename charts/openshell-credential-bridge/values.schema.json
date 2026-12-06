@@ -2,7 +2,70 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "required": ["vault", "storage"],
+  "allOf": [
+    {
+      "if": { "required": ["reader"], "properties": { "reader": { "required": ["backend"], "properties": { "backend": { "const": "vault" } } } } },
+      "then": {
+        "properties": {
+          "vault": {
+            "properties": {
+              "address": { "type": "string", "pattern": "^https?://.+" },
+              "auth": { "properties": { "role": { "type": "string", "minLength": 1 } } }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "required": ["storage"], "properties": { "storage": { "required": ["backend"], "properties": { "backend": { "const": "postgres" } } } } },
+      "then": {
+        "properties": {
+          "storage": {
+            "required": ["postgres"],
+            "properties": {
+              "postgres": {
+                "properties": { "existingSecret": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
   "properties": {
+    "reader": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backend", "files"],
+      "properties": {
+        "backend": { "type": "string", "enum": ["vault", "files"] },
+        "files": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mountRoots", "mappings", "volumes", "volumeMounts", "initContainers"],
+          "properties": {
+            "mountRoots": { "type": "array", "items": { "type": "string", "pattern": "^/" } },
+            "mappings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["mount", "path", "key", "file"],
+                "properties": {
+                  "mount": { "type": "string", "minLength": 1 },
+                  "path": { "type": "string", "minLength": 1 },
+                  "key": { "type": "string", "minLength": 1 },
+                  "file": { "type": "string", "pattern": "^/" }
+                }
+              }
+            },
+            "volumes": { "type": "array", "items": { "type": "object" } },
+            "volumeMounts": { "type": "array", "items": { "type": "object" } },
+            "initContainers": { "type": "array", "items": { "type": "object" } }
+          }
+        }
+      }
+    },
     "driver": {
       "type": "object",
       "properties": {
@@ -14,7 +77,7 @@
       "additionalProperties": false,
       "required": ["address", "auth", "allowedPrefixes"],
       "properties": {
-        "address": { "type": "string", "pattern": "^https?://.+" },
+        "address": { "type": "string" },
         "namespace": { "type": "string" },
         "timeout": { "type": "string" },
         "tls": { "type": "object" },
@@ -37,7 +100,7 @@
           "required": ["role", "jwtAudience"],
           "properties": {
             "mount": { "type": "string", "minLength": 1 },
-            "role": { "type": "string", "minLength": 1 },
+            "role": { "type": "string" },
             "jwtAudience": { "type": "string", "minLength": 1 }
           }
         },
@@ -57,7 +120,17 @@
       "additionalProperties": false,
       "required": ["encryption"],
       "properties": {
+        "backend": { "type": "string", "enum": ["sqlite", "postgres"] },
         "existingClaim": { "type": "string" },
+        "postgres": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["existingSecret", "secretKey"],
+          "properties": {
+            "existingSecret": { "type": "string" },
+            "secretKey": { "type": "string", "minLength": 1 }
+          }
+        },
         "persistence": {
           "type": "object",
           "additionalProperties": false,

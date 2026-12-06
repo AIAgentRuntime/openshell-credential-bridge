@@ -13,12 +13,14 @@ import (
 
 	"github.com/fourhu/openshell-credential-bridge/internal/backend"
 	"github.com/fourhu/openshell-credential-bridge/internal/observe"
+	"github.com/fourhu/openshell-credential-bridge/internal/rpcstate"
 )
 
 // Options controls secret caching independently of the Vault client's token cache.
 type Options struct {
 	TTL        time.Duration
 	MaxEntries int
+	FileBudget *ByteBudget
 }
 
 // Stats contains cumulative per-reference counters, including duplicate
@@ -40,6 +42,11 @@ type pathRequest struct {
 	path    pathID
 	indices []int
 }
+
+const (
+	maxFileValueBytes   int64 = 1 << 20
+	maxFileResolveBytes int64 = 16 << 20
+)
 
 type cacheEntry struct {
 	path      pathID
@@ -141,8 +148,38 @@ func (r *Resolver) Resolve(ctx context.Context, refs []backend.Reference) ([]str
 		groups[index].indices = append(groups[index].indices, i)
 	}
 	values := make([]string, len(refs))
+	var reservation *ByteReservation
+	if _, fileReader := r.reader.(backend.FieldReader); fileReader && r.options.FileBudget != nil {
+		estimate := int64(0)
+		if sizer, ok := r.reader.(backend.FieldSizer); ok {
+			for _, ref := range refs {
+				size, err := sizer.FieldSize(ctx, ref)
+				if err != nil {
+					return nil, err
+				}
+				if size < 0 || size > maxFileValueBytes {
+					return nil, backend.ErrInvalidData
+				}
+				if estimate > maxFileResolveBytes-size {
+					return nil, backend.ErrResourceExhausted
+				}
+				estimate += size
+			}
+		} else {
+			estimate = int64(len(refs)) * maxFileValueBytes
+		}
+		var err error
+		reservation, err = r.options.FileBudget.Acquire(ctx, estimate)
+		if err != nil {
+			return nil, err
+		}
+		if !rpcstate.RegisterRelease(ctx, reservation.Release) {
+			defer reservation.Release()
+		}
+	}
+	var fileResolveBytes int64
 	for _, group := range groups {
-		if err := r.resolvePath(ctx, group, refs, values); err != nil {
+		if err := r.resolvePath(ctx, group, refs, values, reservation, &fileResolveBytes); err != nil {
 			return nil, err
 		}
 	}
@@ -152,7 +189,7 @@ func (r *Resolver) Resolve(ctx context.Context, refs []backend.Reference) ([]str
 	return values, nil
 }
 
-func (r *Resolver) resolvePath(ctx context.Context, group pathRequest, refs []backend.Reference, values []string) error {
+func (r *Resolver) resolvePath(ctx context.Context, group pathRequest, refs []backend.Reference, values []string, reservation *ByteReservation, fileResolveBytes *int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -183,7 +220,48 @@ func (r *Resolver) resolvePath(ctx context.Context, group pathRequest, refs []ba
 
 	r.miss.Add(uint64(len(group.indices)))
 	r.observer.Cache("miss", uint64(len(group.indices)))
-	data, err := r.reader.Read(ctx, group.path.mount, group.path.path)
+	var data map[string]any
+	var err error
+	if fields, ok := r.reader.(backend.FieldReader); ok {
+		data = make(map[string]any, len(group.indices))
+		var pathReadBytes int64
+		for _, i := range group.indices {
+			if _, exists := data[refs[i].Key]; exists {
+				continue
+			}
+			var value string
+			value, err = fields.ReadField(ctx, refs[i])
+			if err != nil {
+				break
+			}
+			if int64(len(value)) > maxFileValueBytes {
+				return backend.ErrInvalidData
+			}
+			occurrences := 0
+			for _, index := range group.indices {
+				if refs[index].Key == refs[i].Key {
+					occurrences++
+				}
+			}
+			valueBytes := int64(len(value)) * int64(occurrences)
+			if pathReadBytes > maxFileResolveBytes-valueBytes {
+				return backend.ErrResourceExhausted
+			}
+			pathReadBytes += valueBytes
+			if reservation != nil {
+				if *fileResolveBytes > maxFileResolveBytes-valueBytes {
+					return backend.ErrResourceExhausted
+				}
+				if err := reservation.Ensure(ctx, *fileResolveBytes+valueBytes); err != nil {
+					return err
+				}
+				*fileResolveBytes += valueBytes
+			}
+			data[refs[i].Key] = value
+		}
+	} else {
+		data, err = r.reader.Read(ctx, group.path.mount, group.path.path)
+	}
 	if err != nil {
 		err = readError(err)
 		if r.options.TTL > 0 && (errors.Is(err, backend.ErrForbidden) || errors.Is(err, backend.ErrNotFound)) {
@@ -359,6 +437,7 @@ func readError(err error) error {
 		backend.ErrUnauthenticated,
 		backend.ErrTLS,
 		backend.ErrInvalidData,
+		backend.ErrResourceExhausted,
 		backend.ErrUnavailable,
 		context.Canceled,
 		context.DeadlineExceeded,

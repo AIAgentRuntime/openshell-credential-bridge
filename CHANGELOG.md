@@ -6,6 +6,11 @@ not an announcement of a published release.
 
 ## [Unreleased]
 
+### Added
+
+- Optional mounted-file credential Reader with CSI and Vault Agent examples, preserving the existing `hcv:` reference contract.
+- Optional PostgreSQL ObjectStore backend with explicit initialization and Secret-file DSN configuration; SQLite remains the default and no data migration is performed.
+
 ## [0.3.1]
 
 ### Added
