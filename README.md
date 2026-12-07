@@ -55,7 +55,12 @@ kubectl -n openshell create configmap credential-bridge-config \
 
 Supply `vault-ca` with `ca.crt`, or remove its mount and `vault.tls` from the sample to use system roots. Run and remove the bootstrap Job, merge [`deploy/gateway.toml`](deploy/gateway.toml) into the Gateway configuration, and merge [`deploy/sidecar-patch.yaml`](deploy/sidecar-patch.yaml) into the existing Deployment. Preserve the Gateway's existing requirements, including RBAC, TLS and its own database. The patch disables automatic token mounting and replaces only the Gateway's Kubernetes API token mount, so any custom containers that depend on automatic mounting need their own explicit projection. Keep Gateway autoscaling off.
 
-Images are published to `docker.io/joe4hu/openshell-credential-bridge` for `linux/amd64` and `linux/arm64`. Use a verified version or digest; `VERSION` is not evidence of publication. See [Releasing](docs/releasing.md).
+Images are published to `docker.io/laiks/openshell-credential-bridge` for `linux/amd64` and `linux/arm64`.
+
+Every push to `main` publishes `:main` and an immutable `:sha-<commit>` tag. Version
+tags publish an immutable version and are signed. Prefer a digest or `:sha-<commit>`
+over `:main`, which moves. `VERSION` is not evidence of publication. See
+[Releasing](docs/releasing.md).
 
 ## Configure
 

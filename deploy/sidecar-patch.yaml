@@ -13,7 +13,7 @@ spec:
         fsGroup: 1000 # Match the Gateway Pod and the bootstrap Job.
       initContainers:
         - name: credential-bridge-socket-setup
-          image: &bridgeImage docker.io/joe4hu/openshell-credential-bridge:<VERSION> # Use a verified tag or digest.
+          image: &bridgeImage docker.io/laiks/openshell-credential-bridge:<VERSION> # Use a verified tag or digest.
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-ec", "mkdir -p /socket/openshell; chmod 2750 /socket/openshell"]
           securityContext: &bridgeSecurity

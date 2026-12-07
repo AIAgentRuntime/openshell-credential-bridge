@@ -14,7 +14,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: init-storage
-          image: docker.io/joe4hu/openshell-credential-bridge:<VERSION>
+          image: docker.io/laiks/openshell-credential-bridge:<VERSION>
           args: ["--config", "/etc/openshell/credential-bridge.yaml", "--init-storage"]
           securityContext:
             runAsUser: 65532

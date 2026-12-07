@@ -1,12 +1,21 @@
 # Releasing
 
-The release workflow publishes a signed multiarchitecture image to `docker.io/joe4hu/openshell-credential-bridge`. It does not publish standalone binaries or floating tags such as `latest`.
+Two workflows publish to `docker.io/laiks/openshell-credential-bridge`:
+
+- **Publish** (`.github/workflows/publish.yml`) runs on every push to `main` and
+  pushes `:main` plus an immutable `:sha-<commit>` tag. It runs the same checks gate
+  as a release. Only a push to `main` publishes, never a pull request, so registry
+  credentials never meet code from a fork.
+- **Release** (`.github/workflows/release.yml`) runs on protected `v*` tags and
+  publishes a signed immutable version, as described below.
+
+Neither publishes standalone binaries or a `latest` tag.
 
 ## Set up GitHub
 
 1. Protect `main` with required reviews and CI checks. Add a `v*` tag ruleset that allows release managers to create tags but prevents replacing or deleting them.
 2. Create a protected `release` environment restricted to `v*` tags. Require trusted reviewers, prevent self-review, and disable bypass where supported. Reviewers check the tagged commit, successful checks and exported artifact before approval.
-3. Keep the default workflow token read-only. Only the protected publish job requests `id-token: write` for Sigstore. It authenticates to Docker Hub with the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets, which belong to the `release` environment only and are never exposed to the build job. Use a Docker Hub access token limited to Read & Write on `joe4hu/openshell-credential-bridge`, not the account password. Create the repository on Docker Hub beforehand and set its visibility deliberately; a private repository requires image-pull credentials in Kubernetes.
+3. Keep the default workflow token read-only. Only the protected publish job requests `id-token: write` for Sigstore. It authenticates to Docker Hub with the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` secrets, which are never exposed to the build job. Set them as repository secrets so the Publish workflow can read them; the Release workflow reads the same secrets, or `release` environment secrets if you prefer to scope them there. Use a Docker Hub access token limited to Read & Write on `laiks/openshell-credential-bridge`, not the account password. Create the repository on Docker Hub beforehand and set its visibility deliberately; a private repository requires image-pull credentials in Kubernetes.
 
 ## Tag and approve
 
@@ -27,7 +36,7 @@ CI builds a glibc-compatible CGO image for `linux/amd64` and `linux/arm64`, with
 Use the published index digest from the workflow summary:
 
 ```sh
-image=docker.io/joe4hu/openshell-credential-bridge
+image=docker.io/laiks/openshell-credential-bridge
 version="$(cat VERSION)"
 # Set digest to the sha256:... value from the publish summary.
 cosign verify \
