@@ -93,7 +93,7 @@ jobs:
 
   publish:
     name: Publish and sign image
-    if: github.repository == 'fourhu/openshell-credential-bridge'
+    if: github.repository == 'AIAgentRuntime/openshell-credential-bridge'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -104,7 +104,7 @@ jobs:
       VERSION: ${{ needs.build.outputs.version }}
       EXPECTED_DIGEST: ${{ needs.build.outputs.digest }}
       ARCHIVE_SHA256: ${{ needs.build.outputs.archive-sha256 }}
-      IMAGE: docker.io/joe4hu/openshell-credential-bridge
+      IMAGE: docker.io/laiks/openshell-credential-bridge
     steps:
       # No checkout and no project code executes in this privileged job.
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7

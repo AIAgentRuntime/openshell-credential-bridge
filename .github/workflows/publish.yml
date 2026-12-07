@@ -1,0 +1,99 @@
+name: Publish
+
+# Automatic development images. Every push to main publishes a multiarchitecture
+# image to the laiks Docker Hub organization. Version releases stay in
+# release.yml, which publishes immutable version tags from protected tags.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: docker.io/laiks/openshell-credential-bridge
+
+jobs:
+  checks:
+    name: Checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+
+  publish:
+    name: Publish development image
+    needs: checks
+    # Only a push to main runs here, never a pull request: pushing to main
+    # already requires write access, so registry credentials never meet code
+    # from a fork.
+    if: github.repository == 'AIAgentRuntime/openshell-credential-bridge'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Read image version
+        id: version
+        run: |
+          echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        with:
+          cache-image: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          cache-binary: false
+      - name: Authenticate to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
+            echo 'Set the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN repository secrets.' >&2
+            exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+      - name: Build and push both architectures
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          pull: true
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}-main.${{ steps.version.outputs.short_sha }}
+            REVISION=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE }}:main
+            ${{ env.IMAGE }}:sha-${{ steps.version.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}-main.${{ steps.version.outputs.short_sha }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+      - name: Summarize the published image
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          SHORT_SHA: ${{ steps.version.outputs.short_sha }}
+        run: |
+          {
+            printf '## Published development image\n\n'
+            printf '`%s:main`\n\n' "$IMAGE"
+            printf '`%s:sha-%s`\n\n' "$IMAGE" "$SHORT_SHA"
+            printf 'Pin deployments to `%s@%s`.\n\n' "$IMAGE" "$DIGEST"
+            printf 'Includes linux/amd64, linux/arm64, SBOM and provenance.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove registry credentials
+        if: always()
+        run: docker logout docker.io
