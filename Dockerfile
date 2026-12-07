@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build on the target architecture so CGO uses the matching C compiler.
 # The Bookworm Go image includes GCC via buildpack-deps.
-FROM golang:1.26-bookworm AS build
+FROM golang:1.27-bookworm AS build
 ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
