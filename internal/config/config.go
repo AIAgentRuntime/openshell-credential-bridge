@@ -283,8 +283,22 @@ func (v Vault) Validate() error {
 	u, err := url.Parse(v.Address)
 	if err != nil || u == nil || u.Opaque != "" || u.Hostname() == "" || u.User != nil ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(v.Address, "#") ||
-		(u.Path != "" && u.Path != "/") || u.RawPath != "" || strings.ContainsAny(v.Address, "\r\n\t ") {
-		return errors.New("vault.address must be an http(s) server URL without credentials, query, fragment or path")
+		u.RawPath != "" || strings.ContainsAny(v.Address, "\r\n\t ") {
+		return errors.New("vault.address must be an http(s) server URL without credentials, query or fragment")
+	}
+	// An enterprise Vault can sit behind an extra API path prefix. The SDK joins
+	// addr.Path ahead of the /v1 it adds itself, so the prefix travels in the
+	// address. Segments must be safe relative paths, and a leading v1 would
+	// double the SDK's own /v1.
+	if prefix := strings.Trim(u.Path, "/"); prefix != "" {
+		for part := range strings.SplitSeq(prefix, "/") {
+			if !safePath(part) {
+				return errors.New("vault.address path must be a safe relative prefix")
+			}
+		}
+		if strings.SplitN(prefix, "/", 2)[0] == "v1" {
+			return errors.New("vault.address must not include /v1; the client adds it")
+		}
 	}
 	if !validHost(u.Hostname()) || (strings.Contains(u.Host, "[") && net.ParseIP(u.Hostname()) == nil) {
 		return errors.New("vault.address has an invalid host")
