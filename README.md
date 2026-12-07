@@ -3,7 +3,7 @@
 [![CI](https://github.com/fourhu/openshell-credential-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/fourhu/openshell-credential-bridge/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
-The OpenShell Credential Bridge is an external credential driver for [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/tree/v0.1.11). It reads existing HashiCorp Vault KV v2 secrets by reference and stores OpenShell-managed credentials, such as sandbox SSH host keys, encrypted in a tenant-specific SQLite database. The Gateway uses one driver, `credential-bridge`, over a Unix socket.
+The OpenShell Credential Bridge is an external credential driver for [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/tree/v0.1.11). It resolves existing credentials by unchanged `hcv:` references from Vault KV v2 or explicitly mapped read-only files, and stores OpenShell-managed credentials encrypted in SQLite (default) or PostgreSQL. The Gateway uses one driver, `credential-bridge`, over a Unix socket.
 
 ## Use a Vault reference
 
@@ -42,7 +42,7 @@ The Bridge stores the reference metadata and returns an opaque handle without re
 
 ## Deploy
 
-Follow the [Helm chart guide](charts/openshell-credential-bridge/README.md) for prerequisites and commands. Use one active Gateway replica with a tenant-specific PVC (existing, or created by the chart with a configurable StorageClass), a stable 32-byte raw KEK in an existing Secret, and a Vault role bound to the Gateway Pod's namespace, ServiceAccount and Vault token audience. The Bridge is a native sidecar. Its startup probe negotiates over `/run/openshell/credential-bridge.sock` before the Gateway starts. The Vault-audience token, SQLite volume and KEK are mounted in the Bridge, not in the Gateway or sandboxes; the Gateway retains its own API and peer access.
+Follow the [Helm chart guide](charts/openshell-credential-bridge/README.md) for prerequisites and commands. Use one active Gateway replica, a stable 32-byte raw KEK in an existing Secret, and either the default tenant SQLite PVC or an external PostgreSQL database whose DSN is mounted from a Secret file. Direct Vault mode also needs a role bound to the Gateway Pod's namespace, ServiceAccount and Vault token audience; file mode instead mounts only configured credential files. The Bridge is a native sidecar. Its startup probe negotiates over `/run/openshell/credential-bridge.sock` before the Gateway starts. Storage credentials, credential files, Vault token and KEK are not mounted in the Gateway or sandboxes.
 
 Initialize a **new** database explicitly using the chart's optional Job, or run [`deploy/init-storage-job.yaml`](deploy/init-storage-job.yaml) once when using the raw deployment. The Job runs `--init-storage` without contacting Vault. Disable or delete the Job when bootstrap succeeds, before starting the Gateway. Normal startup will not create a missing database and refuses the wrong KEK. If the database or KEK is lost, restore the matching backups; do not initialize a replacement for a running tenant. This is a new storage owner, not an in-place migration: do not point a Gateway with existing handles at it.
 
@@ -63,12 +63,13 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 
 | Setting | What to configure |
 | --- | --- |
-| `vault.address`, `vault.namespace` | Vault HTTPS URL; leave namespace empty for Community Vault. |
+| `reader.backend`, `reader.files` | `vault` (default) or exact one-field-per-file mappings below configured mount roots. File mode reopens each file on every resolve. |
+| `vault.address`, `vault.namespace` | Vault HTTPS URL and optional namespace; required only for direct Vault mode. |
 | `vault.allowedPrefixes` | Allowed mount and logical path pairs, for example `{mount: secret, prefix: tenant-a/}` for a directory, or `{mount: "12345/global/app/kv", prefix: key}` for one exact path. Match the Vault role's read ACL. |
 | `vault.auth`, `vault.tls` | Kubernetes auth mount, role and projected JWT path; optional CA file, otherwise system roots. |
 | `vault.failFast` | `false` by default: serve SQLite without Vault and retry authentication in the background. `true`: require Vault authentication before exposing the socket. |
 | `cache.ttl`, `cache.maxEntries` | Bounded in-memory cache of Vault reads. `ttl: 0s` disables it; expired entries are never used. |
-| `storage.backend`, `storage.sqlite.path` | `sqlite` and the database file on the tenant PVC. |
+| `storage.backend`, `storage.sqlite.path`, `storage.postgres.dsnFile` | `sqlite` (default) with a PVC file, or `postgres` with a DSN read from a Secret-mounted file. Switching does not migrate existing records. |
 | `storage.allowManaged` | Defaults to `false`. Explicitly set it to `true` to support ordinary Gateway writes, including sandbox SSH and refresh material. |
 | `storage.encryption.kekFile`, `kekId` | Read-only file containing exactly 32 raw bytes (no newline, hex, or base64 text) and its stable key ID. |
 | `server.socketPath`, `server.metricsAddress` | Private Unix socket and optional HTTP `/metrics` listener. The deployment examples bind metrics to `127.0.0.1:9091` to avoid the Gateway's port. |

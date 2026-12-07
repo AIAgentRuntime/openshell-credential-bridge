@@ -21,10 +21,28 @@ import (
 
 // Config contains only deployment configuration, never Vault credentials.
 type Config struct {
+	Reader  Reader  `yaml:"reader"`
 	Vault   Vault   `yaml:"vault"`
 	Server  Server  `yaml:"server"`
 	Cache   Cache   `yaml:"cache"`
 	Storage Storage `yaml:"storage"`
+}
+
+type Reader struct {
+	Backend string      `yaml:"backend"`
+	Files   FilesReader `yaml:"files"`
+}
+
+type FilesReader struct {
+	MountRoots []string      `yaml:"mountRoots"`
+	Mappings   []FileMapping `yaml:"mappings"`
+}
+
+type FileMapping struct {
+	Mount string `yaml:"mount"`
+	Path  string `yaml:"path"`
+	Key   string `yaml:"key"`
+	File  string `yaml:"file"`
 }
 
 type Vault struct {
@@ -72,11 +90,16 @@ type Storage struct {
 	Backend      string     `yaml:"backend"`
 	AllowManaged bool       `yaml:"allowManaged"`
 	SQLite       SQLite     `yaml:"sqlite"`
+	Postgres     Postgres   `yaml:"postgres"`
 	Encryption   Encryption `yaml:"encryption"`
 }
 
 type SQLite struct {
 	Path string `yaml:"path"`
+}
+
+type Postgres struct {
+	DSNFile string `yaml:"dsnFile"`
 }
 
 type Encryption struct {
@@ -92,6 +115,7 @@ func defaults() Config {
 				Method: "kubernetes", Mount: "kubernetes",
 				JWTPath: "/var/run/secrets/kubernetes.io/serviceaccount/token",
 			}},
+		Reader: Reader{Backend: "vault"},
 		Server: Server{SocketPath: "/run/openshell/credential-bridge.sock", MetricsAddress: "127.0.0.1:9090", LogLevel: "info"},
 		Cache:  Cache{TTL: time.Minute, MaxEntries: 256},
 		Storage: Storage{
@@ -131,8 +155,23 @@ func Load(path string) (Config, error) {
 
 // Validate checks a fully populated configuration; defaults are applied by Load.
 func (c Config) Validate() error {
-	if err := c.Vault.Validate(); err != nil {
-		return err
+	switch c.Reader.Backend {
+	case "vault":
+		if len(c.Reader.Files.MountRoots) != 0 || len(c.Reader.Files.Mappings) != 0 {
+			return errors.New("reader.files requires reader.backend files")
+		}
+		if err := c.Vault.Validate(); err != nil {
+			return err
+		}
+	case "files":
+		if err := c.Reader.Files.Validate(); err != nil {
+			return err
+		}
+		if err := validateAllowedPrefixes(c.Vault.AllowedPrefixes); err != nil {
+			return err
+		}
+	default:
+		return errors.New("reader.backend must be vault or files")
 	}
 	switch c.Server.LogLevel {
 	case "debug", "info", "warn", "error":
@@ -155,18 +194,82 @@ func (c Config) Validate() error {
 	if c.Cache.TTL > 0 && c.Cache.MaxEntries <= 0 {
 		return errors.New("cache.maxEntries must be positive when caching is enabled")
 	}
-	if c.Storage.Backend != "sqlite" {
-		return errors.New("storage.backend must be sqlite")
+	if !absoluteFile(c.Storage.Encryption.KEKFile) {
+		return errors.New("storage.encryption.kekFile must be an absolute file path")
 	}
-	if !absoluteFile(c.Storage.SQLite.Path) || !absoluteFile(c.Storage.Encryption.KEKFile) {
-		return errors.New("storage.sqlite.path and storage.encryption.kekFile must be absolute file paths")
+	var storagePath string
+	switch c.Storage.Backend {
+	case "sqlite":
+		if !absoluteFile(c.Storage.SQLite.Path) {
+			return errors.New("storage.sqlite.path must be an absolute file path")
+		}
+		storagePath = c.Storage.SQLite.Path
+	case "postgres":
+		if !absoluteFile(c.Storage.Postgres.DSNFile) {
+			return errors.New("storage.postgres.dsnFile must be an absolute file path")
+		}
+		storagePath = c.Storage.Postgres.DSNFile
+	default:
+		return errors.New("storage.backend must be sqlite or postgres")
 	}
-	if c.Storage.SQLite.Path == c.Storage.Encryption.KEKFile || c.Storage.SQLite.Path == c.Server.SocketPath ||
+	if storagePath == c.Storage.Encryption.KEKFile || storagePath == c.Server.SocketPath ||
 		c.Storage.Encryption.KEKFile == c.Server.SocketPath {
-		return errors.New("database, KEK and socket must use distinct paths")
+		return errors.New("storage configuration paths, KEK and socket must be distinct")
 	}
 	if id := c.Storage.Encryption.KEKID; len(id) > 64 || !safePath(id) || strings.Contains(id, "/") {
 		return errors.New("storage.encryption.kekId must be a nonempty key identifier")
+	}
+	return nil
+}
+
+func (f FilesReader) Validate() error {
+	if len(f.MountRoots) == 0 {
+		return errors.New("reader.files.mountRoots must not be empty")
+	}
+	roots := make(map[string]bool, len(f.MountRoots))
+	for _, root := range f.MountRoots {
+		if !absoluteFile(root) || roots[root] {
+			return errors.New("reader.files.mountRoots must contain distinct absolute directory paths")
+		}
+		roots[root] = true
+	}
+	if len(f.Mappings) == 0 {
+		return errors.New("reader.files.mappings must not be empty")
+	}
+	mapped := make(map[string]bool, len(f.Mappings))
+	for _, mapping := range f.Mappings {
+		if !safePath(mapping.Mount) || !safePath(mapping.Path) || !safeSegment(mapping.Key) || !absoluteFile(mapping.File) {
+			return errors.New("reader.files.mappings requires safe mount, path and key values and an absolute file path")
+		}
+		if strings.Contains(mapping.Mount, "/data/") || strings.HasSuffix(mapping.Mount, "/data") {
+			return errors.New("reader.files.mappings.mount cannot contain /data/ or end with /data; use a different mount name because hcv references split at the first /data/")
+		}
+		id := mapping.Mount + "\x00" + mapping.Path + "\x00" + mapping.Key
+		if mapped[id] {
+			return errors.New("reader.files.mappings must not contain duplicate references")
+		}
+		mapped[id] = true
+		inside := false
+		for root := range roots {
+			rel, err := filepath.Rel(root, mapping.File)
+			if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+				inside = true
+				break
+			}
+		}
+		if !inside {
+			return errors.New("reader.files mapping file must be below a configured mount root")
+		}
+	}
+	return nil
+}
+
+func validateAllowedPrefixes(prefixes []backend.Prefix) error {
+	for _, scope := range prefixes {
+		prefix := strings.TrimSuffix(scope.Prefix, "/")
+		if !safePath(scope.Mount) || (scope.Prefix != "" && scope.Prefix != "*" && !safePath(prefix)) {
+			return errors.New("vault.allowedPrefixes requires a safe mount and an exact path, directory prefix, empty string or *")
+		}
 	}
 	return nil
 }
@@ -202,11 +305,8 @@ func (v Vault) Validate() error {
 	if v.Namespace != "" && !safePath(v.Namespace) {
 		return errors.New("vault.namespace must be a safe relative path")
 	}
-	for _, scope := range v.AllowedPrefixes {
-		prefix := strings.TrimSuffix(scope.Prefix, "/")
-		if !safePath(scope.Mount) || (scope.Prefix != "" && scope.Prefix != "*" && !safePath(prefix)) {
-			return errors.New("vault.allowedPrefixes requires a safe mount and an exact path, directory prefix, empty string or *")
-		}
+	if err := validateAllowedPrefixes(v.AllowedPrefixes); err != nil {
+		return err
 	}
 	if v.Timeout <= 0 {
 		return errors.New("vault.timeout must be positive")
@@ -245,6 +345,10 @@ func asciiAlphaNumeric(r rune) bool {
 
 func pathRune(r rune) bool {
 	return asciiAlphaNumeric(r) || r == '-' || r == '_' || r == '.'
+}
+
+func safeSegment(s string) bool {
+	return !strings.Contains(s, "/") && safePath(s)
 }
 
 func safePath(s string) bool {

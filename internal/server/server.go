@@ -14,6 +14,7 @@ import (
 
 	pb "github.com/fourhu/openshell-credential-bridge/gen/credentials/v1"
 	"github.com/fourhu/openshell-credential-bridge/internal/observe"
+	"github.com/fourhu/openshell-credential-bridge/internal/rpcstate"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
 )
@@ -77,7 +78,7 @@ func Serve(ctx context.Context, path string, service pb.CredentialDriverServer, 
 	if logger == nil {
 		logger = observer.Log()
 	}
-	rpcServer := grpc.NewServer(grpc.MaxConcurrentStreams(64), grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	rpcServer := grpc.NewServer(grpc.MaxConcurrentStreams(64), grpc.StatsHandler(rpcstate.NewStatsHandler()), grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		start := time.Now()

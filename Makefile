@@ -22,13 +22,22 @@ release-check:
 test:
 	go test -race -count=1 ./cmd/driver $(PACKAGES)
 test-integration:
-	go test -race -count=1 -tags=integration ./tests
+	go test -race -count=1 -tags=integration ./internal/storage/gormstore ./tests
 generate:
 	protoc -I proto --go_out=. --go_opt=module=$(MODULE) --go-grpc_out=. --go-grpc_opt=module=$(MODULE) $(foreach pair,$(PROTO_MAP),--go_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1 --go-grpc_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1) proto/*.proto
 chart-check:
 	helm lint charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml
+	helm lint charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/files-csi-values.yaml
+	helm lint charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/files-vault-agent-values.yaml
+	helm lint charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/postgres-values.yaml
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --show-only templates/configmap.yaml | grep -q '^  credential-bridge.yaml:'
+	! helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --show-only templates/configmap.yaml | grep -q '^    reader:'
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/files-csi-values.yaml --show-only templates/configmap.yaml | grep -q '^    reader:'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml >/dev/null
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set storage.initialize=true --show-only templates/init-storage-job.yaml >/dev/null
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set storage.persistence.storageClass=fast-ssd --show-only templates/pvc.yaml | grep -q 'storageClassName: "fast-ssd"'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set storage.existingClaim=tenant-a-bridge-data --show-only templates/pvc.yaml 2>&1 | grep -q 'could not find template'
+	! helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/postgres-values.yaml --set storage.initialize=true | grep -q 'kind: PersistentVolumeClaim'
+	! helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/postgres-values.yaml --set render.gatewayPatch=true | grep -q 'mountPath: /data'
+	! helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/files-csi-values.yaml --set storage.initialize=true --show-only templates/init-storage-job.yaml | grep -Eq 'credential-files|secrets-store.csi'
 	bash -n charts/openshell-credential-bridge/post-renderer/inject-sidecar.sh

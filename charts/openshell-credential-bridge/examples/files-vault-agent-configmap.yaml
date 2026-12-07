@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tenant-a-bridge-vault-agent
+data:
+  config.hcl: |
+    # The sidecar has a read-only root filesystem; its only writable output is
+    # the shared memory volume mounted at /var/run/credential-files/vault.
+    vault {
+      address = "https://vault.example.com:8200"
+    }
+
+    auto_auth {
+      method "kubernetes" {
+        mount_path = "auth/kubernetes"
+        config = {
+          role = "team-a-openshell-agent"
+          token_path = "/var/run/secrets/vault-agent/token"
+        }
+      }
+    }
+
+    template_config {
+      static_secret_render_interval = "1m"
+    }
+
+    template {
+      destination = "/var/run/credential-files/vault/service-token"
+      # The Agent and Bridge share GID 65532; the Gateway does not mount this volume.
+      perms = "0440"
+      error_on_missing_key = true
+      contents = <<EOH
+    {{- with secret "secret/data/tenant-a/service" -}}
+    {{ .Data.data.token }}
+    {{- end -}}
+    EOH
+    }

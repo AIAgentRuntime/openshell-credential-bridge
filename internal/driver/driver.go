@@ -321,6 +321,8 @@ func rpcError(err error) error {
 		return status.Error(codes.Unavailable, "credential storage unavailable")
 	case errors.Is(err, backend.ErrUnauthenticated):
 		return status.Error(codes.Unauthenticated, "vault authentication failed")
+	case errors.Is(err, backend.ErrResourceExhausted):
+		return status.Error(codes.ResourceExhausted, "credential response budget exhausted")
 	case errors.Is(err, backend.ErrInvalidData):
 		return status.Error(codes.FailedPrecondition, "credential must be a nonempty string")
 	case errors.Is(err, backend.ErrTLS):
