@@ -83,7 +83,7 @@ jobs:
             printf 'Archive SHA-256: `%s`\n\n' "$archive_sha256"
             printf 'OCI index digest: `%s`\n' "$IMAGE_DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-image
           path: ${{ runner.temp }}/image.tar
