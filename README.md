@@ -64,9 +64,10 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | Setting | What to configure |
 | --- | --- |
 | `reader.backend`, `reader.files` | `vault` (default) or exact one-field-per-file mappings below configured mount roots. File mode reopens each file on every resolve. |
-| `vault.address`, `vault.namespace` | Vault HTTPS URL and optional namespace; required only for direct Vault mode. |
+| `vault.address`, `vault.namespace` | Vault HTTPS URL and optional namespace; required only for direct Vault mode. An enterprise API path prefix goes in the URL (`https://vault:8200/lob`); the client adds `/v1` itself, so do not include it. |
 | `vault.allowedPrefixes` | Allowed mount and logical path pairs, for example `{mount: secret, prefix: tenant-a/}` for a directory, or `{mount: "12345/global/app/kv", prefix: key}` for one exact path. Match the Vault role's read ACL. |
 | `vault.auth`, `vault.tls` | Kubernetes auth mount, role and projected JWT path; optional CA file, otherwise system roots. |
+| `vault.auth.roles` | Maps a workspace to its own Vault role, so Vault enforces per-workspace authorization. A workspace absent from the map uses `vault.auth.role`. See [Several workspaces](#several-workspaces-one-gateway). |
 | `vault.failFast` | `false` by default: serve SQLite without Vault and retry authentication in the background. `true`: require Vault authentication before exposing the socket. |
 | `cache.ttl`, `cache.maxEntries` | Bounded in-memory cache of Vault reads. `ttl: 0s` disables it; expired entries are never used. |
 | `storage.backend`, `storage.sqlite.path`, `storage.postgres.dsnFile` | `sqlite` (default) with a PVC file, or `postgres` with a DSN read from a Secret-mounted file. Switching does not migrate existing records. |
@@ -76,6 +77,42 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | `server.logLevel` | `debug`, `info` (default), `warn`, or `error`. Override for one run with `--log-level debug`. Helm uses `driver.logLevel`. |
 
 The Vault role needs KV v2 `read` on the selected data paths and the normal token maintenance permissions; it needs no KV list, write, or watch privileges. Submit business credentials as references. With managed writes enabled, the Bridge cannot tell whether an ordinary string was originally read from Vault. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).
+
+### Several workspaces, one gateway
+
+One gateway serves many workspaces. Without `vault.auth.roles` every workspace
+resolves under one Vault role, so any workspace can read any path
+`vault.allowedPrefixes` reaches. The allowlist is process-wide: it is a coarse
+pre-filter, not a tenant boundary.
+
+Map each workspace to its own Vault role and let Vault enforce the boundary with
+that role's own policy:
+
+```yaml
+vault:
+  allowedPrefixes:
+    - mount: secret
+      prefix: "*"          # the roles decide, not this list
+  auth:
+    role: openshell-unmapped   # fallback; grant it no tenant paths
+    roles:
+      tenant-a: tenant-a-openshell
+      tenant-b: tenant-b-openshell
+```
+
+Each mapped role gets its own Vault token, renewal and retry state, and its own
+read cache, so one workspace never receives another's cached value. A resolve
+batch spanning workspaces reads under each workspace's own identity. Workspaces
+sharing a role share one session but still keep separate caches.
+
+Create the roles and policies in Vault first. Every role binds the same service
+account; Vault tells them apart by role, and each role carries only its own
+policy. [`charts/openshell-credential-bridge/examples/workspace-identities-values.yaml`](charts/openshell-credential-bridge/examples/workspace-identities-values.yaml)
+is a complete values file.
+
+A workspace that stores a reference to another tenant's path is refused by Vault
+at resolve time, not at store time: the reference is only a path, and Vault
+decides who may read it.
 
 ### Diagnose Vault failures
 
