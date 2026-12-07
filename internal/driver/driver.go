@@ -33,6 +33,9 @@ type Resolver interface {
 type Options struct {
 	AllowedPrefixes []backend.Prefix
 	AllowManaged    bool
+	// Resolvers gives a workspace its own Vault identity and cache. A workspace
+	// absent from the map uses the default resolver passed to New.
+	Resolvers map[string]Resolver
 }
 
 type Driver struct {
@@ -45,6 +48,15 @@ type Driver struct {
 
 func New(resolver Resolver, store storage.ObjectStore, codec *crypto.Codec, options Options) *Driver {
 	return &Driver{resolver: resolver, store: store, codec: codec, options: options}
+}
+
+// resolverFor selects the identity a workspace resolves under. Each identity
+// owns a separate cache, so one workspace never reads another's cached value.
+func (d *Driver) resolverFor(workspace string) Resolver {
+	if r := d.options.Resolvers[workspace]; r != nil {
+		return r
+	}
+	return d.resolver
 }
 
 func (d *Driver) GetCapabilities(_ context.Context, req *pb.GetCredentialDriverCapabilitiesRequest) (*pb.GetCredentialDriverCapabilitiesResponse, error) {
@@ -175,7 +187,7 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 			// An out-of-scope old reference may still be replaced or deleted.
 			ref, err := ParseReference(previous)
 			if err == nil {
-				d.resolver.Forget(ref)
+				d.resolverFor(owner.Workspace).Forget(ref)
 			}
 		}
 		return &pb.StoreCredentialResponse{Handle: d.makeHandle(key, owner)}, nil
@@ -231,7 +243,7 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 			return nil, rpcError(err)
 		}
 		if key.ObjectType == storage.TypeReference {
-			d.resolver.Forget(ref)
+			d.resolverFor(owner.Workspace).Forget(ref)
 		}
 		return &pb.DeleteCredentialResponse{}, nil
 	}
@@ -267,8 +279,14 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		return nil, rpcError(err)
 	}
 	result := &pb.ResolveCredentialsResponse{Credentials: make([]*pb.ResolvedCredential, len(queries))}
-	var refs []backend.Reference
-	var indices []int
+	// Group by workspace: each workspace reads under its own Vault identity, so
+	// one batch cannot borrow another workspace's authorization.
+	type referenceBatch struct {
+		refs    []backend.Reference
+		indices []int
+	}
+	batches := make(map[string]*referenceBatch)
+	var order []string
 	for i, q := range queries {
 		obj, err := d.get(ctx, q.key, q.owner)
 		if err != nil {
@@ -284,19 +302,26 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			if err != nil {
 				return nil, err
 			}
-			refs = append(refs, ref)
-			indices = append(indices, i)
+			b := batches[q.owner.Workspace]
+			if b == nil {
+				b = &referenceBatch{}
+				batches[q.owner.Workspace] = b
+				order = append(order, q.owner.Workspace)
+			}
+			b.refs = append(b.refs, ref)
+			b.indices = append(b.indices, i)
 		} else {
 			c.Value = value
 		}
 		result.Credentials[i] = c
 	}
-	if len(refs) > 0 {
-		values, err := d.resolver.Resolve(ctx, refs)
+	for _, workspace := range order {
+		b := batches[workspace]
+		values, err := d.resolverFor(workspace).Resolve(ctx, b.refs)
 		if err != nil {
 			return nil, rpcError(err)
 		}
-		for i, at := range indices {
+		for i, at := range b.indices {
 			result.Credentials[at].Value = values[i]
 		}
 	}

@@ -101,7 +101,11 @@
           "properties": {
             "mount": { "type": "string", "minLength": 1 },
             "role": { "type": "string" },
-            "jwtAudience": { "type": "string", "minLength": 1 }
+            "jwtAudience": { "type": "string", "minLength": 1 },
+            "roles": {
+              "type": "object",
+              "additionalProperties": { "type": "string", "minLength": 1 }
+            }
           }
         },
         "failFast": { "type": "boolean" }

@@ -35,6 +35,10 @@ vault:
     role: ""
     # -- Audience configured on the existing Vault role, not the Kubernetes API audience.
     jwtAudience: vault
+    # -- Map a workspace to its own Vault role so Vault enforces per-workspace
+    # authorization with its own policies. A workspace absent here uses role
+    # above. Each mapped role needs its own Vault policy and role binding.
+    roles: {}
   tls:
     # -- Existing ConfigMap holding a private Vault CA bundle. Empty uses the
     # image's system roots unless caPEM is set.

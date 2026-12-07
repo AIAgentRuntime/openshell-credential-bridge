@@ -76,6 +76,12 @@ vault:
     mount: {{ .Values.vault.auth.mount | quote }}
     role: {{ required "vault.auth.role is required for reader.backend=vault" .Values.vault.auth.role | quote }}
     jwtPath: /var/run/secrets/credential-bridge/token
+    {{- with .Values.vault.auth.roles }}
+    roles:
+      {{- range $workspace, $role := . }}
+      {{ $workspace }}: {{ $role | quote }}
+      {{- end }}
+    {{- end }}
   {{- if include "bridge.caConfigMapName" . }}
   tls:
     caFile: /etc/vault/ca.crt

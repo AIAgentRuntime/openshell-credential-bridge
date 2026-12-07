@@ -158,6 +158,8 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	observer := observe.New(logger)
 	var reader backend.Reader
 	var runReader func(context.Context)
+	workspaceResolvers := make(map[string]driver.Resolver)
+	var identityCaches []*cache.Resolver
 	cacheOptions := cache.Options{TTL: cfg.Cache.TTL, MaxEntries: cfg.Cache.MaxEntries}
 	switch cfg.Reader.Backend {
 	case "vault":
@@ -177,6 +179,39 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		}
 		reader = client
 		runReader = client.Run
+		// Each mapped role is a separate Vault identity with its own token,
+		// renewal and retry state. Workspaces sharing a role share one client.
+		byRole := map[string]*vault.Client{cfg.Vault.Auth.Role: client}
+		for _, role := range cfg.Vault.Auth.Roles {
+			if byRole[role] != nil {
+				continue
+			}
+			roleCfg := cfg.Vault
+			roleCfg.Auth.Role = role
+			identity, err := vault.New(roleCfg)
+			if err != nil {
+				logger.Error("vault identity initialization failed", "reason", err.Error())
+				return err
+			}
+			identity.SetObserver(observer)
+			if cfg.Vault.FailFast {
+				if err := identity.Check(ctx); err != nil {
+					return fmt.Errorf("startup Vault authentication failed: %w", err)
+				}
+			}
+			byRole[role] = identity
+			workers.Go(func() { identity.Run(ctx) })
+		}
+		for workspace, role := range cfg.Vault.Auth.Roles {
+			identityResolver, err := cache.New(byRole[role], cfg.Vault.Namespace, cacheOptions)
+			if err != nil {
+				return err
+			}
+			identityResolver.SetObserver(observer)
+			workspaceResolvers[workspace] = identityResolver
+			identityCaches = append(identityCaches, identityResolver)
+			logger.Info("workspace vault identity configured", "workspace", workspace, "role", role)
+		}
 	case "files":
 		files, err := mountedfile.New(cfg.Reader.Files)
 		if err != nil {
@@ -219,9 +254,18 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			}
 		}()
 	}
-	service := driver.New(resolver, store, codec, driver.Options{AllowedPrefixes: cfg.Vault.AllowedPrefixes, AllowManaged: cfg.Storage.AllowManaged})
+	service := driver.New(resolver, store, codec, driver.Options{
+		AllowedPrefixes: cfg.Vault.AllowedPrefixes,
+		AllowManaged:    cfg.Storage.AllowManaged,
+		Resolvers:       workspaceResolvers,
+	})
 	return server.Serve(ctx, cfg.Server.SocketPath, service, 30*time.Second, logger, func() []slog.Attr {
 		s := resolver.Stats()
+		for _, identityCache := range identityCaches {
+			identity := identityCache.Stats()
+			s.Hit += identity.Hit
+			s.Miss += identity.Miss
+		}
 		return []slog.Attr{slog.Uint64("cache_hit", s.Hit), slog.Uint64("cache_miss", s.Miss)}
 	}, observer, func() {
 		logger.Info("credential driver ready", "reader_backend", cfg.Reader.Backend, "fail_fast", cfg.Vault.FailFast)

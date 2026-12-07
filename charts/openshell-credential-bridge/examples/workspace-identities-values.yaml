@@ -1,0 +1,39 @@
+# One gateway serving several workspaces, each reading Vault as itself.
+#
+# Vault enforces the isolation: each role below carries its own policy, so a
+# workspace cannot read another tenant's paths even if it stores a reference to
+# them. Create the roles and policies in Vault before deploying.
+#
+#   vault policy write tenant-a - <<'POLICY'
+#   path "secret/data/tenant-a/*" { capabilities = ["read"] }
+#   POLICY
+#   vault write auth/kubernetes/role/tenant-a-openshell \
+#     bound_service_account_names=openshell-credential-bridge \
+#     bound_service_account_namespaces=openshell \
+#     token_policies=tenant-a audience=vault
+#
+# Repeat per workspace. The service account is the same for every role: Vault
+# distinguishes them by role, and each role binds only its own policy.
+vault:
+  address: https://vault.example.com:8200
+  # The allowlist is a coarse process-wide pre-filter, not the security boundary.
+  # List every tenant here (or use "*") and let each role's policy decide.
+  allowedPrefixes:
+    - mount: secret
+      prefix: "*"
+  auth:
+    # Fallback for workspaces absent from roles. Give it no tenant grants.
+    role: openshell-unmapped
+    jwtAudience: vault
+    roles:
+      tenant-a: tenant-a-openshell
+      tenant-b: tenant-b-openshell
+
+storage:
+  backend: postgres
+  postgres:
+    existingSecret: bridge-postgres
+    secretKey: dsn
+  allowManaged: true
+  encryption:
+    existingSecret: bridge-kek

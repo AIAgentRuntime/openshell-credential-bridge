@@ -69,6 +69,10 @@ type Auth struct {
 	Mount   string `yaml:"mount"`
 	Role    string `yaml:"role"`
 	JWTPath string `yaml:"jwtPath"`
+	// Roles maps a workspace to the Vault role it authenticates as, so Vault
+	// enforces per-workspace authorization with its own policies. A workspace
+	// absent from the map uses Role.
+	Roles map[string]string `yaml:"roles"`
 }
 
 type TLS struct {
@@ -326,6 +330,17 @@ func (v Vault) Validate() error {
 	if v.Auth.Role == "" || strings.TrimSpace(v.Auth.Role) != v.Auth.Role || strings.ContainsFunc(v.Auth.Role, unicode.IsControl) {
 		return errors.New("vault.auth.role is required and must not contain surrounding whitespace or control characters")
 	}
+	if len(v.Auth.Roles) > maxWorkspaceRoles {
+		return errors.New("vault.auth.roles has too many entries")
+	}
+	for workspace, role := range v.Auth.Roles {
+		if !validIdentity(workspace) {
+			return errors.New("vault.auth.roles keys must be nonempty workspaces without control characters")
+		}
+		if role == "" || strings.TrimSpace(role) != role || strings.ContainsFunc(role, unicode.IsControl) {
+			return errors.New("vault.auth.roles values must be nonempty roles without surrounding whitespace or control characters")
+		}
+	}
 	if !absoluteFile(v.Auth.JWTPath) {
 		return errors.New("vault.auth.jwtPath must be an absolute file path")
 	}
@@ -349,6 +364,16 @@ func pathRune(r rune) bool {
 
 func safeSegment(s string) bool {
 	return !strings.Contains(s, "/") && safePath(s)
+}
+
+// maxWorkspaceRoles bounds the identity map so one document cannot ask the
+// driver to hold an unbounded number of Vault sessions.
+const maxWorkspaceRoles = 256
+
+// validIdentity accepts a workspace name: nonempty, bounded, no control
+// characters and no surrounding whitespace.
+func validIdentity(s string) bool {
+	return s != "" && len(s) <= 512 && strings.TrimSpace(s) == s && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
 func safePath(s string) bool {
@@ -378,6 +403,18 @@ func matchesSchema(node *yaml.Node, typ reflect.Type) bool {
 		}
 		for _, child := range node.Content {
 			if !matchesSchema(child, typ.Elem()) {
+				return false
+			}
+		}
+		return true
+	}
+	if typ.Kind() == reflect.Map {
+		if node.Kind != yaml.MappingNode || typ.Key().Kind() != reflect.String {
+			return false
+		}
+		for i := 0; i < len(node.Content); i += 2 {
+			key, value := node.Content[i], node.Content[i+1]
+			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" || !matchesSchema(value, typ.Elem()) {
 				return false
 			}
 		}
