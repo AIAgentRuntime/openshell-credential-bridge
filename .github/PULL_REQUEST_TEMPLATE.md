@@ -2,7 +2,7 @@
 
 Describe the change and link the related issue, if any.
 Do not include credentials, tokens, JWTs, secret values, or unredacted logs or configuration.
-For vulnerabilities, use [private reporting](https://github.com/fourhu/openshell-credential-bridge/security/policy) instead of a public PR.
+For vulnerabilities, use [private reporting](https://github.com/AIAgentRuntime/openshell-credential-bridge/security/policy) instead of a public PR.
 
 ## Compatibility and security
 

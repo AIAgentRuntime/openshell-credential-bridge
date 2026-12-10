@@ -18,7 +18,7 @@ person's private information or credentials.
 
 Report concerns privately using a contact mechanism published on the
 [maintainer's GitHub profile](https://github.com/fourhu), reachable from the
-[repository](https://github.com/fourhu/openshell-credential-bridge).
+[repository](https://github.com/AIAgentRuntime/openshell-credential-bridge).
 If none is available, request a private contact channel without posting incident
 details or identifying affected people. GitHub's built-in user-blocking and
 [abuse-reporting tools](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam)

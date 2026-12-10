@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"gorm.io/gorm"
 )
 

@@ -3,7 +3,7 @@ package cache
 import (
 	"context"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"golang.org/x/sync/semaphore"
 )
 

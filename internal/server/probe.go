@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	pb "github.com/fourhu/openshell-credential-bridge/gen/credentials/v1"
-	ext "github.com/fourhu/openshell-credential-bridge/gen/extension/v1"
+	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
+	ext "github.com/AIAgentRuntime/openshell-credential-bridge/gen/extension/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )

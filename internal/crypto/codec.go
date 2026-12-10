@@ -13,7 +13,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 )
 
 const (

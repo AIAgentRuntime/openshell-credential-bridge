@@ -11,8 +11,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/config"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 )
 
 type mappingKey struct {

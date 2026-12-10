@@ -16,16 +16,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/cache"
-	"github.com/fourhu/openshell-credential-bridge/internal/config"
-	"github.com/fourhu/openshell-credential-bridge/internal/crypto"
-	"github.com/fourhu/openshell-credential-bridge/internal/driver"
-	"github.com/fourhu/openshell-credential-bridge/internal/mountedfile"
-	"github.com/fourhu/openshell-credential-bridge/internal/observe"
-	"github.com/fourhu/openshell-credential-bridge/internal/server"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage/gormstore"
-	"github.com/fourhu/openshell-credential-bridge/internal/vault"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/mountedfile"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/server"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tenants"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/vault"
 )
 
 func main() {
@@ -228,6 +229,39 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		cacheOptions = cache.Options{FileBudget: cache.NewFileResolveBudget()}
 	default:
 		return errors.New("unsupported credential reader backend")
+	}
+	var tenantMgr *tenants.Manager
+	if cfg.Reader.Backend == "vault" {
+		tenantMgr = tenants.New(store, func(t tenants.Tenant) (backend.Reader, error) {
+			roleCfg := cfg.Vault
+			roleCfg.Auth.Role = t.Role
+			roleCfg.Auth.Token = t.Token
+			return vault.New(roleCfg)
+		})
+		if err := tenantMgr.Start(ctx); err != nil {
+			return fmt.Errorf("tenant mappings: %w", err)
+		}
+		if cfg.Server.AdminAddress != "" {
+			listener, err := net.Listen("tcp", cfg.Server.AdminAddress)
+			if err != nil {
+				return errors.New("cannot listen on admin address")
+			}
+			admin := &http.Server{Handler: tenantMgr.Handler(), ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 5 * time.Second}
+			workers.Go(func() {
+				if err := admin.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					logger.Error("admin listener failed")
+					cancel()
+				}
+			})
+			defer func() {
+				shutdown, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				defer stop()
+				if err := admin.Shutdown(shutdown); err != nil {
+					_ = admin.Close()
+				}
+			}()
+			logger.Info("tenant management API listening", "address", cfg.Server.AdminAddress)
+		}
 	}
 	resolver, err := cache.New(reader, cfg.Vault.Namespace, cacheOptions)
 	if err != nil {

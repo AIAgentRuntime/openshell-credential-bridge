@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 )
 
 func TestFileBudgetWaitsForRelease(t *testing.T) {

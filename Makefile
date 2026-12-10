@@ -1,5 +1,5 @@
 PACKAGES := ./internal/cache ./internal/config ./internal/crypto ./internal/driver ./internal/observe ./internal/server ./internal/storage/gormstore ./internal/vault
-MODULE := github.com/fourhu/openshell-credential-bridge
+MODULE := github.com/AIAgentRuntime/openshell-credential-bridge
 PROTO_MAP := credential_driver:credentials datamodel:datamodel extension:extension options:options
 VERSION ?= $(shell cat VERSION)
 LDFLAGS := -s -w -X $(MODULE)/internal/driver.Version=$(VERSION)

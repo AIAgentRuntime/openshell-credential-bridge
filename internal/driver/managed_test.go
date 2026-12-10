@@ -5,8 +5,8 @@ import (
 	"sync"
 	"testing"
 
-	pb "github.com/fourhu/openshell-credential-bridge/gen/credentials/v1"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
+	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"

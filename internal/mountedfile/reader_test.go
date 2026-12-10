@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/config"
-	"github.com/fourhu/openshell-credential-bridge/internal/mountedfile"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/mountedfile"
 )
 
 func TestReaderReadsExactMappingAndRotation(t *testing.T) {

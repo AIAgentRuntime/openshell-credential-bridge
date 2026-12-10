@@ -18,9 +18,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/config"
-	"github.com/fourhu/openshell-credential-bridge/internal/observe"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 	"github.com/hashicorp/vault/api"
 	"github.com/hashicorp/vault/api/auth/kubernetes"
 )
@@ -234,11 +234,14 @@ func (c *Client) login(ctx context.Context) (*tokenState, error) {
 	}
 	// Recreate the auth method on every login: projected SA JWTs rotate and
 	// the SDK's auth object snapshots the file contents during construction.
-	rawJWT, err := os.ReadFile(c.cfg.Auth.JWTPath)
-	if err != nil {
-		return nil, &diagnosticError{cause: backend.ErrUnauthenticated, operation: "auth", reason: diagnosticReason(err)}
+	jwt := strings.TrimSpace(c.cfg.Auth.Token)
+	if jwt == "" {
+		rawJWT, err := os.ReadFile(c.cfg.Auth.JWTPath)
+		if err != nil {
+			return nil, &diagnosticError{cause: backend.ErrUnauthenticated, operation: "auth", reason: diagnosticReason(err)}
+		}
+		jwt = strings.TrimSpace(string(rawJWT))
 	}
-	jwt := strings.TrimSpace(string(rawJWT))
 	if jwt == "" {
 		return nil, &diagnosticError{cause: backend.ErrUnauthenticated, operation: "auth", reason: "jwt_empty"}
 	}

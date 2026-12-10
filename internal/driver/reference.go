@@ -3,7 +3,7 @@ package driver
 import (
 	"strings"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

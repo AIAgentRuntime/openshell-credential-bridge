@@ -10,9 +10,9 @@ import (
 	"strings"
 	"unicode"
 
-	model "github.com/fourhu/openshell-credential-bridge/gen/datamodel/v1"
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
+	model "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

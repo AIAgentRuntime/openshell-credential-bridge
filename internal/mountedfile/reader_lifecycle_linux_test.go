@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/config"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 )
 
 func TestNewClosesRootsWhenLaterRootFails(t *testing.T) {

@@ -1,6 +1,6 @@
 # OpenShell Credential Bridge
 
-[![CI](https://github.com/fourhu/openshell-credential-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/fourhu/openshell-credential-bridge/actions/workflows/ci.yml)
+[![CI](https://github.com/AIAgentRuntime/openshell-credential-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/AIAgentRuntime/openshell-credential-bridge/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 The OpenShell Credential Bridge is an external credential driver for [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/tree/v0.1.11). It resolves existing credentials by unchanged `hcv:` references from Vault KV v2 or explicitly mapped read-only files, and stores OpenShell-managed credentials encrypted in SQLite (default) or PostgreSQL. The Gateway uses one driver, `credential-bridge`, over a Unix socket.

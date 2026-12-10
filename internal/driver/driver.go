@@ -7,11 +7,11 @@ import (
 	"strings"
 	"unicode"
 
-	pb "github.com/fourhu/openshell-credential-bridge/gen/credentials/v1"
-	ext "github.com/fourhu/openshell-credential-bridge/gen/extension/v1"
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/crypto"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
+	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
+	ext "github.com/AIAgentRuntime/openshell-credential-bridge/gen/extension/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

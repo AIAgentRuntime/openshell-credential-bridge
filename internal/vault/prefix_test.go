@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/config"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 )
 
 // The prefix in vault.address must reach every request, including the login,

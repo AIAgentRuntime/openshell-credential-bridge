@@ -13,7 +13,7 @@ Builds and race-enabled checks require a working C compiler (CGO).
 The generated protobuf bindings are checked in; `protoc` is not needed for a normal build.
 
 ```sh
-git clone https://github.com/fourhu/openshell-credential-bridge.git
+git clone https://github.com/AIAgentRuntime/openshell-credential-bridge.git
 cd openshell-credential-bridge
 make build
 ```

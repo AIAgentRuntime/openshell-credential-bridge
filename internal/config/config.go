@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -69,6 +69,10 @@ type Auth struct {
 	Mount   string `yaml:"mount"`
 	Role    string `yaml:"role"`
 	JWTPath string `yaml:"jwtPath"`
+	// Token overrides the projected SA JWT with a fixed service-account
+	// token. Set programmatically by the tenant-mapping feature only; it is
+	// deliberately not configurable from the YAML document.
+	Token string `yaml:"-"`
 	// Roles maps a workspace to the Vault role it authenticates as, so Vault
 	// enforces per-workspace authorization with its own policies. A workspace
 	// absent from the map uses Role.
@@ -82,6 +86,8 @@ type TLS struct {
 type Server struct {
 	SocketPath     string `yaml:"socketPath"`
 	MetricsAddress string `yaml:"metricsAddress"`
+	// AdminAddress serves the tenant-mapping management API. Empty disables it.
+	AdminAddress string `yaml:"adminAddress"`
 	LogLevel       string `yaml:"logLevel"`
 }
 

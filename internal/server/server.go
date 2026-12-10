@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	pb "github.com/fourhu/openshell-credential-bridge/gen/credentials/v1"
-	"github.com/fourhu/openshell-credential-bridge/internal/observe"
-	"github.com/fourhu/openshell-credential-bridge/internal/rpcstate"
+	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/rpcstate"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
 )
