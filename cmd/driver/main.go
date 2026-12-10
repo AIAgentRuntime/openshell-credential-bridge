@@ -110,6 +110,8 @@ func openStorage(ctx context.Context, cfg config.Storage, initialize bool) (*gor
 		if err == nil {
 			store, err = gormstore.OpenPostgres(ctx, dsn, verifier, initialize)
 		}
+	case "memory":
+		store, err = gormstore.OpenMemory(ctx, verifier, initialize)
 	default:
 		err = errors.New("unsupported storage backend")
 	}
