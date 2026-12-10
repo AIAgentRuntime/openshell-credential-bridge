@@ -108,6 +108,39 @@ func Open(ctx context.Context, path string, verifier []byte, initialize bool) (*
 	return store, nil
 }
 
+// OpenMemory opens an in-process SQLite store. Every start begins empty: the
+// pool is pinned to one connection so all queries share the same heap database.
+func OpenMemory(ctx context.Context, verifier []byte, initialize bool) (*Store, error) {
+	if len(verifier) == 0 {
+		return nil, storage.ErrUnavailable
+	}
+	pool, err := sql.Open(sqlite.DriverName, ":memory:")
+	if err != nil {
+		return nil, storage.ErrUnavailable
+	}
+	pool.SetMaxOpenConns(1)
+	pool.SetMaxIdleConns(1)
+	store, err := open(pool, sqlite.Dialector{Conn: pool})
+	if err == nil {
+		// In-memory databases never report journal_mode=wal, so create the
+		// schema directly instead of going through startSQLite.
+		err = store.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec(createSQLiteObjects).Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(createSQLiteMetadata).Error; err != nil {
+				return err
+			}
+			return insertMetadata(tx, verifier, "")
+		})
+	}
+	if err != nil {
+		_ = pool.Close()
+		return nil, storage.ErrUnavailable
+	}
+	return store, nil
+}
+
 // OpenPostgres opens a PostgreSQL ObjectStore. Initialization is explicit and
 // serialized inside PostgreSQL; normal runtime never creates or alters schema.
 func OpenPostgres(ctx context.Context, dsn string, verifier []byte, initialize bool) (*Store, error) {

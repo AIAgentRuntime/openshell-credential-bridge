@@ -213,8 +213,11 @@ func (c Config) Validate() error {
 			return errors.New("storage.postgres.dsnFile must be an absolute file path")
 		}
 		storagePath = c.Storage.Postgres.DSNFile
+	case "memory":
+		// No path: the store lives in the process heap and dies with it.
+		storagePath = ""
 	default:
-		return errors.New("storage.backend must be sqlite or postgres")
+		return errors.New("storage.backend must be sqlite, postgres or memory")
 	}
 	if storagePath == c.Storage.Encryption.KEKFile || storagePath == c.Server.SocketPath ||
 		c.Storage.Encryption.KEKFile == c.Server.SocketPath {
