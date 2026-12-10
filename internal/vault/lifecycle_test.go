@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/config"
-	"github.com/fourhu/openshell-credential-bridge/internal/observe"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 )
 
 func runWorker(t *testing.T, c *Client) func() {

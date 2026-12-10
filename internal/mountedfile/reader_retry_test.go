@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 )
 
 func TestReadWithNotFoundRetryHandlesRotationWindow(t *testing.T) {

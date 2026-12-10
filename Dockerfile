@@ -11,7 +11,7 @@ COPY internal/ internal/
 COPY gen/ gen/
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=1 go build -trimpath \
-      -ldflags="-s -w -X github.com/fourhu/openshell-credential-bridge/internal/driver.Version=${VERSION}" \
+      -ldflags="-s -w -X github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver.Version=${VERSION}" \
       -o /openshell-credential-bridge ./cmd/driver
 
 FROM debian:bookworm-slim
@@ -21,7 +21,7 @@ ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="openshell-credential-bridge" \
       org.opencontainers.image.description="Vault KV v2 and encrypted SQLite credential bridge for OpenShell" \
-      org.opencontainers.image.source="https://github.com/fourhu/openshell-credential-bridge" \
+      org.opencontainers.image.source="https://github.com/AIAgentRuntime/openshell-credential-bridge" \
       org.opencontainers.image.vendor="fourhu" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${VERSION}" \

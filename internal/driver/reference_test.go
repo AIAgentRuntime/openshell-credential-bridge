@@ -3,8 +3,8 @@ package driver
 import (
 	"testing"
 
-	model "github.com/fourhu/openshell-credential-bridge/gen/datamodel/v1"
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
+	model "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

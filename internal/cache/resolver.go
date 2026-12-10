@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/observe"
-	"github.com/fourhu/openshell-credential-bridge/internal/rpcstate"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/rpcstate"
 )
 
 // Options controls secret caching independently of the Vault client's token cache.

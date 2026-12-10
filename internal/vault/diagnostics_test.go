@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/observe"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 )
 
 func diagnosticLogs(t *testing.T, logs *bytes.Buffer) []map[string]any {

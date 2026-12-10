@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	pb "github.com/fourhu/openshell-credential-bridge/gen/credentials/v1"
-	ext "github.com/fourhu/openshell-credential-bridge/gen/extension/v1"
-	"github.com/fourhu/openshell-credential-bridge/internal/observe"
+	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
+	ext "github.com/AIAgentRuntime/openshell-credential-bridge/gen/extension/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"

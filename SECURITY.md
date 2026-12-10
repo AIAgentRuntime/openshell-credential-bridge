@@ -3,14 +3,14 @@
 ## Reporting a vulnerability
 
 Do not report vulnerabilities through public issues or pull requests. Use
-[GitHub private vulnerability reporting](https://github.com/fourhu/openshell-credential-bridge/security/advisories/new)
+[GitHub private vulnerability reporting](https://github.com/AIAgentRuntime/openshell-credential-bridge/security/advisories/new)
 from this repository's **Security → Report a vulnerability** page.
 
 **Maintainer setup:** private vulnerability reporting must be enabled in the
 repository's GitHub security settings. This file does not enable the feature.
 
 If the reporting page is unavailable, visit the
-[repository](https://github.com/fourhu/openshell-credential-bridge) and use a private
+[repository](https://github.com/AIAgentRuntime/openshell-credential-bridge) and use a private
 contact mechanism published on the [maintainer's GitHub profile](https://github.com/fourhu).
 If no private contact is available, open an issue requesting a private reporting
 channel only: do not include vulnerability details, exploit steps, logs, or secrets.

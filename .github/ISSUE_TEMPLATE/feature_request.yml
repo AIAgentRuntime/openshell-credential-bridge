@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         The Bridge reads Vault KV v2 and stores only references and encrypted managed credentials in SQLite.
-        Do not include credentials, tokens, JWTs, secret values, or unredacted configuration or logs. Report security issues through [SECURITY.md](https://github.com/fourhu/openshell-credential-bridge/blob/HEAD/SECURITY.md).
+        Do not include credentials, tokens, JWTs, secret values, or unredacted configuration or logs. Report security issues through [SECURITY.md](https://github.com/AIAgentRuntime/openshell-credential-bridge/blob/HEAD/SECURITY.md).
   - type: textarea
     id: problem
     attributes:

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage/gormstore"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage/storetest"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/storetest"
 )
 
 var schemaSequence atomic.Uint64

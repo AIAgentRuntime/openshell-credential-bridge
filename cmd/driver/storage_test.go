@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	pb "github.com/fourhu/openshell-credential-bridge/gen/credentials/v1"
-	"github.com/fourhu/openshell-credential-bridge/internal/config"
-	"github.com/fourhu/openshell-credential-bridge/internal/server"
+	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/server"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )

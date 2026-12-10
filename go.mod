@@ -1,4 +1,4 @@
-module github.com/fourhu/openshell-credential-bridge
+module github.com/AIAgentRuntime/openshell-credential-bridge
 
 go 1.26.11
 

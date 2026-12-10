@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 )
 
 // Run requires a fresh, empty store per subtest. The factory owns cleanup.

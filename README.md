@@ -1,6 +1,6 @@
 # OpenShell Credential Bridge
 
-[![CI](https://github.com/fourhu/openshell-credential-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/fourhu/openshell-credential-bridge/actions/workflows/ci.yml)
+[![CI](https://github.com/AIAgentRuntime/openshell-credential-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/AIAgentRuntime/openshell-credential-bridge/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 
 The OpenShell Credential Bridge is an external credential driver for [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/tree/v0.1.11). It resolves existing credentials by unchanged `hcv:` references from Vault KV v2 or explicitly mapped read-only files, and stores OpenShell-managed credentials encrypted in SQLite (default) or PostgreSQL. The Gateway uses one driver, `credential-bridge`, over a Unix socket.
@@ -39,6 +39,56 @@ A Vault Enterprise namespace belongs in `vault.namespace`, not in the mount
 or reference.
 
 The Bridge stores the reference metadata and returns an opaque handle without reading Vault. Resolve reads Vault on demand or uses an unexpired in-memory entry; values fetched from Vault never enter SQLite. Deleting a reference does not delete the Vault secret. The Bridge does not push changes into running sandboxes.
+
+## Multi-tenant secret mappings (runtime API)
+
+Onboard several Kubernetes namespaces at runtime — the same service-account name
+in each namespace, mapped to its own Vault role — without editing the Bridge
+configuration or restarting through Helm. Set `server.adminAddress` (for example
+`"0.0.0.0:9092"`; empty disables the API) and the Bridge serves a small
+management HTTP API:
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| `PUT` | `/api/v1/tenants` | Full replace of the tenant set. Validates, persists to the credential store, and activates immediately. |
+| `GET` | `/api/v1/tenants` | Configured tenants; tokens are redacted. |
+| `GET` | `/api/v1/values` | Current in-memory values. |
+
+Sample body:
+
+```json
+[
+  {
+    "namespace": "t-50933-rt-1",
+    "sa": "vault-sa",
+    "token": "<that namespace's projected SA JWT; optional>",
+    "mapping": [
+      {"key": "username", "path": "/v1/global/kv/data/t-50933-rt-1/secret/svc.admin.x", "rotation": "60s"},
+      {"key": "mylxx",    "path": "/v1/global/kv/data/t-50933-rt-1/secret/abc123",      "rotation": "60s"}
+    ]
+  }
+]
+```
+
+```sh
+curl -X PUT http://127.0.0.1:9092/api/v1/tenants --data-binary @tenants.json
+curl -s http://127.0.0.1:9092/api/v1/values
+```
+
+Each tenant authenticates as its own Kubernetes identity (`role` defaults to the
+namespace; `token` is optional and, when set, may be another namespace's SA JWT)
+and gets its own Vault client, so Vault's per-role policies enforce the boundary.
+Values are fetched per mapping and kept only in memory, refreshed on each entry's
+`rotation` interval; a failed read keeps the last good value. The tenant
+configuration itself is persisted in the credential store (object type
+`bridge.tenant-mapping`, any `storage.backend`; PostgreSQL survives restarts,
+`memory` does not) and reloaded at startup. `path` is a full KV v2 path and must
+include the `data/` route; `rotation` is a Go duration string.
+
+Service-account tokens travel only through this API: `auth.token` stays
+rejected in the YAML document. The API has no authentication of its own — bind
+it to a loopback or cluster-private address and reach it through port-forward or
+a network policy.
 
 ## Deploy
 
@@ -79,6 +129,7 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | `storage.allowManaged` | Defaults to `false`. Explicitly set it to `true` to support ordinary Gateway writes, including sandbox SSH and refresh material. |
 | `storage.encryption.kekFile`, `kekId` | Read-only file containing exactly 32 raw bytes (no newline, hex, or base64 text) and its stable key ID. |
 | `server.socketPath`, `server.metricsAddress` | Private Unix socket and optional HTTP `/metrics` listener. The deployment examples bind metrics to `127.0.0.1:9091` to avoid the Gateway's port. |
+| `server.adminAddress` | Optional HTTP listener for the tenant-mapping management API (see [Multi-tenant secret mappings](#multi-tenant-secret-mappings-runtime-api)). Empty disables it. |
 | `server.logLevel` | `debug`, `info` (default), `warn`, or `error`. Override for one run with `--log-level debug`. Helm uses `driver.logLevel`. |
 
 The Vault role needs KV v2 `read` on the selected data paths and the normal token maintenance permissions; it needs no KV list, write, or watch privileges. Submit business credentials as references. With managed writes enabled, the Bridge cannot tell whether an ordinary string was originally read from Vault. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).

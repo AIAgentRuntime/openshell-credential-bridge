@@ -40,7 +40,7 @@ image=docker.io/laiks/openshell-credential-bridge
 version="$(cat VERSION)"
 # Set digest to the sha256:... value from the publish summary.
 cosign verify \
-  --certificate-identity "https://github.com/fourhu/openshell-credential-bridge/.github/workflows/release.yml@refs/tags/v$version" \
+  --certificate-identity "https://github.com/AIAgentRuntime/openshell-credential-bridge/.github/workflows/release.yml@refs/tags/v$version" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   "$image@$digest"
 docker buildx imagetools inspect "$image@$digest"

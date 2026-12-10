@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/crypto"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 )
 
 func TestLoadRequiresExactly32RawBytes(t *testing.T) {

@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/backend"
-	"github.com/fourhu/openshell-credential-bridge/internal/observe"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 )
 
 // SetObserver installs instrumentation before Check, Run or Read is called.

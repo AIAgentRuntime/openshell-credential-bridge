@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	pb "github.com/fourhu/openshell-credential-bridge/gen/credentials/v1"
+	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"

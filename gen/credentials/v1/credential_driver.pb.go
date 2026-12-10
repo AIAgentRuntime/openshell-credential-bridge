@@ -10,8 +10,8 @@
 package v1
 
 import (
-	v11 "github.com/fourhu/openshell-credential-bridge/gen/datamodel/v1"
-	v1 "github.com/fourhu/openshell-credential-bridge/gen/extension/v1"
+	v11 "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
+	v1 "github.com/AIAgentRuntime/openshell-credential-bridge/gen/extension/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"

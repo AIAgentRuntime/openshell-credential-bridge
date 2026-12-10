@@ -5,6 +5,6 @@ type: application
 version: 0.3.3
 appVersion: "0.3.3"
 kubeVersion: ">=1.29.0-0"
-home: https://github.com/fourhu/openshell-credential-bridge
+home: https://github.com/AIAgentRuntime/openshell-credential-bridge
 sources:
-  - https://github.com/fourhu/openshell-credential-bridge
+  - https://github.com/AIAgentRuntime/openshell-credential-bridge

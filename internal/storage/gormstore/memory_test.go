@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage/gormstore"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage/storetest"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/storetest"
 )
 
 func TestOpenMemory(t *testing.T) {

@@ -8,10 +8,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/fourhu/openshell-credential-bridge/internal/crypto"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage/gormstore"
-	"github.com/fourhu/openshell-credential-bridge/internal/storage/storetest"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/storetest"
 )
 
 func TestObjectStoreContract(t *testing.T) {
