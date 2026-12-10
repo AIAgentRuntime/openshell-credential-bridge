@@ -36,6 +36,11 @@ type Options struct {
 	// Resolvers gives a workspace its own Vault identity and cache. A workspace
 	// absent from the map uses the default resolver passed to New.
 	Resolvers map[string]Resolver
+	// WorkspacePrefixes narrows reference authorization per workspace, e.g.
+	// to the prefixes derived from that workspace's onboarded tenant
+	// mappings. When it returns false the workspace is unconstrained beyond
+	// AllowedPrefixes.
+	WorkspacePrefixes func(workspace string) ([]backend.Prefix, bool)
 }
 
 type Driver struct {
@@ -150,7 +155,7 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 	if strings.HasPrefix(req.Value, "hcv:") {
 		kind = storage.TypeReference
 		var err error
-		ref, err = d.authorizedReference(req.Value)
+		ref, err = d.authorizedReference(req.Value, owner.Workspace)
 		if err != nil {
 			return nil, err
 		}
@@ -298,7 +303,7 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		}
 		c := &pb.ResolvedCredential{RequestId: req.Credentials[i].RequestId}
 		if q.key.ObjectType == storage.TypeReference {
-			ref, err := d.authorizedReference(value)
+			ref, err := d.authorizedReference(value, q.owner.Workspace)
 			if err != nil {
 				return nil, err
 			}

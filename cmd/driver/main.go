@@ -290,10 +290,15 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			}
 		}()
 	}
+	var workspacePrefixes func(string) ([]backend.Prefix, bool)
+	if tenantMgr != nil {
+		workspacePrefixes = tenantMgr.WorkspacePrefixes
+	}
 	service := driver.New(resolver, store, codec, driver.Options{
-		AllowedPrefixes: cfg.Vault.AllowedPrefixes,
-		AllowManaged:    cfg.Storage.AllowManaged,
-		Resolvers:       workspaceResolvers,
+		AllowedPrefixes:   cfg.Vault.AllowedPrefixes,
+		AllowManaged:      cfg.Storage.AllowManaged,
+		Resolvers:         workspaceResolvers,
+		WorkspacePrefixes: workspacePrefixes,
 	})
 	return server.Serve(ctx, cfg.Server.SocketPath, service, 30*time.Second, logger, func() []slog.Attr {
 		s := resolver.Stats()

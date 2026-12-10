@@ -263,6 +263,35 @@ func (m *Manager) Redacted() []Redacted {
 	return out
 }
 
+// WorkspacePrefixes reports the logical-path prefixes a workspace may
+// reference, derived from its onboarded mappings: the first path segment of
+// every mapping's logical path (e.g. t-itamid-os-1/secret/svc.admin.x yields
+// "t-itamid-os-1/"). The second result is false when the workspace has no
+// onboarded mappings, leaving it governed only by the global allowlist.
+func (m *Manager) WorkspacePrefixes(workspace string) ([]backend.Prefix, bool) {
+	m.mu.RLock()
+	t, ok := m.tenants[workspace]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	seen := map[backend.Prefix]bool{}
+	var out []backend.Prefix
+	for _, e := range t.Mapping {
+		p := backend.Prefix{Mount: e.mount}
+		if i := strings.IndexByte(e.logical, '/'); i > 0 {
+			p.Prefix = e.logical[:i+1] // tenant directory, e.g. "t-itamid-os-1/"
+		} else {
+			p.Prefix = e.logical // exact file path
+		}
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out, true
+}
+
 // Values snapshots the in-memory secret values.
 func (m *Manager) Values() map[string]map[string]any {
 	m.mu.RLock()

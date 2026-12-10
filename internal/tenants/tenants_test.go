@@ -133,3 +133,32 @@ func TestRejectsBadInput(t *testing.T) {
 		}
 	}
 }
+func TestWorkspacePrefixesDerivedFromMappings(t *testing.T) {
+	m := testManager(t, &fakeReader{vals: map[string]any{}})
+	if err := m.Replace(t.Context(), []Tenant{{
+		Namespace: "t-itamid-os-1-rt1", SA: "vault-sa",
+		Mapping: []Entry{
+			{Key: "username", Path: "/v1/secret/data/t-itamid-os-1/svc.admin.x", Rotation: "60s"},
+			{Key: "mylxx", Path: "/v1/secret/data/t-itamid-os-1/abc123", Rotation: "60s"},
+			{Key: "solo", Path: "/v1/other/data/standalone-file", Rotation: "60s"},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	got, constrained := m.WorkspacePrefixes("t-itamid-os-1-rt1")
+	if !constrained {
+		t.Fatal("onboarded workspace must be constrained")
+	}
+	want := map[string]bool{"secret t-itamid-os-1/": false, "other standalone-file": false}
+	for _, p := range got {
+		if _, ok := want[p.Mount+" "+p.Prefix]; ok {
+			want[p.Mount+" "+p.Prefix] = true
+		}
+	}
+	if len(got) != 2 || !want["secret t-itamid-os-1/"] || !want["other standalone-file"] {
+		t.Fatalf("derived prefixes = %+v", got)
+	}
+	if _, constrained := m.WorkspacePrefixes("t-itamid-os-1-rt2"); constrained {
+		t.Fatal("non-onboarded workspace must not be constrained")
+	}
+}
