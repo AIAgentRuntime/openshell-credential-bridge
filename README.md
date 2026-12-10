@@ -17,7 +17,7 @@ The OpenShell Credential Bridge is an external credential driver for [OpenShell 
 
 ## Quick samples
 
-### Resolve a Vault reference
+### Resolve a Vault reference (`hcv:` — sandbox credentials)
 
 ```sh
 openshell provider create --name ado-user1 --type azure-devops \
@@ -40,7 +40,6 @@ in memory only. A reference to a path the tenant's Vault role cannot read is
 refused at resolve time.
 
 ### Run without a database
-
 ```yaml
 storage:
   backend: memory     # no PVC, no init job, nothing on disk
@@ -53,30 +52,59 @@ storage:
 Handles and managed credentials disappear when the process restarts; recreate
 providers after a restart. Use `postgres` when state must survive.
 
-### Onboard tenants through the API
+### Onboard tenants through the API (configuration push)
 
-With `server.adminAddress: "0.0.0.0:9092"` enabled:
+With `server.adminAddress: "${ADMIN_BIND:-127.0.0.1:9092}"` enabled:
 
 ```sh
-curl -X PUT http://127.0.0.1:9092/api/v1/tenants --data-binary @tenants.json
-curl -s http://127.0.0.1:9092/api/v1/values
+export ADMIN_URL=http://127.0.0.1:9092
+export TENANT_NS=tenant-1          # your tenant namespace; the Vault role defaults to it
+curl -X PUT "$ADMIN_URL/api/v1/tenants" --data-binary @tenants.json
+curl -s "$ADMIN_URL/api/v1/values"
 ```
 
 ```json
 [
   {
-    "namespace": "t-50933-rt-1",
+    "namespace": "tenant-1",
     "sa": "vault-sa",
     "token": "<that namespace's projected SA JWT; optional>",
     "mapping": [
-      {"key": "username", "path": "/v1/global/kv/data/t-50933-rt-1/secret/svc.admin.x", "rotation": "60s"},
-      {"key": "mylxx",    "path": "/v1/global/kv/data/t-50933-rt-1/secret/abc123",      "rotation": "60s"}
+      {"key": "username", "path": "/v1/global/kv/data/tenant-1/secret/svc.admin.x", "rotation": "60s"},
+      {"key": "mylxx",    "path": "/v1/global/kv/data/tenant-1/secret/abc123",      "rotation": "60s"}
     ]
   }
 ]
 ```
 
 Details in [Tenant mappings](#tenant-mappings-runtime-api).
+
+### The two credential paths, and how they relate
+
+The Bridge serves two independent credential flows; they share the Vault client
+machinery but not the request path:
+
+```
+1. hcv: references (sandbox credentials, pull model)
+   openshell provider create --credential 'X=hcv:secret/data/...#k'
+     └─ Gateway ResolveCredentials RPC
+          └─ vault.allowedPrefixes check  →  resolve under the workspace's role
+               └─ value returned to the sandbox (in-memory cache only)
+
+2. Tenant mappings (runtime configuration push, API model)
+   PUT /api/v1/tenants  (server.adminAddress)
+     └─ per-tenant Vault client (own role/token from the request body)
+          └─ NO allowedPrefixes check  →  Vault role policies enforce isolation
+               └─ values held in memory, refreshed every mapping's rotation
+```
+
+- `vault.allowedPrefixes` guards **only** path 1. It is a coarse, process-wide
+  pre-filter on Gateway resolve requests; it does not apply to tenant-mapping
+  reads, whose isolation comes entirely from each tenant role's Vault policy.
+- Path 1 answers "what credential does this sandbox need?"; path 2 answers
+  "keep these per-tenant values fresh in the Bridge's memory."
+- Removing `allowedPrefixes` (or setting it to `*`) weakens path 1 only; the
+  tenant API keeps working unchanged, and vice versa.
 
 ## Deploy
 
@@ -178,12 +206,12 @@ Sample body:
 ```json
 [
   {
-    "namespace": "t-50933-rt-1",
+    "namespace": "tenant-1",
     "sa": "vault-sa",
     "token": "<that namespace's projected SA JWT; optional>",
     "mapping": [
-      {"key": "username", "path": "/v1/global/kv/data/t-50933-rt-1/secret/svc.admin.x", "rotation": "60s"},
-      {"key": "mylxx",    "path": "/v1/global/kv/data/t-50933-rt-1/secret/abc123",      "rotation": "60s"}
+      {"key": "username", "path": "/v1/global/kv/data/tenant-1/secret/svc.admin.x", "rotation": "60s"},
+      {"key": "mylxx",    "path": "/v1/global/kv/data/tenant-1/secret/abc123",      "rotation": "60s"}
     ]
   }
 ]
@@ -208,6 +236,9 @@ Service-account tokens travel only through this API: `auth.token` stays
 rejected in the YAML document. The API has no authentication of its own — bind
 it to a loopback or cluster-private address and reach it through port-forward or
 a network policy.
+
+A worked local test — setup, commands and observed output with placeholders —
+is in [`docs/tenant-api-testing.md`](docs/tenant-api-testing.md).
 
 ### Diagnose Vault failures
 
