@@ -138,6 +138,21 @@ duplicate keys within a tenant, duplicate namespaces.
 A client logged in under `tenant-1`'s role reading `tenant-2`'s path:
 `permission denied` — enforced by Vault policies, not by the Bridge.
 
+### 7. Workspace prefix confinement (bridge-enforced, `hcv:` references)
+
+With the global ceiling `prefix: "t-itamid-os-1/"` and runtime
+`t-itamid-os-1-rt1` onboarded through the API, driving the driver over its
+Unix socket (automated as `tests/workspace_prefix_test.go`, integration tag):
+
+| Store an `hcv:` reference from workspace | Result |
+| --- | --- |
+| `t-itamid-os-1-rt1` → `secret/data/t-itamid-os-1/ado#pat` | allowed (inside its derived tenant prefix) |
+| `t-itamid-os-1-rt1` → `secret/data/t-other/ado#pat` | **denied** (outside global ceiling) |
+| `t-itamid-os-2-rt9` (not onboarded) → `secret/data/t-itamid-os-1/ado#pat` | allowed (global ceiling only — backward compatible) |
+
+The confinement is enforced in the Bridge, independently of Vault role
+policies: a misconfigured policy cannot widen one runtime's reach.
+
 ## Summary
 
 | Check | Result |
@@ -149,3 +164,4 @@ A client logged in under `tenant-1`'s role reading `tenant-2`'s path:
 | Invalid input rejected | PASS |
 | Cross-tenant read denied by Vault | PASS |
 | Runs with `storage.backend: memory` (no database) | PASS |
+| Onboarded workspace confined to its tenant prefix (bridge-enforced) | PASS |
