@@ -106,6 +106,29 @@ machinery but not the request path:
 - Removing `allowedPrefixes` (or setting it to `*`) weakens path 1 only; the
   tenant API keeps working unchanged, and vice versa.
 
+#### Tenant prefixes: one tenant, many runtimes
+
+A tenant such as `t-itamid-os-1` owns several runtime namespaces
+(`t-itamid-os-1-rt1`, `t-itamid-os-1-rt2`, …), and its secrets live under one
+tenant prefix. Configure the process-wide ceiling at tenant granularity:
+
+```yaml
+vault:
+  allowedPrefixes:
+    - mount: secret
+      prefix: "t-itamid-os-1/"   # tenant root, trailing slash = whole subtree
+```
+
+On top of that ceiling, onboarding a runtime through the API **narrows** it:
+a workspace becomes *constrained* once its namespace appears in
+`PUT /api/v1/tenants`, and may then resolve only references under the tenant
+prefixes derived from its own mappings (the first path segment of each mapped
+logical path, e.g. `t-itamid-os-1/secret/svc.admin.x` → `t-itamid-os-1/`).
+A reference outside those prefixes is denied by the Bridge even if the global
+allowlist and the Vault policy would both have allowed it. Workspaces that are
+not onboarded keep the previous behavior and remain governed by the global
+allowlist alone. Vault role policies stay the second, independent layer.
+
 ## Deploy
 
 Follow the [Helm chart guide](charts/openshell-credential-bridge/README.md) for prerequisites and commands. Use one active Gateway replica, a stable 32-byte raw KEK in an existing Secret, and one storage backend: the default tenant SQLite PVC, an external PostgreSQL database whose DSN is mounted from a Secret file, or `memory` for ephemeral deployments (no PVC, no init job). Direct Vault mode also needs a role bound to the Gateway Pod's namespace, ServiceAccount and Vault token audience; file mode instead mounts only configured credential files. The Bridge is a native sidecar. Its startup probe negotiates over `/run/openshell/credential-bridge.sock` before the Gateway starts. Storage credentials, credential files, Vault token and KEK are not mounted in the Gateway or sandboxes.

@@ -52,16 +52,30 @@ func segment(s string) bool {
 	return true
 }
 
-func (d *Driver) authorizedReference(value string) (backend.Reference, error) {
+func (d *Driver) authorizedReference(value, workspace string) (backend.Reference, error) {
 	ref, err := ParseReference(value)
 	if err != nil {
 		return backend.Reference{}, err
 	}
-	for _, scope := range d.options.AllowedPrefixes {
-		if scope.Mount == ref.Mount && (scope.Prefix == "" || scope.Prefix == "*" || scope.Prefix == ref.Path ||
-			strings.HasSuffix(scope.Prefix, "/") && strings.HasPrefix(ref.Path, scope.Prefix)) {
-			return ref, nil
+	if !prefixAllowed(d.options.AllowedPrefixes, ref) {
+		return backend.Reference{}, status.Error(codes.PermissionDenied, "Vault reference is outside allowed prefixes")
+	}
+	// An onboarded workspace is additionally confined to its own tenant
+	// prefixes; everything else stays governed by the process-wide list.
+	if d.options.WorkspacePrefixes != nil {
+		if scopes, constrained := d.options.WorkspacePrefixes(workspace); constrained && !prefixAllowed(scopes, ref) {
+			return backend.Reference{}, status.Error(codes.PermissionDenied, "Vault reference is outside the workspace's onboarded prefixes")
 		}
 	}
-	return backend.Reference{}, status.Error(codes.PermissionDenied, "Vault reference is outside allowed prefixes")
+	return ref, nil
+}
+
+func prefixAllowed(scopes []backend.Prefix, ref backend.Reference) bool {
+	for _, scope := range scopes {
+		if scope.Mount == ref.Mount && (scope.Prefix == "" || scope.Prefix == "*" || scope.Prefix == ref.Path ||
+			strings.HasSuffix(scope.Prefix, "/") && strings.HasPrefix(ref.Path, scope.Prefix)) {
+			return true
+		}
+	}
+	return false
 }
