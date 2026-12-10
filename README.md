@@ -40,6 +40,56 @@ or reference.
 
 The Bridge stores the reference metadata and returns an opaque handle without reading Vault. Resolve reads Vault on demand or uses an unexpired in-memory entry; values fetched from Vault never enter SQLite. Deleting a reference does not delete the Vault secret. The Bridge does not push changes into running sandboxes.
 
+## Multi-tenant secret mappings (runtime API)
+
+Onboard several Kubernetes namespaces at runtime — the same service-account name
+in each namespace, mapped to its own Vault role — without editing the Bridge
+configuration or restarting through Helm. Set `server.adminAddress` (for example
+`"0.0.0.0:9092"`; empty disables the API) and the Bridge serves a small
+management HTTP API:
+
+| Method | Path | Behavior |
+| --- | --- | --- |
+| `PUT` | `/api/v1/tenants` | Full replace of the tenant set. Validates, persists to the credential store, and activates immediately. |
+| `GET` | `/api/v1/tenants` | Configured tenants; tokens are redacted. |
+| `GET` | `/api/v1/values` | Current in-memory values. |
+
+Sample body:
+
+```json
+[
+  {
+    "namespace": "t-50933-rt-1",
+    "sa": "vault-sa",
+    "token": "<that namespace's projected SA JWT; optional>",
+    "mapping": [
+      {"key": "username", "path": "/v1/global/kv/data/t-50933-rt-1/secret/svc.admin.x", "rotation": "60s"},
+      {"key": "mylxx",    "path": "/v1/global/kv/data/t-50933-rt-1/secret/abc123",      "rotation": "60s"}
+    ]
+  }
+]
+```
+
+```sh
+curl -X PUT http://127.0.0.1:9092/api/v1/tenants --data-binary @tenants.json
+curl -s http://127.0.0.1:9092/api/v1/values
+```
+
+Each tenant authenticates as its own Kubernetes identity (`role` defaults to the
+namespace; `token` is optional and, when set, may be another namespace's SA JWT)
+and gets its own Vault client, so Vault's per-role policies enforce the boundary.
+Values are fetched per mapping and kept only in memory, refreshed on each entry's
+`rotation` interval; a failed read keeps the last good value. The tenant
+configuration itself is persisted in the credential store (object type
+`bridge.tenant-mapping`, any `storage.backend`; PostgreSQL survives restarts,
+`memory` does not) and reloaded at startup. `path` is a full KV v2 path and must
+include the `data/` route; `rotation` is a Go duration string.
+
+Service-account tokens travel only through this API: `auth.token` stays
+rejected in the YAML document. The API has no authentication of its own — bind
+it to a loopback or cluster-private address and reach it through port-forward or
+a network policy.
+
 ## Deploy
 
 Follow the [Helm chart guide](charts/openshell-credential-bridge/README.md) for prerequisites and commands. Use one active Gateway replica, a stable 32-byte raw KEK in an existing Secret, and either the default tenant SQLite PVC or an external PostgreSQL database whose DSN is mounted from a Secret file. Direct Vault mode also needs a role bound to the Gateway Pod's namespace, ServiceAccount and Vault token audience; file mode instead mounts only configured credential files. The Bridge is a native sidecar. Its startup probe negotiates over `/run/openshell/credential-bridge.sock` before the Gateway starts. Storage credentials, credential files, Vault token and KEK are not mounted in the Gateway or sandboxes.
@@ -79,6 +129,7 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | `storage.allowManaged` | Defaults to `false`. Explicitly set it to `true` to support ordinary Gateway writes, including sandbox SSH and refresh material. |
 | `storage.encryption.kekFile`, `kekId` | Read-only file containing exactly 32 raw bytes (no newline, hex, or base64 text) and its stable key ID. |
 | `server.socketPath`, `server.metricsAddress` | Private Unix socket and optional HTTP `/metrics` listener. The deployment examples bind metrics to `127.0.0.1:9091` to avoid the Gateway's port. |
+| `server.adminAddress` | Optional HTTP listener for the tenant-mapping management API (see [Multi-tenant secret mappings](#multi-tenant-secret-mappings-runtime-api)). Empty disables it. |
 | `server.logLevel` | `debug`, `info` (default), `warn`, or `error`. Override for one run with `--log-level debug`. Helm uses `driver.logLevel`. |
 
 The Vault role needs KV v2 `read` on the selected data paths and the normal token maintenance permissions; it needs no KV list, write, or watch privileges. Submit business credentials as references. With managed writes enabled, the Bridge cannot tell whether an ordinary string was originally read from Vault. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).
