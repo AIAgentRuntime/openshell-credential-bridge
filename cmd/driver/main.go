@@ -250,6 +250,14 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			return fmt.Errorf("tenant mappings: %w", err)
 		}
 		if cfg.Server.AdminAddress != "" {
+			adminToken, err := os.ReadFile(cfg.Server.AdminTokenFile)
+			if err != nil {
+				return fmt.Errorf("admin token file: %w", err)
+			}
+			if strings.TrimSpace(string(adminToken)) == "" {
+				return errors.New("admin token file is empty")
+			}
+			tenantMgr.SetAuthToken(strings.TrimSpace(string(adminToken)))
 			listener, err := net.Listen("tcp", cfg.Server.AdminAddress)
 			if err != nil {
 				return errors.New("cannot listen on admin address")

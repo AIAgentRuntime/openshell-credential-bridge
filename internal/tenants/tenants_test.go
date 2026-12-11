@@ -2,6 +2,7 @@ package tenants
 
 import (
 	"bytes"
+	"io"
 	"errors"
 	"context"
 	"encoding/json"
@@ -89,7 +90,9 @@ func (e *fakeEnsurer) Revoke(id string) error {
 
 func testManager(t *testing.T, fr *fakeReader) *Manager {
 	t.Helper()
-	return New(memStore(t), &fakeEnsurer{fr: fr}, identity.Spec{Address: "https://vault.example", Mount: "kubernetes"})
+	m := New(memStore(t), &fakeEnsurer{fr: fr}, identity.Spec{Address: "https://vault.example", Mount: "kubernetes"})
+	m.SetAuthToken("test-token")
+	return m
 }
 
 func TestAPIUpsertRedactValuesAndRotate(t *testing.T) {
@@ -101,7 +104,7 @@ func TestAPIUpsertRedactValuesAndRotate(t *testing.T) {
 	body, _ := json.Marshal(sample())
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/tenants", bytes.NewReader(body)))
+	h.ServeHTTP(rec, authedRequest(http.MethodPut, "/api/v1/tenants", bytes.NewReader(body)))
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("PUT: %d %s", rec.Code, rec.Body)
 	}
@@ -167,7 +170,7 @@ func TestRejectsBadInput(t *testing.T) {
 	}
 	for _, c := range cases {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/tenants", bytes.NewReader([]byte(c))))
+		h.ServeHTTP(rec, authedRequest(http.MethodPut, "/api/v1/tenants", bytes.NewReader([]byte(c))))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: code %d", c, rec.Code)
 		}
@@ -268,5 +271,49 @@ func TestPersistedConfigIsSealedWithKEK(t *testing.T) {
 	m3.SetSealer(bad)
 	if err := m3.Start(t.Context()); err == nil {
 		t.Fatal("wrong KEK must not read the config")
+	}
+}
+
+func authedRequest(method, target string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(method, target, body)
+	r.Header.Set("Authorization", "Bearer test-token")
+	return r
+}
+
+func TestAdminAPIRequiresBearerToken(t *testing.T) {
+	m := testManager(t, &fakeReader{vals: map[string]any{}})
+	h := m.Handler()
+	body, _ := json.Marshal(sample())
+	for _, tc := range []struct{ name, auth string }{
+		{"no header", ""},
+		{"wrong scheme", "Basic dGVzdA=="},
+		{"wrong token", "Bearer nope"},
+	} {
+		var r *http.Request
+		if tc.auth == "" {
+			r = httptest.NewRequest(http.MethodPut, "/api/v1/tenants", bytes.NewReader(body))
+		} else {
+			r = httptest.NewRequest(http.MethodPut, "/api/v1/tenants", bytes.NewReader(body))
+			r.Header.Set("Authorization", tc.auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: want 401, got %d", tc.name, rec.Code)
+		}
+	}
+	// GET /values also requires auth (it exposes secrets).
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/values", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("values without auth: want 401, got %d", rec.Code)
+	}
+	// Unset token rejects everything, even with a header.
+	m2 := New(memStore(t), &fakeEnsurer{}, identity.Spec{})
+	rec = httptest.NewRecorder()
+	h2 := m2.Handler()
+	h2.ServeHTTP(rec, authedRequest(http.MethodGet, "/api/v1/tenants", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unset token: want 401, got %d", rec.Code)
 	}
 }

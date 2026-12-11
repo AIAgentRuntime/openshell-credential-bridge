@@ -138,6 +138,7 @@ type Manager struct {
 	sealer   Sealer
 
 	mu      sync.RWMutex
+	adminToken string // bearer token for the management API; empty rejects all
 	tenants map[string]Tenant
 	idsLive map[string]Identity // namespace -> identity
 	values  map[string]map[string]any
@@ -150,6 +151,13 @@ func New(store storage.ObjectStore, ids Ensurer, base identity.Spec) *Manager {
 
 // SetSealer installs KEK-backed encryption for the persisted config.
 func (m *Manager) SetSealer(s Sealer) { m.sealer = s }
+
+// SetAuthToken installs the bearer token the management API requires.
+func (m *Manager) SetAuthToken(token string) {
+	m.mu.Lock()
+	m.adminToken = token
+	m.mu.Unlock()
+}
 
 var sealerOwner = storage.Owner{Workspace: "tenants"}
 
