@@ -2,10 +2,10 @@ package tenants
 
 import (
 	"bytes"
-	"io"
-	"errors"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -19,8 +19,8 @@ import (
 )
 
 type fakeReader struct {
-	mu   sync.Mutex
-	vals map[string]any // mount/logical -> data
+	mu    sync.Mutex
+	vals  map[string]any // mount/logical -> data
 	reads int
 }
 
@@ -59,8 +59,8 @@ type fakeEnsurer struct {
 }
 
 type fakeIdentity struct {
-	id  string
-	fr  *fakeReader
+	id string
+	fr *fakeReader
 }
 
 func (f *fakeIdentity) ID() string { return f.id }

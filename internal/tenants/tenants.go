@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-		"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 )
@@ -137,12 +137,12 @@ type Manager struct {
 	baseSpec identity.Spec
 	sealer   Sealer
 
-	mu      sync.RWMutex
+	mu         sync.RWMutex
 	adminToken string // bearer token for the management API; empty rejects all
-	tenants map[string]Tenant
-	idsLive map[string]Identity // namespace -> identity
-	values  map[string]map[string]any
-	stop    context.CancelFunc
+	tenants    map[string]Tenant
+	idsLive    map[string]Identity // namespace -> identity
+	values     map[string]map[string]any
+	stop       context.CancelFunc
 }
 
 func New(store storage.ObjectStore, ids Ensurer, base identity.Spec) *Manager {
@@ -251,7 +251,7 @@ func (m *Manager) Replace(ctx context.Context, list []Tenant) error {
 		body = sealed
 	}
 	if err := m.store.Put(ctx, storage.Write{
-		Object: storage.Object{Key: key, Payload: body},
+		Object:    storage.Object{Key: key, Payload: body},
 		Condition: condition,
 	}); err != nil {
 		return err
