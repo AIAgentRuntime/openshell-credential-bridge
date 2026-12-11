@@ -1,9 +1,11 @@
 package tenants
 
 import (
+	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 )
@@ -14,6 +16,10 @@ import (
 //	DELETE /api/v1/tenants/{ns}      remove one tenant (identity revoked, values dropped)
 //	GET    /api/v1/tenants           configured tenants (tokens redacted)
 //	GET    /api/v1/values            current in-memory values
+//
+// Every route requires Authorization: Bearer <token> once a token is set
+// (SetAuthToken); without one the handler answers 401 everywhere. The token
+// comparison is constant-time.
 func (m *Manager) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("DELETE /api/v1/tenants/{namespace}", func(w http.ResponseWriter, r *http.Request) {
@@ -46,7 +52,28 @@ func (m *Manager) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/values", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, m.Values())
 	})
-	return mux
+	return m.authorize(mux)
+}
+
+// authorize wraps the API with bearer-token authentication. The zero token
+// (unset) rejects every request: the driver only starts the listener after
+// loading a non-empty token file, and tests set one explicitly.
+func (m *Manager) authorize(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.mu.RLock()
+		want := m.adminToken
+		m.mu.RUnlock()
+		if want == "" {
+			http.Error(w, "admin API is not authenticated", http.StatusUnauthorized)
+			return
+		}
+		got, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !hmac.Equal([]byte(got), []byte(want)) {
+			http.Error(w, "invalid admin token", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

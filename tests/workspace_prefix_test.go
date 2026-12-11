@@ -64,9 +64,13 @@ func TestWorkspacePrefixEnforcement(t *testing.T) {
 		t.Fatal(err)
 	}
 	socket := filepath.Join(socketDir, "driver.sock")
+	adminToken := filepath.Join(dir, "admin-token")
+	if err := os.WriteFile(adminToken, []byte("test-admin-token"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	configPath := filepath.Join(dir, "config.yaml")
 	// Global ceiling: the whole tenant subtree, but nothing else.
-	yaml := fmt.Sprintf("vault:\n  address: %s\n  auth:\n    role: fallback-role\n    jwtPath: %s\n  allowedPrefixes: [{mount: secret, prefix: \"t-itamid-os-1/\"}]\nserver:\n  socketPath: %s\n  adminAddress: \"127.0.0.1:0\"\ncache:\n  ttl: 0s\nstorage:\n  backend: memory\n", api.URL, jwtPath, socket)
+	yaml := fmt.Sprintf("vault:\n  address: %s\n  auth:\n    role: fallback-role\n    jwtPath: %s\n  allowedPrefixes: [{mount: secret, prefix: \"t-itamid-os-1/\"}]\nserver:\n  socketPath: %s\n  adminAddress: \"127.0.0.1:0\"\n  adminTokenFile: %s\ncache:\n  ttl: 0s\nstorage:\n  backend: memory\n", api.URL, jwtPath, socket, adminToken)
 	if err := os.WriteFile(configPath, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -84,6 +84,10 @@ type Server struct {
 	MetricsAddress string `yaml:"metricsAddress"`
 	// AdminAddress serves the tenant-mapping management API. Empty disables it.
 	AdminAddress string `yaml:"adminAddress"`
+	// AdminTokenFile is a read-only file whose content is the bearer token
+	// required by the management API. Required when AdminAddress is set;
+	// startup fails when it is missing or empty (fail closed).
+	AdminTokenFile string `yaml:"adminTokenFile"`
 	LogLevel       string `yaml:"logLevel"`
 }
 
@@ -193,6 +197,9 @@ func (c Config) Validate() error {
 		if err != nil || portErr != nil || n < 1 || n > 65535 || net.ParseIP(host) == nil {
 			return errors.New("server.metricsAddress must be an IP:port or empty to disable")
 		}
+	}
+	if c.Server.AdminAddress != "" && !absoluteFile(c.Server.AdminTokenFile) {
+		return errors.New("server.adminTokenFile must be set when adminAddress is: the management API never runs unauthenticated")
 	}
 	if c.Cache.TTL < 0 {
 		return errors.New("cache.ttl must not be negative")
