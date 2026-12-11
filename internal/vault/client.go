@@ -27,7 +27,19 @@ import (
 
 // Client shares authentication, renewal and retry state between reads and Run.
 // It never writes secret data; the optional worker only checks backend health.
+// Option customizes a client beyond the configuration document. Service
+// account JWTs delivered at runtime (tenant identities) travel this way,
+// never through YAML.
+type Option func(*Client)
+
+// WithServiceAccountJWT authenticates as a fixed service-account token
+// instead of reading the projected JWT file.
+func WithServiceAccountJWT(jwt string) Option {
+	return func(c *Client) { c.jwt = strings.TrimSpace(jwt) }
+}
+
 type Client struct {
+	jwt           string // runtime-delivered SA JWT; empty = projected file
 	cfg           config.Vault
 	http          *http.Client
 	observer      *observe.Observer // Set before the client is used.
@@ -61,7 +73,7 @@ var _ backend.Reader = (*Client)(nil)
 
 // New constructs a verified TLS transport. No environment credentials are used,
 // and no authentication or secret request is made until Check, Run or Read.
-func New(cfg config.Vault) (*Client, error) {
+func New(cfg config.Vault, opts ...Option) (*Client, error) {
 	if cfg.Retry == (config.Retry{}) {
 		cfg.Retry = config.Retry{InitialInterval: time.Second, MaxInterval: time.Minute, Multiplier: 2, Jitter: .2}
 	}
@@ -92,6 +104,9 @@ func New(cfg config.Vault) (*Client, error) {
 		// controls the destination of JWTs, tokens and secret responses.
 	}
 	c := &Client{cfg: cfg, now: time.Now, random: rand.Float64}
+	for _, opt := range opts {
+		opt(c)
+	}
 	c.http = &http.Client{
 		Transport: &observedTransport{base: transport, client: c}, Timeout: cfg.Timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -234,7 +249,7 @@ func (c *Client) login(ctx context.Context) (*tokenState, error) {
 	}
 	// Recreate the auth method on every login: projected SA JWTs rotate and
 	// the SDK's auth object snapshots the file contents during construction.
-	jwt := strings.TrimSpace(c.cfg.Auth.Token)
+	jwt := c.jwt
 	if jwt == "" {
 		rawJWT, err := os.ReadFile(c.cfg.Auth.JWTPath)
 		if err != nil {

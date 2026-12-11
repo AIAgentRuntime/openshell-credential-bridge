@@ -2,6 +2,7 @@ package tenants
 
 import (
 	"bytes"
+	"errors"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
 )
 
@@ -47,9 +50,46 @@ func sample() []Tenant {
 	}}
 }
 
+type fakeEnsurer struct {
+	mu    sync.Mutex
+	fr    *fakeReader
+	live  map[string]*fakeIdentity
+	specs []identity.Spec
+}
+
+type fakeIdentity struct {
+	id  string
+	fr  *fakeReader
+}
+
+func (f *fakeIdentity) ID() string { return f.id }
+func (f *fakeIdentity) Read(ctx context.Context, mount, path string) (map[string]any, error) {
+	return f.fr.Read(ctx, mount, path)
+}
+
+func (e *fakeEnsurer) Ensure(_ context.Context, spec identity.Spec) (Identity, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.live == nil {
+		e.live = map[string]*fakeIdentity{}
+	}
+	e.specs = append(e.specs, spec)
+	if e.live[spec.ID] == nil {
+		e.live[spec.ID] = &fakeIdentity{id: spec.ID, fr: e.fr}
+	}
+	return e.live[spec.ID], nil
+}
+
+func (e *fakeEnsurer) Revoke(id string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.live, id)
+	return nil
+}
+
 func testManager(t *testing.T, fr *fakeReader) *Manager {
 	t.Helper()
-	return New(memStore(t), func(Tenant) (backend.Reader, error) { return fr, nil })
+	return New(memStore(t), &fakeEnsurer{fr: fr}, identity.Spec{Address: "https://vault.example", Mount: "kubernetes"})
 }
 
 func TestAPIUpsertRedactValuesAndRotate(t *testing.T) {
@@ -97,12 +137,12 @@ func TestConfigSurvivesRestart(t *testing.T) {
 	fr := &fakeReader{vals: map[string]any{
 		"global/kv/t-50933-rt-1/secret/svc.admin.x": map[string]any{"username": "v1"},
 	}}
-	m1 := New(store, func(Tenant) (backend.Reader, error) { return fr, nil })
+	m1 := New(store, &fakeEnsurer{fr: fr}, identity.Spec{Address: "https://vault.example", Mount: "kubernetes"})
 	if err := m1.Replace(t.Context(), sample()); err != nil {
 		t.Fatal(err)
 	}
 
-	m2 := New(store, func(Tenant) (backend.Reader, error) { return fr, nil })
+	m2 := New(store, &fakeEnsurer{fr: fr}, identity.Spec{Address: "https://vault.example", Mount: "kubernetes"})
 	if err := m2.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -160,5 +200,73 @@ func TestWorkspacePrefixesDerivedFromMappings(t *testing.T) {
 	}
 	if _, constrained := m.WorkspacePrefixes("t-itamid-os-1-rt2"); constrained {
 		t.Fatal("non-onboarded workspace must not be constrained")
+	}
+}
+
+func TestRemoveDropsConfigAndRevokesIdentity(t *testing.T) {
+	fr := &fakeReader{vals: map[string]any{
+		"global/kv/t-50933-rt-1/secret/svc.admin.x": map[string]any{"username": "v1"},
+	}}
+	ens := &fakeEnsurer{fr: fr}
+	m := New(memStore(t), ens, identity.Spec{Address: "https://vault.example", Mount: "kubernetes"})
+	if err := m.Replace(t.Context(), sample()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ens.live["ns:t-50933-rt-1"]; !ok {
+		t.Fatal("onboarding did not Ensure the tenant identity")
+	}
+	if err := m.Remove(t.Context(), "t-50933-rt-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ens.live["ns:t-50933-rt-1"]; ok {
+		t.Fatal("removal did not revoke the tenant identity")
+	}
+	if len(m.Redacted()) != 0 {
+		t.Fatal("config still lists the removed tenant")
+	}
+	if _, ok := m.Values()["t-50933-rt-1"]; ok {
+		t.Fatal("values of removed tenant linger")
+	}
+	if err := m.Remove(t.Context(), "t-50933-rt-1"); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("second remove: want ErrNotFound, got %v", err)
+	}
+}
+
+func TestPersistedConfigIsSealedWithKEK(t *testing.T) {
+	fr := &fakeReader{vals: map[string]any{
+		"global/kv/t-50933-rt-1/secret/svc.admin.x": map[string]any{"username": "v1"},
+	}}
+	store := memStore(t)
+	codec, err := crypto.New(make([]byte, 32), "tenants-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(store, &fakeEnsurer{fr: fr}, identity.Spec{Address: "https://vault.example", Mount: "kubernetes"})
+	m.SetSealer(codec)
+	if err := m.Replace(t.Context(), sample()); err != nil {
+		t.Fatal(err)
+	}
+	obj, err := store.Get(t.Context(), storage.Key{ObjectType: Type, ID: "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(obj.Payload, []byte("t-50933-rt-1")) || bytes.Contains(obj.Payload, []byte("jwt-1")) {
+		t.Fatal("tenant config stored in plaintext despite sealer")
+	}
+	// A manager with the same KEK reads it back.
+	m2 := New(store, &fakeEnsurer{fr: fr}, identity.Spec{Address: "https://vault.example", Mount: "kubernetes"})
+	m2.SetSealer(codec)
+	if err := m2.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(m2.Redacted()) != 1 {
+		t.Fatal("sealed config did not reload")
+	}
+	// A wrong KEK fails closed.
+	bad, _ := crypto.New(make([]byte, 32), "other")
+	m3 := New(store, &fakeEnsurer{fr: fr}, identity.Spec{Address: "https://vault.example", Mount: "kubernetes"})
+	m3.SetSealer(bad)
+	if err := m3.Start(t.Context()); err == nil {
+		t.Fatal("wrong KEK must not read the config")
 	}
 }
