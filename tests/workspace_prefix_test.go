@@ -14,11 +14,11 @@ import (
 	"time"
 
 	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/server"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tenants"
@@ -92,7 +92,10 @@ func TestWorkspacePrefixEnforcement(t *testing.T) {
 	}
 	defer store.Close()
 
-	mgr := tenants.New(store, func(tenants.Tenant) (backend.Reader, error) { return nil, fmt.Errorf("unused") })
+	idMgr := identity.NewManager(func(identity.Spec) (*vault.Client, error) {
+		return nil, fmt.Errorf("identity unused in this test")
+	}, cache.Options{})
+	mgr := tenants.New(store, idEnsurer{idMgr}, identity.Spec{Address: api.URL, Mount: "kubernetes"})
 	if err := mgr.Replace(t.Context(), []tenants.Tenant{{
 		Namespace: "t-itamid-os-1-rt1", SA: "vault-sa", Role: "t-itamid-os-1-rt1",
 		Mapping: []tenants.Entry{{
@@ -156,3 +159,10 @@ func TestWorkspacePrefixEnforcement(t *testing.T) {
 type backendReader interface {
 	Read(context.Context, string, string) (map[string]any, error)
 }
+type idEnsurer struct{ m *identity.Manager }
+
+func (e idEnsurer) Ensure(ctx context.Context, spec identity.Spec) (tenants.Identity, error) {
+	return e.m.Ensure(ctx, spec)
+}
+
+func (e idEnsurer) Revoke(id string) error { return e.m.Revoke(id) }

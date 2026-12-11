@@ -21,6 +21,7 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/mountedfile"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/server"
@@ -162,57 +163,68 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	var reader backend.Reader
 	var runReader func(context.Context)
 	workspaceResolvers := make(map[string]driver.Resolver)
-	var identityCaches []*cache.Resolver
+	var idMgr *identity.Manager
+	var baseSpec identity.Spec
 	cacheOptions := cache.Options{TTL: cfg.Cache.TTL, MaxEntries: cfg.Cache.MaxEntries}
 	switch cfg.Reader.Backend {
 	case "vault":
 		logger.Info("vault client configuration", "tls_ca_source", caSource(cfg.Vault.TLS.CAFile),
 			"ca_file", cfg.Vault.TLS.CAFile, "timeout", cfg.Vault.Timeout,
 			"log_level", cfg.Server.LogLevel)
-		client, err := vault.New(cfg.Vault)
+		// The Identity Manager owns every Vault session: config-declared roles
+		// and API-onboarded tenant identities are the same kind of object.
+		idMgr = identity.NewManager(func(spec identity.Spec) (*vault.Client, error) {
+			vc := cfg.Vault
+			vc.Address = spec.Address
+			vc.Namespace = spec.Namespace
+			vc.TLS.CAFile = spec.CAFile
+			vc.Auth.Mount = spec.Mount
+			vc.Auth.Role = spec.Role
+			vc.Timeout = spec.Timeout
+			vc.Retry = spec.Retry
+			var opts []vault.Option
+			if spec.JWT != "" {
+				opts = append(opts, vault.WithServiceAccountJWT(spec.JWT))
+			}
+			return vault.New(vc, opts...)
+		}, cacheOptions)
+		idMgr.SetObserver(observer)
+		baseSpec = identity.Spec{
+			Address: cfg.Vault.Address, Namespace: cfg.Vault.Namespace,
+			CAFile: cfg.Vault.TLS.CAFile, Mount: cfg.Vault.Auth.Mount,
+			Timeout: cfg.Vault.Timeout, Retry: cfg.Vault.Retry,
+		}
+		defaultIdentity, err := idMgr.Ensure(ctx, withRole(baseSpec, "default", cfg.Vault.Auth.Role))
 		if err != nil {
-			logger.Error("vault client initialization failed", "reason", err.Error())
+			logger.Error("vault identity initialization failed", "reason", err.Error())
 			return err
 		}
-		client.SetObserver(observer)
 		if cfg.Vault.FailFast {
-			if err := client.Check(ctx); err != nil {
+			if err := defaultIdentity.Check(ctx); err != nil {
 				return fmt.Errorf("startup Vault authentication failed: %w", err)
 			}
 		}
-		reader = client
-		runReader = client.Run
-		// Each mapped role is a separate Vault identity with its own token,
-		// renewal and retry state. Workspaces sharing a role share one client.
-		byRole := map[string]*vault.Client{cfg.Vault.Auth.Role: client}
+		reader = defaultIdentity
+		// Each mapped role is a separate identity with its own token, renewal
+		// and retry state. Workspaces sharing a role share one session.
 		for _, role := range cfg.Vault.Auth.Roles {
-			if byRole[role] != nil {
-				continue
-			}
-			roleCfg := cfg.Vault
-			roleCfg.Auth.Role = role
-			identity, err := vault.New(roleCfg)
+			roleIdentity, err := idMgr.Ensure(ctx, withRole(baseSpec, "role:"+role, role))
 			if err != nil {
 				logger.Error("vault identity initialization failed", "reason", err.Error())
 				return err
 			}
-			identity.SetObserver(observer)
 			if cfg.Vault.FailFast {
-				if err := identity.Check(ctx); err != nil {
+				if err := roleIdentity.Check(ctx); err != nil {
 					return fmt.Errorf("startup Vault authentication failed: %w", err)
 				}
 			}
-			byRole[role] = identity
-			workers.Go(func() { identity.Run(ctx) })
 		}
 		for workspace, role := range cfg.Vault.Auth.Roles {
-			identityResolver, err := cache.New(byRole[role], cfg.Vault.Namespace, cacheOptions)
-			if err != nil {
-				return err
+			roleIdentity, ok := idMgr.Get("role:" + role)
+			if !ok {
+				return fmt.Errorf("workspace %s references unknown role %s", workspace, role)
 			}
-			identityResolver.SetObserver(observer)
-			workspaceResolvers[workspace] = identityResolver
-			identityCaches = append(identityCaches, identityResolver)
+			workspaceResolvers[workspace] = roleIdentity.Resolver()
 			logger.Info("workspace vault identity configured", "workspace", workspace, "role", role)
 		}
 	case "files":
@@ -232,12 +244,8 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	}
 	var tenantMgr *tenants.Manager
 	if cfg.Reader.Backend == "vault" {
-		tenantMgr = tenants.New(store, func(t tenants.Tenant) (backend.Reader, error) {
-			roleCfg := cfg.Vault
-			roleCfg.Auth.Role = t.Role
-			roleCfg.Auth.Token = t.Token
-			return vault.New(roleCfg)
-		})
+		tenantMgr = tenants.New(store, idEnsurer{idMgr}, baseSpec)
+		tenantMgr.SetSealer(codec)
 		if err := tenantMgr.Start(ctx); err != nil {
 			return fmt.Errorf("tenant mappings: %w", err)
 		}
@@ -302,10 +310,10 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	})
 	return server.Serve(ctx, cfg.Server.SocketPath, service, 30*time.Second, logger, func() []slog.Attr {
 		s := resolver.Stats()
-		for _, identityCache := range identityCaches {
-			identity := identityCache.Stats()
-			s.Hit += identity.Hit
-			s.Miss += identity.Miss
+		if idMgr != nil {
+			all := idMgr.Stats()
+			s.Hit += all.Hit
+			s.Miss += all.Miss
 		}
 		return []slog.Attr{slog.Uint64("cache_hit", s.Hit), slog.Uint64("cache_miss", s.Miss)}
 	}, observer, func() {
@@ -314,6 +322,24 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			workers.Go(func() { runReader(ctx) })
 		}
 	})
+}
+
+// idEnsurer adapts the identity manager to the tenants package's interface
+// (its Ensure returns the concrete *identity.Identity).
+type idEnsurer struct{ m *identity.Manager }
+
+func (e idEnsurer) Ensure(ctx context.Context, spec identity.Spec) (tenants.Identity, error) {
+	return e.m.Ensure(ctx, spec)
+}
+
+func (e idEnsurer) Revoke(id string) error { return e.m.Revoke(id) }
+
+// withRole clones a base spec under a stable ID with one Vault role.
+func withRole(base identity.Spec, id, role string) identity.Spec {
+	s := base
+	s.ID = id
+	s.Role = role
+	return s
 }
 
 func caSource(file string) string {

@@ -221,6 +221,7 @@ management HTTP API:
 | Method | Path | Behavior |
 | --- | --- | --- |
 | `PUT` | `/api/v1/tenants` | Full replace of the tenant set. Validates, persists to the credential store, and activates immediately. |
+| `DELETE` | `/api/v1/tenants/{namespace}` | Removes one tenant: config row, Vault identity and cached values. |
 | `GET` | `/api/v1/tenants` | Configured tenants; tokens are redacted. |
 | `GET` | `/api/v1/values` | Current in-memory values. |
 
@@ -255,10 +256,10 @@ configuration itself is persisted in the credential store (object type
 `memory` does not) and reloaded at startup. `path` is a full KV v2 path and must
 include the `data/` route; `rotation` is a Go duration string.
 
-Service-account tokens travel only through this API: `auth.token` stays
-rejected in the YAML document. The API has no authentication of its own — bind
-it to a loopback or cluster-private address and reach it through port-forward or
-a network policy.
+Service-account tokens travel only through this API and are encrypted at rest
+with the configured KEK; the YAML document keeps rejecting `auth.token`. The
+API has no authentication of its own — bind it to a loopback or
+cluster-private address and reach it through port-forward or a network policy.
 
 A worked local test — setup, commands and observed output with placeholders —
 is in [`docs/tenant-api-testing.md`](docs/tenant-api-testing.md).

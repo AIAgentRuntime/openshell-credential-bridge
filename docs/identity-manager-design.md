@@ -1,7 +1,22 @@
 # Identity Manager design (proposal)
 
-Status: **proposal, not implemented**. This document proposes the next
-architectural step for the Bridge; no code changes are required to read it.
+Status: **phases 1–3 implemented** on `feat/identity-manager`; phase 4
+(Driver consumption via `IdentityFor`) and the future extensions remain
+proposal. Decisions taken for the open questions:
+
+1. Foreign SA JWTs are **encrypted at rest** with the KEK: the persisted
+   tenant config is sealed via `crypto.Codec` (`SetSealer`); a wrong KEK
+   fails closed and plaintext is never written when a sealer is installed.
+2. `MaxIdentities = 256` as a package constant (parity with
+   `maxWorkspaceRoles`); config knob deferred until a deployment needs it.
+3. `DELETE /api/v1/tenants/{namespace}` **is** in the first cut: it removes
+   the config, revokes the tenant identity and drops its cached values.
+
+Deviation from the proposal below: identity Specs for API-onboarded tenants
+are **derived** from the persisted `bridge.tenant-mapping` config rather than
+stored as separate `bridge.identity-spec` objects — one source of truth, no
+second reconciliation path. Separate Spec objects arrive with phase 4 if
+needed.
 
 ## Why
 
@@ -195,21 +210,19 @@ No Credential Driver change for any of these — that is the point.
 
 ## Migration plan (each phase shippable alone)
 
-1. **Extract** `internal/identity`: move `vault.Client` + `cache.Resolver` +
-   token lifecycle behind `Manager`/`Identity`. Wire the existing
-   `vault.auth.roles` map through it. *No behavior change; existing tests must
-   pass untouched.*
-2. **Namespace per identity**: `VaultTarget.Namespace` replaces the global
-   stamp; config keeps `vault.namespace` as the default for config-sourced
-   Specs.
-3. **Secret Provider on Manager**: tenants package drops `readerFor`;
-   onboarding Ensures/Revokes identities; remove `config.Auth.Token`.
-4. **Driver consumption**: `IdentityFor(workspace)` replaces
-   `Resolvers` + ad-hoc wiring; `cmd/driver/main.go` shrinks.
+1. **Extract** `internal/identity` — ✅ done: `Manager`/`Identity` own client
+   creation, dedup, bounded sessions, revocation; `vault.auth.roles` wired
+   through `Ensure`/`Get`; existing vault/cache/driver tests untouched.
+2. **Namespace per identity** — ✅ done: `Spec.Namespace` is per identity;
+   `vault.namespace` is only the default for config-sourced Specs.
+3. **Secret Provider on Manager** — ✅ done: tenants package consumes an
+   `Ensurer`; onboarding Ensures `ns:<namespace>` identities, Replace/Remove
+   Revoke removed ones; `config.Auth.Token` deleted in favor of
+   `vault.WithServiceAccountJWT` supplied from the identity Spec.
+4. **Driver consumption** — pending: `IdentityFor(workspace)` replacing
+   `Resolvers` + the `idEnsurer` adapter; `cmd/driver/main.go` shrinks.
 5. **Extensions** (future, no redesign): tokenFile/appRole auth, second
    cluster, namespace-heavy Enterprise layouts.
-
-Phases 1–2 are pure refactor and reviewable as such; 3–4 change wiring only.
 
 ## Open questions for reviewers
 

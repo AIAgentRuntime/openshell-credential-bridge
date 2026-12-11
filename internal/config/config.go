@@ -69,10 +69,6 @@ type Auth struct {
 	Mount   string `yaml:"mount"`
 	Role    string `yaml:"role"`
 	JWTPath string `yaml:"jwtPath"`
-	// Token overrides the projected SA JWT with a fixed service-account
-	// token. Set programmatically by the tenant-mapping feature only; it is
-	// deliberately not configurable from the YAML document.
-	Token string `yaml:"-"`
 	// Roles maps a workspace to the Vault role it authenticates as, so Vault
 	// enforces per-workspace authorization with its own policies. A workspace
 	// absent from the map uses Role.

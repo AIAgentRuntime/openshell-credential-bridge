@@ -12,7 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+		"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 )
 
@@ -109,35 +110,89 @@ func validate(t *Tenant) error {
 	return nil
 }
 
-// ReaderFor builds a backend.Reader that authenticates as the tenant.
-type ReaderFor func(Tenant) (backend.Reader, error)
+// Identity is the read surface of an onboarded tenant's Vault persona.
+type Identity interface {
+	ID() string
+	Read(ctx context.Context, mount, path string) (map[string]any, error)
+}
+
+// Ensurer is the identity-management surface the Secret Provider needs:
+// onboarding Ensures a per-tenant identity, offboarding Revokes it.
+type Ensurer interface {
+	Ensure(ctx context.Context, spec identity.Spec) (Identity, error)
+	Revoke(id string) error
+}
+
+// Sealer encrypts the persisted config at rest; tenant service-account
+// tokens never sit in the store in plaintext. nil keeps plaintext (test and
+// legacy rows); the driver always installs the KEK codec.
+type Sealer interface {
+	Seal(key storage.Key, owner storage.Owner, value string) ([]byte, error)
+	Open(key storage.Key, owner storage.Owner, payload []byte) (string, error)
+}
 
 type Manager struct {
-	store     storage.ObjectStore
-	readerFor ReaderFor
+	store    storage.ObjectStore
+	ids      Ensurer
+	baseSpec identity.Spec
+	sealer   Sealer
 
 	mu      sync.RWMutex
 	tenants map[string]Tenant
+	idsLive map[string]Identity // namespace -> identity
 	values  map[string]map[string]any
 	stop    context.CancelFunc
 }
 
-func New(store storage.ObjectStore, readerFor ReaderFor) *Manager {
-	return &Manager{store: store, readerFor: readerFor, tenants: map[string]Tenant{}, values: map[string]map[string]any{}}
+func New(store storage.ObjectStore, ids Ensurer, base identity.Spec) *Manager {
+	return &Manager{store: store, ids: ids, baseSpec: base, tenants: map[string]Tenant{}, idsLive: map[string]Identity{}, values: map[string]map[string]any{}}
+}
+
+// SetSealer installs KEK-backed encryption for the persisted config.
+func (m *Manager) SetSealer(s Sealer) { m.sealer = s }
+
+var sealerOwner = storage.Owner{Workspace: "tenants"}
+
+// readConfig loads and (when sealed) decrypts the persisted tenant config.
+func (m *Manager) readConfig(ctx context.Context) ([]Tenant, error) {
+	obj, err := m.store.Get(ctx, storage.Key{ObjectType: Type, ID: configID})
+	if err != nil {
+		return nil, err
+	}
+	body := string(obj.Payload)
+	if m.sealer != nil {
+		opened, err := m.sealer.Open(storage.Key{ObjectType: Type, ID: configID}, sealerOwner, obj.Payload)
+		if err != nil {
+			return nil, fmt.Errorf("persisted tenant config cannot be decrypted: %w", err)
+		}
+		body = opened
+	}
+	var list []Tenant
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		return nil, fmt.Errorf("persisted tenant config is corrupt: %w", err)
+	}
+	return list, nil
+}
+
+// identitySpec derives the tenant's identity spec from the base (address,
+// namespace default, CA, mount, timeouts) plus the tenant's own role and
+// optional foreign service-account JWT.
+func (m *Manager) identitySpec(t Tenant) identity.Spec {
+	s := m.baseSpec
+	s.ID = "ns:" + t.Namespace
+	s.Role = t.Role
+	s.JWT = t.Token
+	return s
 }
 
 // Start loads persisted config (if any) and keeps values fresh in memory.
 func (m *Manager) Start(ctx context.Context) error {
-	obj, err := m.store.Get(ctx, storage.Key{ObjectType: Type, ID: configID})
-	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+	list, err := m.readConfig(ctx)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
 		return err
-	}
-	if errors.Is(err, storage.ErrNotFound) {
-		return nil
-	}
-	var list []Tenant
-	if err := json.Unmarshal(obj.Payload, &list); err != nil {
-		return fmt.Errorf("persisted tenant config is corrupt: %w", err)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -179,8 +234,16 @@ func (m *Manager) Replace(ctx context.Context, list []Tenant) error {
 		rv := obj.ResourceVersion
 		condition = storage.Condition{ExpectedResourceVersion: &rv}
 	}
+	body := payload
+	if m.sealer != nil {
+		sealed, err := m.sealer.Seal(key, sealerOwner, string(payload))
+		if err != nil {
+			return err
+		}
+		body = sealed
+	}
 	if err := m.store.Put(ctx, storage.Write{
-		Object: storage.Object{Key: key, Payload: payload},
+		Object: storage.Object{Key: key, Payload: body},
 		Condition: condition,
 	}); err != nil {
 		return err
@@ -198,28 +261,36 @@ func (m *Manager) Replace(ctx context.Context, list []Tenant) error {
 	return nil
 }
 
-// restartRefreshLocked stops every refresher and starts fresh ones.
-// Callers must hold m.mu.
+// restartRefreshLocked revokes removed tenants' identities, Ensures the
+// current set's identities, and starts fresh refreshers. Callers hold m.mu.
 func (m *Manager) restartRefreshLocked(ctx context.Context) {
 	if m.stop != nil {
 		m.stop()
 	}
+	// Revoke identities of tenants that are no longer configured.
+	for ns, id := range m.idsLive {
+		if _, still := m.tenants[ns]; !still {
+			_ = m.ids.Revoke(id.ID())
+			delete(m.idsLive, ns)
+		}
+	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	m.stop = cancel
 	for _, t := range m.tenants {
-		reader, err := m.readerFor(t)
+		id, err := m.ids.Ensure(ctx, m.identitySpec(t))
 		if err != nil {
 			// A broken identity must not kill the whole manager; values stay
 			// empty and the next Replace or process start retries.
 			continue
 		}
+		m.idsLive[t.Namespace] = id
 		for _, e := range t.Mapping {
-			m.spawnRefresh(runCtx, t, reader, e)
+			m.spawnRefresh(runCtx, t, id, e)
 		}
 	}
 }
 
-func (m *Manager) spawnRefresh(ctx context.Context, t Tenant, reader backend.Reader, e Entry) {
+func (m *Manager) spawnRefresh(ctx context.Context, t Tenant, reader Identity, e Entry) {
 	go func() {
 		m.refreshOnce(ctx, t, reader, e)
 		tk := time.NewTicker(e.rot)
@@ -235,7 +306,7 @@ func (m *Manager) spawnRefresh(ctx context.Context, t Tenant, reader backend.Rea
 	}()
 }
 
-func (m *Manager) refreshOnce(ctx context.Context, t Tenant, reader backend.Reader, e Entry) {
+func (m *Manager) refreshOnce(ctx context.Context, t Tenant, reader Identity, e Entry) {
 	data, err := reader.Read(ctx, e.mount, e.logical)
 	if err != nil {
 		return // keep last good value; the ticker retries
@@ -250,6 +321,27 @@ func (m *Manager) refreshOnce(ctx context.Context, t Tenant, reader backend.Read
 		m.values[t.Namespace] = map[string]any{}
 	}
 	m.values[t.Namespace][e.Key] = v
+}
+
+// Remove deletes one tenant: its config row, identity and cached values.
+func (m *Manager) Remove(ctx context.Context, namespace string) error {
+	list, err := m.readConfig(ctx)
+	if err != nil {
+		return err
+	}
+	kept := list[:0:0]
+	found := false
+	for _, t := range list {
+		if t.Namespace == namespace {
+			found = true
+			continue
+		}
+		kept = append(kept, t)
+	}
+	if !found {
+		return storage.ErrNotFound
+	}
+	return m.Replace(ctx, kept)
 }
 
 // Redacted lists the configured tenants without tokens.
