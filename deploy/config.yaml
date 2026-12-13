@@ -3,7 +3,12 @@ vault:
   namespace: "" # Enterprise: engineering/team-a
   allowedPrefixes:
     - mount: secret
-      prefix: tenant-a/
+      prefix: tenant-a/ # includes private_key_jwt input and output refs
+  # private_key_jwt output fields require read access above plus a separate
+  # explicit write allowlist.
+  # writeAllowedPrefixes:
+  #   - mount: secret
+  #     prefix: tokens/
   auth:
     method: kubernetes
     mount: kubernetes
@@ -25,9 +30,45 @@ server:
 cache:
   ttl: 60s
   maxEntries: 256
+# Optional private_key_jwt. Each profile is a complete independent parameter set.
+# privateKeyJWT:
+#   gatewayCredentialDriver: credential-bridge
+#   gatewayCredentialRuntime: true
+#   profiles:
+#     - profileID: service-profile
+#       registrationID: service-auth
+#       source: vault
+#       privateKeyRef: hcv:secret/data/keys/service#private_key
+#       tokenEndpoint: https://issuer.example.com/token
+#       clientID: service-client
+#       audience: https://issuer.example.com/token
+#       scopes: [service.read]
+#       credentialKey: ACCESS_TOKEN
+#       accessTokenRef: hcv:secret/data/tokens/service#access_token
+#       assertionTTL: 120s
+#       refreshBefore: 60s
+#       sourcePollInterval: 60s
+#       tokenTimeout: 5s
+#   workspaces:
+#     - name: team-a
+#       pollInterval: 60s # discovery/source-change detection delay is bounded by this poll
+#       gateway:
+#         target: https://openshell-gateway.example.com:443
+#         bearerTokenFile: /run/secrets/gateway/team-a
+#         timeout: 5s
+# For source: files, set reader.backend: files and map both privateKeyRef and
+# accessTokenRef exactly. An Agent/CSI renderer must refresh the output file after
+# Bridge writes the Vault field; there is no implicit Vault resolver fallback:
+# reader:
+#   backend: files
+#   files:
+#     mountRoots: [/run/credential-sources]
+#     mappings:
+#       - {mount: secret, path: keys/service, key: private_key, file: /run/credential-sources/service-key}
+#       - {mount: secret, path: tokens/service, key: access_token, file: /run/credential-sources/service-token}
 storage:
   backend: sqlite
-  allowManaged: true # Explicit opt-in for Gateway-generated credentials.
+  allowManaged: false # Must remain false for reference-only private_key_jwt publication.
   sqlite:
     path: /data/credentials.db
   encryption:

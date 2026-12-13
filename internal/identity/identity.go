@@ -79,6 +79,19 @@ func (i *Identity) Read(ctx context.Context, mount, path string) (map[string]any
 	return i.client.Read(ctx, mount, path)
 }
 
+// WriteField patches one explicitly authorized KV v2 field under this identity.
+// Authorization and output-path policy are enforced by the caller before this
+// method is reached.
+func (i *Identity) WriteField(ctx context.Context, mount, path, key, value string) error {
+	i.mu.Lock()
+	revoked := i.revoked
+	i.mu.Unlock()
+	if revoked {
+		return ErrRevoked
+	}
+	return i.client.WriteField(ctx, mount, path, key, value)
+}
+
 // Resolver exposes the identity's cached read path to the Credential Driver.
 func (i *Identity) Resolver() *cache.Resolver { return i.resolver }
 

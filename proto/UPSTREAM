@@ -1,8 +1,49 @@
 Repository: https://github.com/ai-openshell/openshell
 Tag: v0.1.11
 Commit: 2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2
-Files: credential_driver.proto datamodel.proto extension.proto options.proto
-Source: https://github.com/ai-openshell/openshell/tree/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/proto
-License: Apache-2.0 (see LICENSE)
-Sources are unmodified. Go package mapping is supplied by Makefile.
-Generated bindings are checked in; protoc is not required to build.
+License: Apache-2.0; see licenses/OpenShell-Apache-2.0.txt
+
+The following files are unmodified copies from the exact commit above:
+- proto/datamodel.proto
+  SHA256: e50bd875a760f54b80269c65ee47984cae424fb623b7f59551ba62550c23e70b
+- proto/options.proto
+  SHA256: 8c14e8f255529165527e8e5a38068c965ad851db303f1926ed50ab184cbde65d
+- proto/openshell.proto
+  SHA256: a313526fa061406afa0910dc9c9ef8ec2ad05d381c3de915d43d7be5b48adcc1
+- proto/sandbox.proto
+  SHA256: b16aca95bb9f8d3fe1a70ff0b7f95269b926f93187401fa231309364e0152806
+
+The existing Bridge proto files are generated with the same official datamodel/options
+sources. `openshell.proto` imports the complete `datamodel.proto`, `options.proto`,
+and `sandbox.proto` closure; well-known google/protobuf imports come from protoc.
+
+OpenShell license source SHA256:
+- licenses/OpenShell-Apache-2.0.txt
+  d07c0367e2861e7fe70fa1b679f879f4fa2f9138ade4457d44ecf8b2e135bb45
+
+Generation toolchain verified locally:
+- protoc libprotoc 36.2
+- protoc-gen-go v1.36.5
+- protoc-gen-go-grpc 1.5.1
+
+Generation command:
+  make generate
+
+Equivalent command shape:
+  protoc -I proto --go_out=. --go_opt=module=github.com/AIAgentRuntime/openshell-credential-bridge \
+    --go-grpc_out=. --go-grpc_opt=module=github.com/AIAgentRuntime/openshell-credential-bridge \
+    --go_opt=Mcredential_driver.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1 \
+    --go-grpc_opt=Mcredential_driver.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1 \
+    --go_opt=Mdatamodel.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1 \
+    --go-grpc_opt=Mdatamodel.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1 \
+    --go_opt=Mextension.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/extension/v1 \
+    --go-grpc_opt=Mextension.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/extension/v1 \
+    --go_opt=Mopenshell.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1 \
+    --go-grpc_opt=Mopenshell.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1 \
+    --go_opt=Moptions.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/options/v1 \
+    --go-grpc_opt=Moptions.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/options/v1 \
+    --go_opt=Msandbox.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/sandbox/v1 \
+    --go-grpc_opt=Msandbox.proto=github.com/AIAgentRuntime/openshell-credential-bridge/gen/sandbox/v1 \
+    proto/*.proto
+
+Generated bindings are checked in. protoc is not required at normal build time.

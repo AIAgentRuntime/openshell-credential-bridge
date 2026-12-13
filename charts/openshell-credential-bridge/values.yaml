@@ -23,11 +23,15 @@ vault:
   address: ""
   # -- Vault Enterprise namespace. Empty for Community Edition.
   namespace: ""
-  # -- Allowed Vault KV v2 mounts (including multi-segment mounts) and logical
-  # paths: "" or "*" allows every path on that exact mount; trailing "/" allows
-  # a directory; otherwise matches an exact path. Partial globs are unsupported.
+  # -- Driver-readable Vault KV v2 mounts (including multi-segment mounts) and
+  # logical paths. private_key_jwt output refs must be listed here as well as in
+  # writeAllowedPrefixes; files mode additionally requires an exact file mapping.
+  # "" or "*" allows every path on that exact mount; trailing "/" allows a
+  # directory; otherwise matches an exact path. Partial globs are unsupported.
   # Quote "" and "*" in YAML. No matches by default (empty allowedPrefixes).
   allowedPrefixes: []
+  # -- Explicit KV v2 write paths for private_key_jwt output fields only.
+  writeAllowedPrefixes: []
   auth:
     # -- Kubernetes auth mount path.
     mount: kubernetes
@@ -62,6 +66,37 @@ cache:
   # -- 0s disables caching. Expired values are never served.
   ttl: 60s
   maxEntries: 256
+
+privateKeyJWT:
+  # -- Set only when the Gateway uses the external credential-bridge UDS driver.
+  gatewayCredentialDriver: ""
+  # -- Explicit deployment declaration; v0.1.11 has no capability query.
+  gatewayCredentialRuntime: false
+  # -- Each profile is one complete, independent private_key_jwt parameter set.
+  # -- Provider.type selects profileID exactly; profiles never inherit OAuth or
+  # -- Vault fields from Gateway/global defaults. Both source modes poll/fingerprint
+  # -- the private key; only the access-token output is written through Vault.
+  # -- Output refs must also be driver-readable; files mode requires a mounted
+  # -- mapping refreshed by the file producer.
+  profiles: []
+  # Example:
+  # profiles:
+  #   - profileID: service-profile
+  #     registrationID: service-auth
+  #     source: vault
+  #     privateKeyRef: hcv:secret/data/keys/service#private_key
+  #     tokenEndpoint: https://issuer.example.com/token
+  #     clientID: service-client
+  #     audience: https://issuer.example.com/token
+  #     scopes: [service.read]
+  #     credentialKey: ACCESS_TOKEN
+  #     accessTokenRef: hcv:secret/data/tokens/service#access_token
+  #     assertionTTL: 120s
+  #     refreshBefore: 60s
+  #     sourcePollInterval: 60s
+  #     tokenTimeout: 5s
+  # For source=files, privateKeyRef must exactly match reader.files.mappings.
+  workspaces: []
 
 storage:
   # -- sqlite (default) or postgres. Switching backend does not migrate data.
