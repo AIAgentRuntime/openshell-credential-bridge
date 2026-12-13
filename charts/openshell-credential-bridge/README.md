@@ -25,11 +25,13 @@ unmodified OpenShell v0.1.11 Gateway chart.
   the allowed prefix, plus normal token-maintenance permissions. Supply a
   Vault CA ConfigMap for a private CA or omit it to use system trust.
 - For `reader.backend: files`, a CSI or renderer volume whose exact files are
-  listed in `reader.files.mappings`. File mode does not create a Vault client
-  and does not require `vault.address` or `vault.auth`; `vault.allowedPrefixes`
-  remains the authorization policy for the unchanged `hcv:` references. In
-  default Vault mode, the chart omits the new `reader` YAML block so the
-  default 0.3.1 image remains compatible; files mode renders the block.
+  listed in `reader.files.mappings`. When `privateKeyJWT` is enabled, mappings
+  must cover both each private-key input and each Vault-backed output reference,
+  and the renderer must reflect output-field writes before Gateway delivery.
+  File mode does not create a Vault client or implicitly fall back to one;
+  `vault.allowedPrefixes` remains the driver read policy for unchanged `hcv:`
+  references. In default Vault mode, the chart omits the new `reader` YAML block
+  so the default 0.3.1 image remains compatible; files mode renders the block.
 
 Use the upstream Gateway's Pod `fsGroup` (default `1000`) for the socket and
 volume. If you use a different group, set `gateway.fsGroup` to that same
@@ -218,8 +220,9 @@ migration utility, and MySQL remains deferred.
 | `reader.files.mountRoots`, `reader.files.mappings` | File trust roots and exact `{mount, path, key, file}` mappings. Required only for file mode. |
 | `reader.files.volumes`, `volumeMounts`, `initContainers` | File-mode Pod additions. Mounts are added only to credential-bridge; native sidecars must list their own mounts. |
 | `vault.address`, `vault.auth.mount`, `vault.auth.role`, `vault.auth.jwtAudience` | Vault address and existing Kubernetes auth settings; required only in Vault mode. |
-| `vault.namespace`, `vault.allowedPrefixes` | Enterprise namespace and list of allowed `{mount, prefix}` pairs. Mounts may have multiple segments. `prefix: ""` or `"*"` allows every path on that exact mount (Vault ACLs still apply); partial globs are unsupported. A prefix ending in `/` allows a directory; otherwise it matches one exact logical path. Quote empty/star values in YAML; prefixes omit the KV v2 `data/` route. An empty list denies all references. |
+| `vault.namespace`, `vault.allowedPrefixes` | Enterprise namespace and list of driver-readable `{mount, prefix}` pairs. Private_key_jwt output refs must be included here as well as in `writeAllowedPrefixes`. Mounts may have multiple segments. `prefix: ""` or `"*"` allows every path on that exact mount (Vault ACLs still apply); partial globs are unsupported. A prefix ending in `/` allows a directory; otherwise it matches one exact logical path. Quote empty/star values in YAML; prefixes omit the KV v2 `data/` route. An empty list denies all references. |
 | `vault.tls.caPEM` or `vault.tls.existingConfigMap`, `vault.tls.key` | Private CA source. Inline CA PEM takes precedence. |
+| `vault.writeAllowedPrefixes` | Explicit KV v2 write paths; output refs also need read access above. In files mode, the output ref must have an exact mounted-file mapping. |
 | `vault.timeout`, `vault.failFast`, `vault.retry` | Vault timeout, startup policy, and auth backoff. |
 | `cache.ttl`, `cache.maxEntries` | In-memory cache TTL and size for Vault mode; file mode always disables this cache and reopens files on each resolve. |
 | `driver.logLevel` | `debug`, `info` (default), `warn`, or `error`. Debug adds request/operation diagnostics and cache statistics without logging credentials, bodies, headers or Secret paths. |

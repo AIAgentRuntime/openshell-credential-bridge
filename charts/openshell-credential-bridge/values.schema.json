@@ -94,6 +94,18 @@
             }
           }
         },
+        "writeAllowedPrefixes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mount", "prefix"],
+            "properties": {
+              "mount": { "type": "string", "minLength": 1 },
+              "prefix": { "type": "string" }
+            }
+          }
+        },
         "auth": {
           "type": "object",
           "additionalProperties": false,
@@ -109,6 +121,62 @@
           }
         },
         "failFast": { "type": "boolean" }
+      }
+    },
+    "privateKeyJWT": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gatewayCredentialDriver": { "type": "string" },
+        "gatewayCredentialRuntime": { "type": "boolean" },
+        "profiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["profileID", "registrationID", "source", "privateKeyRef", "tokenEndpoint", "clientID", "audience", "credentialKey", "accessTokenRef"],
+            "properties": {
+              "profileID": { "type": "string", "minLength": 1 },
+              "registrationID": { "type": "string", "minLength": 1 },
+              "source": { "type": "string", "enum": ["vault", "files"] },
+              "privateKeyRef": { "type": "string", "minLength": 1 },
+              "tokenEndpoint": { "type": "string", "minLength": 1 },
+              "clientID": { "type": "string", "minLength": 1 },
+              "audience": { "type": "string", "minLength": 1 },
+              "scopes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "credentialKey": { "type": "string", "minLength": 1 },
+              "accessTokenRef": { "type": "string", "minLength": 1 },
+              "assertionTTL": { "type": "string" },
+              "refreshBefore": { "type": "string" },
+              "sourcePollInterval": { "type": "string" },
+              "tokenTimeout": { "type": "string" }
+            }
+          }
+        },
+        "workspaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "gateway"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "pollInterval": { "type": "string" },
+              "gateway": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["target", "bearerTokenFile"],
+                "properties": {
+                  "target": { "type": "string", "minLength": 1 },
+                  "caFile": { "type": "string" },
+                  "serverName": { "type": "string" },
+                  "bearerTokenFile": { "type": "string", "minLength": 1 },
+                  "timeout": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "cache": {

@@ -1,0 +1,564 @@
+package privatejwt
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	datamodel "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
+	openshell "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/gateway"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
+)
+
+type fakeControllerGateway struct {
+	mu               sync.Mutex
+	providers        []*datamodel.Provider
+	profile          *openshell.ProviderProfile
+	profiles         map[string]*openshell.ProviderProfile
+	updates          []string
+	expiries         []time.Time
+	events           []string
+	failPublishes    int
+	noDelivery       int
+	noDeliveryAlways bool
+	deliver          func()
+	listStarted      chan struct{}
+	listRelease      chan struct{}
+}
+
+func (f *fakeControllerGateway) ListProviders(ctx context.Context, page string) ([]*datamodel.Provider, string, error) {
+	if f.listRelease != nil {
+		if f.listStarted != nil {
+			select {
+			case f.listStarted <- struct{}{}:
+			default:
+			}
+		}
+		select {
+		case <-f.listRelease:
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	start := 0
+	if page != "" {
+		parsed, err := strconv.Atoi(page)
+		if err != nil {
+			return nil, "", err
+		}
+		start = parsed
+	}
+	if start >= len(f.providers) {
+		return nil, "", nil
+	}
+	end := start + 1
+	if end > len(f.providers) {
+		end = len(f.providers)
+	}
+	next := ""
+	if end < len(f.providers) {
+		next = strconv.Itoa(end)
+	}
+	return f.providers[start:end], next, nil
+}
+
+func (f *fakeControllerGateway) GetProviderProfile(_ context.Context, profileID string) (*openshell.ProviderProfile, error) {
+	if f.profiles != nil {
+		return f.profiles[profileID], nil
+	}
+	return f.profile, nil
+}
+
+func (f *fakeControllerGateway) Preflight(context.Context, gateway.Target) (*datamodel.Provider, error) {
+	return f.providers[0], nil
+}
+
+func (f *fakeControllerGateway) PublishReference(_ context.Context, target gateway.Target, reference string, expiresAt time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, "publish:"+target.ProviderID)
+	if f.failPublishes > 0 {
+		f.failPublishes--
+		return errors.New("fake Gateway CAS conflict")
+	}
+	if f.noDeliveryAlways || f.noDelivery > 0 {
+		if f.noDelivery > 0 {
+			f.noDelivery--
+		}
+		return gateway.ErrNoDelivery
+	}
+	f.updates = append(f.updates, reference)
+	f.expiries = append(f.expiries, expiresAt)
+	if f.deliver != nil {
+		f.deliver()
+	}
+	return nil
+}
+
+type fakeControllerReader struct {
+	mu     sync.Mutex
+	values []string
+	modes  []string
+	calls  int
+}
+
+func (r *fakeControllerReader) Read(_ context.Context, _, sourceMode, _ string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.modes = append(r.modes, sourceMode)
+	if len(r.values) == 0 {
+		return "", errors.New("no fake key")
+	}
+	value := r.values[min(r.calls, len(r.values)-1)]
+	r.calls++
+	return value, nil
+}
+
+type fakeControllerWriter struct {
+	mu         sync.Mutex
+	values     []string
+	references []string
+	events     []string
+}
+
+func (w *fakeControllerWriter) Write(_ context.Context, _, reference, value string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.events = append(w.events, "write:"+reference)
+	w.references = append(w.references, reference)
+	w.values = append(w.values, value)
+	return nil
+}
+
+func (w *fakeControllerWriter) latest() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.values) == 0 {
+		return ""
+	}
+	return w.values[len(w.values)-1]
+}
+
+type fakeSandbox struct {
+	value string
+}
+
+func (s *fakeSandbox) initialResolve(value string) {
+	s.value = value
+}
+
+func (s *fakeSandbox) supervisorResolve(value string) {
+	s.value = value
+}
+
+type fakeControllerMinter struct{}
+
+func (fakeControllerMinter) Mint(_ context.Context, key string) (Token, error) {
+	return Token{AccessToken: "access-" + key, ExpiresAt: time.Now().Add(10 * time.Minute)}, nil
+}
+
+func testProfile() *openshell.ProviderProfile {
+	return &openshell.ProviderProfile{
+		Id: "profile",
+		Annotations: map[string]string{
+			annotationRegistrationID: "service-auth",
+			annotationCredentialKey:  "ACCESS_TOKEN",
+		},
+		Credentials: []*openshell.ProviderProfileCredential{{EnvVars: []string{"ACCESS_TOKEN"}}},
+	}
+}
+
+func testProvider(id, name string) *datamodel.Provider {
+	return testProviderType(id, name, "profile")
+}
+
+func testProviderType(id, name, profileID string) *datamodel.Provider {
+	return &datamodel.Provider{Metadata: &datamodel.ObjectMeta{Id: id, Name: name, Workspace: "team-a", ResourceVersion: 3}, Type: profileID}
+}
+
+func testRegistration(source string) Registration {
+	return testRegistrationValues("profile", "service-auth", source, "hcv:secret/data/keys#private_key", "https://issuer.example.com/token", "client", "https://issuer.example.com/token", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token")
+}
+
+func testRegistrationValues(profileID, registrationID, source, privateKeyRef, endpoint, clientID, audience, credentialKey, accessTokenRef string) Registration {
+	return Registration{
+		ProfileID: profileID, ID: registrationID, SourceMode: source,
+		PrivateKeyRef: privateKeyRef, AccessTokenRef: accessTokenRef,
+		TokenEndpoint: endpoint, ClientID: clientID, Audience: audience,
+		CredentialKey: credentialKey, AssertionTTL: DefaultAssertionTTL,
+		RefreshBefore: defaultRefreshBefore, SourcePollInterval: time.Nanosecond, TokenTimeout: defaultTokenTimeout,
+	}
+}
+
+func TestNewControllerAppliesRefreshBeforeDefault(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile()}
+	controller, err := NewController([]Registration{testRegistration("vault")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, &fakeControllerReader{values: []string{"key-a"}}, &fakeControllerWriter{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration := controller.registrations[registrationKey{profileID: "profile", registrationID: "service-auth"}]
+	if registration.RefreshBefore != defaultRefreshBefore {
+		t.Fatalf("refreshBefore = %s, want %s", registration.RefreshBefore, defaultRefreshBefore)
+	}
+}
+
+func TestControllerUsesExplicitFilesSourceMode(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile()}
+	reader := &fakeControllerReader{values: []string{"key-a"}}
+	writer := &fakeControllerWriter{}
+	controller, err := NewController([]Registration{testRegistration("files")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if len(reader.modes) != 1 || reader.modes[0] != "files" {
+		t.Fatalf("source modes = %v, want [files]", reader.modes)
+	}
+}
+
+func TestControllerFilesOutputReferenceRotatesThroughResolver(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile()}
+	reader := &fakeControllerReader{values: []string{"key-a", "key-b"}}
+	writer := &fakeControllerWriter{}
+	controller, err := NewController([]Registration{testRegistration("files")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if writer.latest() != "access-key-a" {
+		t.Fatalf("files output after first exchange = %q, want access-key-a", writer.latest())
+	}
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if writer.latest() != "access-key-b" {
+		t.Fatalf("files output after rotation = %q, want access-key-b", writer.latest())
+	}
+	if len(writer.values) != 2 || len(gatewayFake.updates) != 2 {
+		t.Fatalf("files output writes/updates = %d/%d, want 2/2", len(writer.values), len(gatewayFake.updates))
+	}
+}
+
+func TestControllerMutationRedeliversReferenceAndNewSandboxResolvesLatest(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile()}
+	reader := &fakeControllerReader{values: []string{"key-a", "key-b"}}
+	writer := &fakeControllerWriter{}
+	oldSandbox := &fakeSandbox{}
+	gatewayFake.deliver = func() {
+		// Model Supervisor -> CredentialRuntime -> Bridge Resolve: only the
+		// output reference is delivered through Gateway; the current value is
+		// resolved after the mutation, never passed to PublishReference.
+		oldSandbox.supervisorResolve(writer.latest())
+	}
+	controller, err := NewController([]Registration{testRegistration("vault")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if oldSandbox.value != "access-key-a" {
+		t.Fatalf("old sandbox initial value = %q, want access-key-a", oldSandbox.value)
+	}
+
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if oldSandbox.value != "access-key-b" {
+		t.Fatalf("old sandbox after mutation = %q, want access-key-b", oldSandbox.value)
+	}
+	newSandbox := &fakeSandbox{}
+	newSandbox.initialResolve(writer.latest())
+	if newSandbox.value != "access-key-b" {
+		t.Fatalf("new sandbox initial value = %q, want access-key-b", newSandbox.value)
+	}
+	for _, reference := range gatewayFake.updates {
+		if reference != "hcv:secret/data/tokens#access_token" {
+			t.Fatalf("Gateway received %q, raw token crossed publication boundary", reference)
+		}
+	}
+}
+
+func TestControllerWritesVaultBeforeReferencePublicationAndRotates(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	gatewayFake := &fakeControllerGateway{
+		providers: []*datamodel.Provider{testProvider("p1", "one"), testProvider("p2", "two")},
+		profile:   testProfile(),
+	}
+	reader := &fakeControllerReader{values: []string{"key-a", "key-a", "key-b", "key-b"}}
+	writer := &fakeControllerWriter{}
+	controller, err := NewController([]Registration{testRegistration("vault")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, logger, observe.New(logger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if len(writer.values) != 1 || len(gatewayFake.updates) != 2 {
+		t.Fatalf("first reconcile writes/updates = %d/%d, want 1/2", len(writer.values), len(gatewayFake.updates))
+	}
+	if len(gatewayFake.expiries) != 2 || !gatewayFake.expiries[0].Equal(gatewayFake.expiries[1]) {
+		t.Fatalf("shared output expiries = %v, want identical", gatewayFake.expiries)
+	}
+	for _, reference := range gatewayFake.updates {
+		if reference != "hcv:secret/data/tokens#access_token" {
+			t.Fatalf("Gateway reference = %q, raw token crossed boundary", reference)
+		}
+	}
+	if writer.values[0] != "access-key-a" {
+		t.Fatalf("Vault values = %q, want one key-a value", writer.values)
+	}
+
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if len(writer.values) != 2 || len(gatewayFake.updates) != 4 {
+		t.Fatalf("rotation writes/updates = %d/%d, want 2/4", len(writer.values), len(gatewayFake.updates))
+	}
+	if writer.values[1] != "access-key-b" {
+		t.Fatalf("rotated Vault values = %q, want one key-b value", writer.values)
+	}
+	if !gatewayFake.expiries[2].Equal(gatewayFake.expiries[3]) {
+		t.Fatalf("rotated shared output expiries = %v, want identical", gatewayFake.expiries[2:])
+	}
+	for i, event := range writer.events {
+		if !strings.HasPrefix(event, "write:") {
+			t.Fatalf("unexpected Vault event %d: %q", i, event)
+		}
+	}
+	if !strings.Contains(strings.Join(gatewayFake.events, ","), "publish:p1") {
+		t.Fatal("provider publication was not observed")
+	}
+	for _, secret := range []string{"key-a", "key-b", "access-key-a", "access-key-b", "PRIVATE KEY", "hcv:secret/data/keys#private_key", "hcv:secret/data/tokens#access_token", digest("key-a"), digest("access-key-a")} {
+		if strings.Contains(logs.String(), secret) {
+			t.Fatalf("sensitive value or derived digest %q appeared in logs: %s", secret, logs.String())
+		}
+	}
+}
+
+func TestControllerRetriesReferenceAfterGatewayFailureWithoutRewritingVault(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile(), failPublishes: 1}
+	reader := &fakeControllerReader{values: []string{"key-a", "key-a"}}
+	writer := &fakeControllerWriter{}
+	controller, err := NewController([]Registration{testRegistration("vault")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if len(writer.values) != 1 || len(gatewayFake.updates) != 0 {
+		t.Fatalf("after failed push writes/updates = %d/%d, want 1/0", len(writer.values), len(gatewayFake.updates))
+	}
+	firstNow := controller.now()
+	controller.now = func() time.Time { return firstNow.Add(2 * time.Second) }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if len(writer.values) != 1 || len(gatewayFake.updates) != 1 {
+		t.Fatalf("after retry writes/updates = %d/%d, want 1/1", len(writer.values), len(gatewayFake.updates))
+	}
+	if reader.calls != 2 {
+		t.Fatalf("reader calls = %d, want source fingerprint reread during pending retry", reader.calls)
+	}
+}
+
+func TestControllerRetriesTransientNoDeliveryAndKeepsLastGoodState(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile(), noDelivery: 1}
+	reader := &fakeControllerReader{values: []string{"key-a", "key-a"}}
+	writer := &fakeControllerWriter{}
+	controller, err := NewController([]Registration{testRegistration("vault")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	controller.stateMu.Lock()
+	current := controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "ACCESS_TOKEN"}]
+	pending := current.pendingPublish
+	published := current.publishedTokenDigest
+	controller.stateMu.Unlock()
+	if !pending || published != "" || len(writer.values) != 1 {
+		t.Fatalf("after no receipt pending/writes = %v/%d, want true/1", pending, len(writer.values))
+	}
+	firstNow := controller.now()
+	controller.now = func() time.Time { return firstNow.Add(2 * time.Second) }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if len(writer.values) != 1 || len(gatewayFake.updates) != 1 {
+		t.Fatalf("after transient retry writes/updates = %d/%d, want 1/1", len(writer.values), len(gatewayFake.updates))
+	}
+	controller.stateMu.Lock()
+	current = controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "ACCESS_TOKEN"}]
+	pending = current.pendingPublish
+	published = current.publishedTokenDigest
+	controller.stateMu.Unlock()
+	if pending || published == "" {
+		t.Fatal("pending publication was not cleared after receipt")
+	}
+}
+
+func TestControllerPersistentNoDeliveryStopsOnCancellation(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile(), noDeliveryAlways: true}
+	reader := &fakeControllerReader{values: []string{"key-a"}}
+	writer := &fakeControllerWriter{}
+	controller, err := NewController([]Registration{testRegistration("vault")}, []Workspace{{Name: "team-a", PollInterval: time.Millisecond, Gateway: gatewayFake}}, reader, writer, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { controller.Run(ctx); close(done) }()
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("controller did not stop after cancellation")
+	}
+}
+
+func TestControllerWorkspaceReconcileIsolation(t *testing.T) {
+	stalled := &fakeControllerGateway{listStarted: make(chan struct{}, 1), listRelease: make(chan struct{})}
+	healthy := &fakeControllerGateway{}
+	controller, err := NewController([]Registration{testRegistration("vault")}, []Workspace{
+		{Name: "team-a", PollInterval: time.Minute, Gateway: stalled},
+		{Name: "team-b", PollInterval: time.Minute, Gateway: healthy},
+	}, &fakeControllerReader{values: []string{"key-a"}}, &fakeControllerWriter{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalledDone := make(chan struct{})
+	go func() {
+		controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+		close(stalledDone)
+	}()
+	select {
+	case <-stalled.listStarted:
+	case <-time.After(time.Second):
+		t.Fatal("stalled workspace did not enter ListProviders")
+	}
+	healthyDone := make(chan struct{})
+	go func() {
+		controller.reconcileWorkspace(context.Background(), controller.workspaces[1])
+		close(healthyDone)
+	}()
+	select {
+	case <-healthyDone:
+	case <-time.After(time.Second):
+		t.Fatal("healthy workspace was blocked by stalled workspace")
+	}
+	close(stalled.listRelease)
+	select {
+	case <-stalledDone:
+	case <-time.After(time.Second):
+		t.Fatal("stalled workspace did not finish after release")
+	}
+}
+
+func TestControllerRemovesDeletedProviderOnSuccessfulRescan(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one"), testProvider("p2", "two")}, profile: testProfile()}
+	reader := &fakeControllerReader{values: []string{"key-a"}}
+	writer := &fakeControllerWriter{}
+	controller, err := NewController([]Registration{testRegistration("vault")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	gatewayFake.mu.Lock()
+	gatewayFake.providers = gatewayFake.providers[:1]
+	gatewayFake.mu.Unlock()
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	controller.stateMu.Lock()
+	if len(controller.instances) != 1 || len(controller.sharedOutputs) != 1 {
+		t.Fatalf("state after partial deletion = instances %d, shared outputs %d, want 1/1", len(controller.instances), len(controller.sharedOutputs))
+	}
+	controller.stateMu.Unlock()
+	gatewayFake.mu.Lock()
+	gatewayFake.providers = nil
+	gatewayFake.mu.Unlock()
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	controller.stateMu.Lock()
+	defer controller.stateMu.Unlock()
+	if len(controller.instances) != 0 || len(controller.sharedOutputs) != 0 {
+		t.Fatalf("state after full deletion = instances %d, shared outputs %d, want 0/0", len(controller.instances), len(controller.sharedOutputs))
+	}
+}
+
+func TestControllerIsolatesProfilesAndProviderInstances(t *testing.T) {
+	profileA := &openshell.ProviderProfile{
+		Id:          "profile-a",
+		Annotations: map[string]string{annotationRegistrationID: "reg-a", annotationCredentialKey: "A_TOKEN"},
+		Credentials: []*openshell.ProviderProfileCredential{{EnvVars: []string{"A_TOKEN"}}},
+	}
+	profileB := &openshell.ProviderProfile{
+		Id:          "profile-b",
+		Annotations: map[string]string{annotationRegistrationID: "reg-b", annotationCredentialKey: "B_TOKEN"},
+		Credentials: []*openshell.ProviderProfileCredential{{EnvVars: []string{"B_TOKEN"}}},
+	}
+	gatewayFake := &fakeControllerGateway{
+		providers: []*datamodel.Provider{
+			testProviderType("a1", "a-one", "profile-a"), testProviderType("a2", "a-two", "profile-a"),
+			testProviderType("b1", "b-one", "profile-b"), testProviderType("b2", "b-two", "profile-b"),
+		},
+		profiles: map[string]*openshell.ProviderProfile{"profile-a": profileA, "profile-b": profileB},
+	}
+	reader := &fakeControllerReader{values: []string{"key-a", "key-a", "key-b", "key-b"}}
+	writer := &fakeControllerWriter{}
+	registrations := []Registration{
+		testRegistrationValues("profile-a", "reg-a", "vault", "hcv:secret/data/keys/a#private_key", "https://issuer-a.example.com/token", "client-a", "https://issuer-a.example.com/token", "A_TOKEN", "hcv:secret/data/tokens/a#access_token"),
+		testRegistrationValues("profile-b", "reg-b", "vault", "hcv:secret/data/keys/b#private_key", "https://issuer-b.example.com/token", "client-b", "https://issuer-b.example.com/token", "B_TOKEN", "hcv:secret/data/tokens/b#access_token"),
+	}
+	controller, err := NewController(registrations, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(contract Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+
+	controller.stateMu.Lock()
+	if len(controller.instances) != 4 {
+		t.Fatalf("instances = %d, want 4", len(controller.instances))
+	}
+	for key, state := range controller.instances {
+		if key.providerID == "a1" || key.providerID == "a2" {
+			if state.registration.ProfileID != "profile-a" || state.registration.AccessTokenRef != "hcv:secret/data/tokens/a#access_token" {
+				t.Fatalf("provider %s crossed profile-a registration: %+v", key.providerID, state.registration)
+			}
+		} else if state.registration.ProfileID != "profile-b" || state.registration.AccessTokenRef != "hcv:secret/data/tokens/b#access_token" {
+			t.Fatalf("provider %s crossed profile-b registration: %+v", key.providerID, state.registration)
+		}
+	}
+	controller.stateMu.Unlock()
+
+	if len(writer.references) != 2 || len(writer.values) != 2 {
+		t.Fatalf("writes = %d, values = %d, want one write per profile output", len(writer.references), len(writer.values))
+	}
+	if len(gatewayFake.expiries) != 4 || !gatewayFake.expiries[0].Equal(gatewayFake.expiries[1]) || !gatewayFake.expiries[2].Equal(gatewayFake.expiries[3]) {
+		t.Fatalf("profile shared output expiries = %v, want equal pairs", gatewayFake.expiries)
+	}
+	for i, reference := range writer.references {
+		if reference == "hcv:secret/data/tokens/a#access_token" && writer.values[i] != "access-key-a" {
+			t.Fatalf("profile-a output value = %q, want access-key-a", writer.values[i])
+		}
+		if reference == "hcv:secret/data/tokens/b#access_token" && writer.values[i] != "access-key-b" {
+			t.Fatalf("profile-b output value = %q, want access-key-b", writer.values[i])
+		}
+	}
+	for _, reference := range gatewayFake.updates {
+		if reference != "hcv:secret/data/tokens/a#access_token" && reference != "hcv:secret/data/tokens/b#access_token" {
+			t.Fatalf("Gateway received unexpected reference %q", reference)
+		}
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
