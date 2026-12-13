@@ -68,6 +68,10 @@ reader:
 vault:
   allowedPrefixes:
     {{- toYaml .Values.vault.allowedPrefixes | nindent 4 }}
+  {{- with .Values.vault.writeAllowedPrefixes }}
+  writeAllowedPrefixes:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   {{- if eq $readerBackend "vault" }}
   address: {{ required "vault.address is required for reader.backend=vault" .Values.vault.address | quote }}
   namespace: {{ .Values.vault.namespace | quote }}
@@ -101,6 +105,15 @@ server:
 cache:
   ttl: {{ .Values.cache.ttl | quote }}
   maxEntries: {{ .Values.cache.maxEntries }}
+{{- if .Values.privateKeyJWT.registrations }}
+privateKeyJWT:
+  gatewayCredentialDriver: {{ .Values.privateKeyJWT.gatewayCredentialDriver | quote }}
+  gatewayCredentialRuntime: {{ .Values.privateKeyJWT.gatewayCredentialRuntime }}
+  registrations:
+    {{- toYaml .Values.privateKeyJWT.registrations | nindent 4 }}
+  workspaces:
+    {{- toYaml .Values.privateKeyJWT.workspaces | nindent 4 }}
+{{- end }}
 storage:
   backend: {{ $storageBackend | quote }}
   allowManaged: {{ .Values.storage.allowManaged }}

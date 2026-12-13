@@ -3,6 +3,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -16,16 +17,49 @@ import (
 	"unicode"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 	"go.yaml.in/yaml/v3"
 )
 
 // Config contains only deployment configuration, never Vault credentials.
 type Config struct {
-	Reader  Reader  `yaml:"reader"`
-	Vault   Vault   `yaml:"vault"`
-	Server  Server  `yaml:"server"`
-	Cache   Cache   `yaml:"cache"`
-	Storage Storage `yaml:"storage"`
+	Reader        Reader              `yaml:"reader"`
+	Vault         Vault               `yaml:"vault"`
+	Server        Server              `yaml:"server"`
+	Cache         Cache               `yaml:"cache"`
+	Storage       Storage             `yaml:"storage"`
+	PrivateKeyJWT PrivateKeyJWTConfig `yaml:"privateKeyJWT"`
+}
+
+// PrivateKeyJWTConfig contains only a registration registry and workspace
+// Gateway targets. It never contains provider-instance identity or token state.
+type PrivateKeyJWTConfig struct {
+	Registrations            []PrivateKeyJWTRegistration `yaml:"registrations"`
+	Workspaces               []PrivateKeyJWTWorkspace    `yaml:"workspaces"`
+	GatewayCredentialDriver  string                      `yaml:"gatewayCredentialDriver"`
+	GatewayCredentialRuntime bool                        `yaml:"gatewayCredentialRuntime"`
+}
+
+type PrivateKeyJWTRegistration struct {
+	RegistrationID string `yaml:"registrationID"`
+	Source         string `yaml:"source"`
+	PrivateKeyRef  string `yaml:"privateKeyRef"`
+	AccessTokenRef string `yaml:"accessTokenRef"`
+}
+
+type PrivateKeyJWTWorkspace struct {
+	Name          string               `yaml:"name"`
+	PollInterval  time.Duration        `yaml:"pollInterval"`
+	RefreshBefore time.Duration        `yaml:"refreshBefore"`
+	Gateway       PrivateKeyJWTGateway `yaml:"gateway"`
+}
+
+type PrivateKeyJWTGateway struct {
+	Target          string        `yaml:"target"`
+	CAFile          string        `yaml:"caFile"`
+	ServerName      string        `yaml:"serverName"`
+	BearerTokenFile string        `yaml:"bearerTokenFile"`
+	Timeout         time.Duration `yaml:"timeout"`
 }
 
 type Reader struct {
@@ -46,14 +80,15 @@ type FileMapping struct {
 }
 
 type Vault struct {
-	Address         string           `yaml:"address"`
-	Namespace       string           `yaml:"namespace"`
-	AllowedPrefixes []backend.Prefix `yaml:"allowedPrefixes"`
-	Auth            Auth             `yaml:"auth"`
-	TLS             TLS              `yaml:"tls"`
-	Timeout         time.Duration    `yaml:"timeout"`
-	FailFast        bool             `yaml:"failFast"`
-	Retry           Retry            `yaml:"retry"`
+	Address              string           `yaml:"address"`
+	Namespace            string           `yaml:"namespace"`
+	AllowedPrefixes      []backend.Prefix `yaml:"allowedPrefixes"`
+	WriteAllowedPrefixes []backend.Prefix `yaml:"writeAllowedPrefixes"`
+	Auth                 Auth             `yaml:"auth"`
+	TLS                  TLS              `yaml:"tls"`
+	Timeout              time.Duration    `yaml:"timeout"`
+	FailFast             bool             `yaml:"failFast"`
+	Retry                Retry            `yaml:"retry"`
 }
 
 // Retry bounds the shared authentication backoff, including jitter.
@@ -153,6 +188,7 @@ func Load(path string) (Config, error) {
 	if err := document.Content[0].Decode(&cfg); err != nil {
 		return Config{}, errors.New("invalid configuration document")
 	}
+	cfg.PrivateKeyJWT.applyDefaults()
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("configuration must contain exactly one document")
@@ -235,7 +271,65 @@ func (c Config) Validate() error {
 	if id := c.Storage.Encryption.KEKID; len(id) > 64 || !safePath(id) || strings.Contains(id, "/") {
 		return errors.New("storage.encryption.kekId must be a nonempty key identifier")
 	}
+	if err := c.PrivateKeyJWT.Validate(); err != nil {
+		return err
+	}
+	return c.validatePrivateKeyJWTBoundary()
+}
+
+func (c Config) validatePrivateKeyJWTBoundary() error {
+	if len(c.PrivateKeyJWT.Registrations) == 0 {
+		if c.PrivateKeyJWT.GatewayCredentialDriver != "" || c.PrivateKeyJWT.GatewayCredentialRuntime {
+			return errors.New("gateway credential runtime settings require privateKeyJWT registrations")
+		}
+		return nil
+	}
+	if err := c.Vault.Validate(); err != nil {
+		return fmt.Errorf("privateKeyJWT Vault output configuration: %w", err)
+	}
+	if c.Storage.AllowManaged {
+		return errors.New("storage.allowManaged must remain false when privateKeyJWT is configured")
+	}
+	if c.PrivateKeyJWT.GatewayCredentialDriver != "credential-bridge" || !c.PrivateKeyJWT.GatewayCredentialRuntime {
+		return errors.New("privateKeyJWT requires gatewayCredentialDriver=credential-bridge and gatewayCredentialRuntime=true")
+	}
+	if len(c.Vault.WriteAllowedPrefixes) == 0 {
+		return errors.New("vault.writeAllowedPrefixes is required when privateKeyJWT is configured")
+	}
+	for i, registration := range c.PrivateKeyJWT.Registrations {
+		privateKey, _ := hcv.ParseReference(registration.PrivateKeyRef)
+		if registration.Source != c.Reader.Backend {
+			return fmt.Errorf("privateKeyJWT.registrations[%d].source %q must match reader.backend %q", i, registration.Source, c.Reader.Backend)
+		}
+		if registration.Source == "files" && !fileMappingExists(c.Reader.Files, privateKey) {
+			return fmt.Errorf("privateKeyJWT.registrations[%d].privateKeyRef is not mapped by reader.files", i)
+		}
+		if registration.Source == "vault" {
+			if _, err := hcv.AuthorizeReference(registration.PrivateKeyRef, "", c.Vault.AllowedPrefixes, nil); err != nil {
+				return fmt.Errorf("privateKeyJWT.registrations[%d].privateKeyRef is not read-allowed", i)
+			}
+		}
+		accessToken, err := hcv.AuthorizeReference(registration.AccessTokenRef, "", c.Vault.WriteAllowedPrefixes, nil)
+		if err != nil {
+			return fmt.Errorf("privateKeyJWT.registrations[%d].accessTokenRef is not write-allowed", i)
+		}
+		if privateKey.Mount == accessToken.Mount && privateKey.Path == accessToken.Path && privateKey.Key == accessToken.Key {
+			return fmt.Errorf("privateKeyJWT.registrations[%d] input and output references must differ", i)
+		}
+		if privateKey.Key == accessToken.Key {
+			return fmt.Errorf("privateKeyJWT.registrations[%d] input and output fields must differ", i)
+		}
+	}
 	return nil
+}
+
+func fileMappingExists(files FilesReader, ref backend.Reference) bool {
+	for _, mapping := range files.Mappings {
+		if mapping.Mount == ref.Mount && mapping.Path == ref.Path && mapping.Key == ref.Key {
+			return true
+		}
+	}
+	return false
 }
 
 func (f FilesReader) Validate() error {
@@ -338,6 +432,9 @@ func (v Vault) Validate() error {
 	if err := validateAllowedPrefixes(v.AllowedPrefixes); err != nil {
 		return err
 	}
+	if err := validateAllowedPrefixes(v.WriteAllowedPrefixes); err != nil {
+		return err
+	}
 	if v.Timeout <= 0 {
 		return errors.New("vault.timeout must be positive")
 	}
@@ -372,6 +469,109 @@ func (v Vault) Validate() error {
 	}
 	if v.TLS.CAFile != "" && !absoluteFile(v.TLS.CAFile) {
 		return errors.New("vault.tls.caFile must be an absolute file path")
+	}
+	return nil
+}
+
+const (
+	defaultPrivateKeyJWTPollInterval   = 60 * time.Second
+	defaultPrivateJWTRefreshBefore     = 60 * time.Second
+	defaultPrivateKeyJWTGatewayTimeout = 5 * time.Second
+	maxPrivateKeyJWTRegistrations      = 128
+	maxPrivateKeyJWTWorkspaces         = 128
+)
+
+func (c *PrivateKeyJWTConfig) applyDefaults() {
+	for i := range c.Workspaces {
+		if c.Workspaces[i].PollInterval == 0 {
+			c.Workspaces[i].PollInterval = defaultPrivateKeyJWTPollInterval
+		}
+		if c.Workspaces[i].RefreshBefore == 0 {
+			c.Workspaces[i].RefreshBefore = defaultPrivateJWTRefreshBefore
+		}
+		if c.Workspaces[i].Gateway.Timeout == 0 {
+			c.Workspaces[i].Gateway.Timeout = defaultPrivateKeyJWTGatewayTimeout
+		}
+	}
+}
+
+func (c PrivateKeyJWTConfig) Validate() error {
+	if len(c.Registrations) > maxPrivateKeyJWTRegistrations {
+		return errors.New("privateKeyJWT.registrations has too many entries")
+	}
+	if len(c.Workspaces) > maxPrivateKeyJWTWorkspaces {
+		return errors.New("privateKeyJWT.workspaces has too many entries")
+	}
+	seenRegistrations := make(map[string]struct{}, len(c.Registrations))
+	for i, registration := range c.Registrations {
+		if registration.Source != "vault" && registration.Source != "files" {
+			return fmt.Errorf("privateKeyJWT.registrations[%d].source must be vault or files", i)
+		}
+		if !validIdentity(registration.RegistrationID) {
+			return fmt.Errorf("privateKeyJWT.registrations[%d].registrationID is invalid", i)
+		}
+		if _, exists := seenRegistrations[registration.RegistrationID]; exists {
+			return fmt.Errorf("privateKeyJWT registrationID %q is duplicated", registration.RegistrationID)
+		}
+		seenRegistrations[registration.RegistrationID] = struct{}{}
+		if _, err := hcv.ParseReference(registration.PrivateKeyRef); err != nil {
+			return fmt.Errorf("privateKeyJWT.registrations[%d].privateKeyRef is invalid", i)
+		}
+		if _, err := hcv.ParseReference(registration.AccessTokenRef); err != nil {
+			return fmt.Errorf("privateKeyJWT.registrations[%d].accessTokenRef is invalid", i)
+		}
+	}
+	if len(c.Registrations) != 0 && len(c.Workspaces) == 0 {
+		return errors.New("privateKeyJWT.workspaces is required when registrations are configured")
+	}
+	seenWorkspaces := make(map[string]struct{}, len(c.Workspaces))
+	for i, workspace := range c.Workspaces {
+		if !validIdentity(workspace.Name) {
+			return fmt.Errorf("privateKeyJWT.workspaces[%d].name is invalid", i)
+		}
+		if _, exists := seenWorkspaces[workspace.Name]; exists {
+			return fmt.Errorf("privateKeyJWT workspace %q is duplicated", workspace.Name)
+		}
+		seenWorkspaces[workspace.Name] = struct{}{}
+		if workspace.PollInterval < time.Second || workspace.PollInterval > 24*time.Hour {
+			return fmt.Errorf("privateKeyJWT.workspaces[%d].pollInterval must be between 1s and 24h", i)
+		}
+		if workspace.RefreshBefore < time.Second || workspace.RefreshBefore > 24*time.Hour {
+			return fmt.Errorf("privateKeyJWT.workspaces[%d].refreshBefore must be between 1s and 24h", i)
+		}
+		if err := validateGateway(workspace.Gateway); err != nil {
+			return fmt.Errorf("privateKeyJWT.workspaces[%d].gateway: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func validateGateway(g PrivateKeyJWTGateway) error {
+	u, err := url.Parse(g.Target)
+	if err != nil || u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" ||
+		strings.ContainsAny(g.Target, "\r\n\t ") || !validHost(u.Hostname()) {
+		return errors.New("target must be an https URL without credentials, query, fragment or whitespace")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return errors.New("target has an invalid port")
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return errors.New("target has an invalid port")
+	}
+	if g.CAFile != "" && !absoluteFile(g.CAFile) {
+		return errors.New("caFile must be an absolute file path")
+	}
+	if !absoluteFile(g.BearerTokenFile) {
+		return errors.New("bearerTokenFile must be an absolute file path")
+	}
+	if g.ServerName != "" && !validHost(g.ServerName) {
+		return errors.New("serverName is invalid")
+	}
+	if g.Timeout < 100*time.Millisecond || g.Timeout > 30*time.Second {
+		return errors.New("timeout must be between 100ms and 30s")
 	}
 	return nil
 }

@@ -1,14 +1,16 @@
 PACKAGES := ./internal/cache ./internal/config ./internal/crypto ./internal/driver ./internal/observe ./internal/server ./internal/storage/gormstore ./internal/vault
 MODULE := github.com/AIAgentRuntime/openshell-credential-bridge
-PROTO_MAP := credential_driver:credentials datamodel:datamodel extension:extension options:options
+PROTO_MAP := credential_driver:credentials datamodel:datamodel extension:extension openshell:openshell options:options sandbox:sandbox
 VERSION ?= $(shell cat VERSION)
 LDFLAGS := -s -w -X $(MODULE)/internal/driver.Version=$(VERSION)
 
-.PHONY: build check lint fmt fmt-check security release-check test test-integration generate chart-check
+.PHONY: build check check-openshell-proto lint fmt fmt-check security release-check test test-integration generate chart-check
 build:
 	CGO_ENABLED=1 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/openshell-credential-bridge ./cmd/driver
-check:
+check: check-openshell-proto
 	go vet ./cmd/driver $(PACKAGES)
+check-openshell-proto:
+	bash scripts/check-openshell-proto.sh
 lint:
 	golangci-lint run ./cmd/driver $(PACKAGES)
 fmt:

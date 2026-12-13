@@ -21,9 +21,12 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/gateway"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/mountedfile"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/privatejwt"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/server"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tenants"
@@ -163,7 +166,9 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	var reader backend.Reader
 	var runReader func(context.Context)
 	workspaceResolvers := make(map[string]driver.Resolver)
+	workspaceIdentities := make(map[string]*identity.Identity)
 	var idMgr *identity.Manager
+	var defaultIdentity *identity.Identity
 	var baseSpec identity.Spec
 	cacheOptions := cache.Options{TTL: cfg.Cache.TTL, MaxEntries: cfg.Cache.MaxEntries}
 	switch cfg.Reader.Backend {
@@ -194,7 +199,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			CAFile: cfg.Vault.TLS.CAFile, Mount: cfg.Vault.Auth.Mount,
 			Timeout: cfg.Vault.Timeout, Retry: cfg.Vault.Retry,
 		}
-		defaultIdentity, err := idMgr.Ensure(ctx, withRole(baseSpec, "default", cfg.Vault.Auth.Role))
+		defaultIdentity, err = idMgr.Ensure(ctx, withRole(baseSpec, "default", cfg.Vault.Auth.Role))
 		if err != nil {
 			logger.Error("vault identity initialization failed", "reason", err.Error())
 			return err
@@ -225,6 +230,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 				return fmt.Errorf("workspace %s references unknown role %s", workspace, role)
 			}
 			workspaceResolvers[workspace] = roleIdentity.Resolver()
+			workspaceIdentities[workspace] = roleIdentity
 			logger.Info("workspace vault identity configured", "workspace", workspace, "role", role)
 		}
 	case "files":
@@ -239,6 +245,12 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		}()
 		reader = files
 		cacheOptions = cache.Options{FileBudget: cache.NewFileResolveBudget()}
+		if len(cfg.PrivateKeyJWT.Registrations) != 0 {
+			idMgr, defaultIdentity, baseSpec, err = ensureVaultOutputIdentity(ctx, cfg, observer)
+			if err != nil {
+				return err
+			}
+		}
 	default:
 		return errors.New("unsupported credential reader backend")
 	}
@@ -316,6 +328,53 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		Resolvers:         workspaceResolvers,
 		WorkspacePrefixes: workspacePrefixes,
 	})
+
+	var privateController *privatejwt.Controller
+	var gatewayClients []*gateway.Client
+	if len(cfg.PrivateKeyJWT.Registrations) != 0 {
+		registrations := make([]privatejwt.Registration, 0, len(cfg.PrivateKeyJWT.Registrations))
+		for _, registration := range cfg.PrivateKeyJWT.Registrations {
+			registrations = append(registrations, privatejwt.Registration{
+				ID: registration.RegistrationID, SourceMode: registration.Source,
+				PrivateKeyRef: registration.PrivateKeyRef, AccessTokenRef: registration.AccessTokenRef,
+			})
+		}
+		privateWorkspaces := make([]privatejwt.Workspace, 0, len(cfg.PrivateKeyJWT.Workspaces))
+		for _, workspace := range cfg.PrivateKeyJWT.Workspaces {
+			client, err := gateway.Dial(ctx, gateway.Config{
+				Target: workspace.Gateway.Target, CAFile: workspace.Gateway.CAFile,
+				ServerName: workspace.Gateway.ServerName, BearerTokenFile: workspace.Gateway.BearerTokenFile,
+				Timeout: workspace.Gateway.Timeout,
+			}, workspace.Name)
+			if err != nil {
+				return fmt.Errorf("private_key_jwt Gateway setup for workspace %s failed: %w", workspace.Name, err)
+			}
+			gatewayClients = append(gatewayClients, client)
+			privateWorkspaces = append(privateWorkspaces, privatejwt.Workspace{
+				Name: workspace.Name, PollInterval: workspace.PollInterval,
+				RefreshBefore: workspace.RefreshBefore, Gateway: client,
+			})
+		}
+		defer func() {
+			for _, client := range gatewayClients {
+				_ = client.Close()
+			}
+		}()
+		fileReferences := make(map[backend.Reference]struct{}, len(cfg.Reader.Files.Mappings))
+		for _, mapping := range cfg.Reader.Files.Mappings {
+			fileReferences[backend.Reference{Mount: mapping.Mount, Path: mapping.Path, Key: mapping.Key}] = struct{}{}
+		}
+		privateController, err = privatejwt.NewController(registrations, privateWorkspaces,
+			privateJWTReader{defaultResolver: resolver, resolvers: workspaceResolvers,
+				allowedPrefixes: cfg.Vault.AllowedPrefixes, workspacePrefixes: workspacePrefixes,
+				fileReferences: fileReferences},
+			privateJWTWriter{defaultIdentity: defaultIdentity, identities: workspaceIdentities,
+				writePrefixes: cfg.Vault.WriteAllowedPrefixes, workspacePrefixes: workspacePrefixes}, logger, observer)
+		if err != nil {
+			return fmt.Errorf("private_key_jwt controller setup failed: %w", err)
+		}
+		logger.Info("private_key_jwt Gateway prerequisites verified", "gateway_credential_driver", cfg.PrivateKeyJWT.GatewayCredentialDriver, "gateway_credential_runtime", cfg.PrivateKeyJWT.GatewayCredentialRuntime, "allow_managed", cfg.Storage.AllowManaged)
+	}
 	return server.Serve(ctx, cfg.Server.SocketPath, service, 30*time.Second, logger, func() []slog.Attr {
 		s := resolver.Stats()
 		if idMgr != nil {
@@ -329,7 +388,106 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		if runReader != nil {
 			workers.Go(func() { runReader(ctx) })
 		}
+		if privateController != nil {
+			workers.Go(func() { privateController.Run(ctx) })
+		}
 	})
+}
+
+type privateJWTReader struct {
+	defaultResolver   driver.Resolver
+	resolvers         map[string]driver.Resolver
+	allowedPrefixes   []backend.Prefix
+	workspacePrefixes func(string) ([]backend.Prefix, bool)
+	fileReferences    map[backend.Reference]struct{}
+}
+
+func (r privateJWTReader) Read(ctx context.Context, workspace, sourceMode, locator string) (string, error) {
+	var (
+		ref backend.Reference
+		err error
+	)
+	if sourceMode == "files" {
+		ref, err = hcv.ParseReference(locator)
+		if err == nil {
+			if _, ok := r.fileReferences[ref]; !ok {
+				return "", errors.New("private_key_jwt file reference is not mapped")
+			}
+		}
+	} else {
+		ref, err = driver.AuthorizeReference(locator, workspace, r.allowedPrefixes, r.workspacePrefixes)
+	}
+	if err != nil {
+		return "", err
+	}
+	resolver := r.defaultResolver
+	if selected := r.resolvers[workspace]; selected != nil {
+		resolver = selected
+	}
+	if resolver == nil {
+		return "", errors.New("workspace Vault resolver is unavailable")
+	}
+	resolver.Forget(ref)
+	values, err := resolver.Resolve(ctx, []backend.Reference{ref})
+	if err != nil {
+		return "", err
+	}
+	if len(values) != 1 || values[0] == "" {
+		return "", errors.New("private_key_jwt source reference returned no value")
+	}
+	return values[0], nil
+}
+
+type privateJWTWriter struct {
+	defaultIdentity   *identity.Identity
+	identities        map[string]*identity.Identity
+	writePrefixes     []backend.Prefix
+	workspacePrefixes func(string) ([]backend.Prefix, bool)
+}
+
+func (w privateJWTWriter) Write(ctx context.Context, workspace, locator, value string) error {
+	ref, err := driver.AuthorizeReference(locator, workspace, w.writePrefixes, w.workspacePrefixes)
+	if err != nil {
+		return err
+	}
+	selected := w.defaultIdentity
+	if identity := w.identities[workspace]; identity != nil {
+		selected = identity
+	}
+	if selected == nil {
+		return errors.New("workspace Vault identity is unavailable")
+	}
+	return selected.WriteField(ctx, ref.Mount, ref.Path, ref.Key, value)
+}
+
+func ensureVaultOutputIdentity(ctx context.Context, cfg config.Config, observer *observe.Observer) (*identity.Manager, *identity.Identity, identity.Spec, error) {
+	manager := identity.NewManager(func(spec identity.Spec) (*vault.Client, error) {
+		vc := cfg.Vault
+		vc.Address = spec.Address
+		vc.Namespace = spec.Namespace
+		vc.TLS.CAFile = spec.CAFile
+		vc.Auth.Mount = spec.Mount
+		vc.Auth.Role = spec.Role
+		vc.Timeout = spec.Timeout
+		vc.Retry = spec.Retry
+		var opts []vault.Option
+		if spec.JWT != "" {
+			opts = append(opts, vault.WithServiceAccountJWT(spec.JWT))
+		}
+		return vault.New(vc, opts...)
+	}, cache.Options{TTL: 0})
+	manager.SetObserver(observer)
+	spec := identity.Spec{Address: cfg.Vault.Address, Namespace: cfg.Vault.Namespace, CAFile: cfg.Vault.TLS.CAFile, Mount: cfg.Vault.Auth.Mount, Timeout: cfg.Vault.Timeout, Retry: cfg.Vault.Retry}
+	selected, err := manager.Ensure(ctx, withRole(spec, "privatejwt-output", cfg.Vault.Auth.Role))
+	if err != nil {
+		return nil, nil, spec, fmt.Errorf("private_key_jwt Vault output identity: %w", err)
+	}
+	if cfg.Vault.FailFast {
+		if err := selected.Check(ctx); err != nil {
+			return nil, nil, spec, fmt.Errorf("private_key_jwt Vault output authentication failed: %w", err)
+		}
+	}
+	return manager, selected, spec, nil
 }
 
 // idEnsurer adapts the identity manager to the tenants package's interface

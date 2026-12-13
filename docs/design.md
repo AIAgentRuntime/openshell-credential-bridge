@@ -20,6 +20,36 @@ Kubernetes auth uses a rotating Vault-audience JWT projected only to the Bridge.
 
 The cache is in memory, bounded, and initialized empty on restart. A value is read again on demand after its TTL. When that read fails, the expired value is not served. No events or background secret polling are required. Vault authentication and token lifecycle maintenance are separate from secret reads.
 
+## Profile-registered `private_key_jwt`
+
+The optional controller discovers concrete Providers by workspace and reusable
+Profile annotations through the generated OpenShell v0.1.11 client. Its runtime
+state is keyed by workspace, provider ID, and credential key and is never stored.
+A registration explicitly selects `vault` or `files` for its private-key input.
+Vault mode uses the workspace-authorized SDK reader; files mode uses only exact
+mounted-file root mappings and reopens the mapped file on every poll. The output
+is a separate `hcv:` reference covered by `vault.writeAllowedPrefixes`; the fields
+must differ.
+
+For each exchange the Bridge reads and internally fingerprints the authorized
+input, signs a fresh RS256 RFC 7523 assertion, patches only the output KV v2
+field, and then performs CAS `UpdateProvider` with the fixed output reference
+plus a random, non-secret controller-owned delivery-generation nonce in a
+reserved Provider config key. The source fingerprint and delivery nonce are
+separate: value-derived digests never enter logs, metrics, Gateway fields,
+references, or persistence. Raw access tokens, PEMs, assertions and Gateway
+bearer values never enter Gateway or Bridge credential storage. A Vault write
+failure prevents Gateway publication. A missing Gateway delivery receipt keeps
+the last-good publication and retries the pending update with bounded backoff
+and jitter; persistent no-receipt states do not terminate the controller and
+shutdown cancels them. Gateway API/audit records may expose the opaque nonce.
+
+This mode requires the external `credential-bridge` UDS driver,
+`gatewayCredentialRuntime: true`, and `storage.allowManaged: false`. OpenShell
+v0.1.11 does not expose a capability query, so the prerequisite is an explicit
+operator declaration. Vault KV history is not destroyed automatically; operators
+set KV `max_versions`/retention and perform any historical destruction explicitly.
+
 ## Mounted-file boundary
 
 An explicit file Reader can replace direct Vault reads without changing `hcv:` references, handles, ownership checks, allowlist authorization, or RPC status mapping. Deployment configuration maps each exact mount/path/key identity to one file below one of several configured read-only roots. The Reader retains paths only, resolves symlinks inside the root, and opens the resolved regular file for every request. It preserves file bytes as the string value, does not use the Vault value cache, and observes CSI or renderer atomic rotation on the next resolve. Missing, empty, unmapped, non-regular, and root-escaping targets fail closed. File mode creates no Vault client and needs no Vault authentication configuration.

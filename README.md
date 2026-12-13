@@ -39,6 +39,63 @@ The store step never reads Vault; the resolve step does, and the value stays
 in memory only. A reference to a path the tenant's Vault role cannot read is
 refused at resolve time.
 
+### Bridge-managed `private_key_jwt` output references
+
+The optional `privateKeyJWT` controller is a reference-only integration. It never
+sends a raw access token to Gateway or `StoreCredential`, and it requires
+`storage.allowManaged: false`.
+
+Each registration declares an explicit private-key source (`vault` or `files`) and two canonical KV v2 references. `vault` uses the authorized Vault reader; `files` requires an exact `reader.files.mappings` entry and safely reopens the mapped file on each poll. The output reference is always Vault-backed.
+
+```yaml
+vault:
+  allowedPrefixes:
+    - {mount: secret, prefix: keys/}
+  writeAllowedPrefixes:
+    - {mount: secret, prefix: tokens/}
+privateKeyJWT:
+  gatewayCredentialDriver: credential-bridge
+  gatewayCredentialRuntime: true
+  registrations:
+    - registrationID: service-auth
+      source: vault
+      privateKeyRef: hcv:secret/data/keys/service#private_key
+      accessTokenRef: hcv:secret/data/tokens/service#access_token
+  workspaces:
+    - name: team-a
+      refreshBefore: 60s
+      pollInterval: 60s
+      gateway:
+        target: https://openshell-gateway.example.com:443
+        bearerTokenFile: /run/secrets/gateway/team-a
+        timeout: 5s
+```
+
+The reusable ProviderProfile carries only non-secret annotations under
+`openshell.ai/credential-bridge/v1/`: `registration_id`, `token_endpoint`,
+`client_id`, optional `audience`, `scope`, `assertion_ttl`, and the unique static
+`credential_key`. It carries no hcv locator, PEM, token, or bearer value.
+
+`privateKeyRef` is read through the selected authorized source; `accessTokenRef`
+is patched through a separate, explicit Vault write allowlist. The output field
+must differ from the input field. The sequence is exchange → Vault KV v2 field
+patch → CAS `UpdateProvider` containing the fixed output reference plus a
+random, non-secret controller-owned delivery-generation nonce in a reserved
+Provider config key. The nonce is unrelated to any private key or token value;
+source-change fingerprints stay internal and are never logged, metered, sent to
+Gateway, or persisted. A failed Vault write never updates Gateway; a missing
+Gateway delivery receipt remains pending and retries with bounded exponential
+backoff and jitter. Gateway API/audit records may expose the opaque nonce, but
+not the token or PEM. PEMs, assertions, tokens, Gateway bearer values and
+registration/discovery state are memory-only.
+
+OpenShell v0.1.11 does not expose a runtime-capability query. The external
+`credential-bridge` UDS driver and Gateway CredentialRuntime must therefore be
+enabled as an explicit deployment prerequisite; Bridge does not claim to detect
+it automatically. Vault KV history is not destroyed by the controller. Operators
+should set an appropriate KV `max_versions`/retention policy and destroy old
+versions only through an explicit operational process.
+
 ### Run without a database
 ```yaml
 storage:
@@ -159,20 +216,22 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | --- | --- |
 | `reader.backend`, `reader.files` | `vault` (default) or exact one-field-per-file mappings below configured mount roots. File mode reopens each file on every resolve. |
 | `vault.address`, `vault.namespace` | Vault HTTPS URL and optional namespace; required only for direct Vault mode. An enterprise API path prefix goes in the URL (`https://vault:8200/lob`); the client adds `/v1` itself, so do not include it. |
-| `vault.allowedPrefixes` | Allowed mount and logical path pairs, for example `{mount: secret, prefix: tenant-a/}` for a directory, or `{mount: "12345/global/app/kv", prefix: key}` for one exact path. Match the Vault role's read ACL. |
+| `vault.allowedPrefixes` | Allowed mount and logical path pairs for hcv reads. Match the Vault role's read ACL. |
+| `vault.writeAllowedPrefixes` | Explicit KV v2 write paths for private_key_jwt output fields; leave empty when the feature is unused. |
 | `vault.auth`, `vault.tls` | Kubernetes auth mount, role and projected JWT path; optional CA file, otherwise system roots. |
 | `vault.auth.roles` | Maps a workspace to its own Vault role, so Vault enforces per-workspace authorization. A workspace absent from the map uses `vault.auth.role`. See [Several workspaces](#several-workspaces-one-gateway). |
 | `vault.failFast` | `false` by default: serve the store without Vault and retry authentication in the background. `true`: require Vault authentication before exposing the socket. |
 | `cache.ttl`, `cache.maxEntries` | Bounded in-memory cache of Vault reads. `ttl: 0s` disables it; expired entries are never used. |
 | `storage.backend` | `sqlite` (default), `postgres`, or `memory`. |
 | `storage.sqlite.path`, `storage.postgres.dsnFile` | SQLite PVC file, or a PostgreSQL DSN read from a Secret-mounted file. Switching backends does not migrate existing records. |
-| `storage.allowManaged` | Defaults to `false`. Explicitly set it to `true` to support ordinary Gateway writes, including sandbox SSH and refresh material. |
+| `storage.allowManaged` | Defaults to `false`. Keep it `false` for private_key_jwt; `true` permits ordinary Gateway writes to be persisted encrypted. |
 | `storage.encryption.kekFile`, `kekId` | Read-only file containing exactly 32 raw bytes (no newline, hex, or base64 text) and its stable key ID. |
 | `server.socketPath`, `server.metricsAddress` | Private Unix socket and optional HTTP `/metrics` listener. The deployment examples bind metrics to `127.0.0.1:9091` to avoid the Gateway's port. |
 | `server.adminAddress` | Optional HTTP listener for the tenant-mapping management API (see [Tenant mappings](#tenant-mappings-runtime-api)). Empty disables it. |
 | `server.logLevel` | `debug`, `info` (default), `warn`, or `error`. Override for one run with `--log-level debug`. Helm uses `driver.logLevel`. |
+| `privateKeyJWT.*` | Optional profile-registration controller. Requires the external credential-bridge UDS driver, Gateway CredentialRuntime, `storage.allowManaged: false`, explicit `source: vault`/`files`, canonical input/output hcv refs, and an explicit `vault.writeAllowedPrefixes` allowlist. Polling bounds source-change detection delay. |
 
-The Vault role needs KV v2 `read` on the selected data paths and the normal token maintenance permissions; it needs no KV list, write, or watch privileges. Submit business credentials as references. With managed writes enabled, the Bridge cannot tell whether an ordinary string was originally read from Vault. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).
+The Vault role needs KV v2 `read` on selected input paths and normal token maintenance permissions. For private_key_jwt it additionally needs the minimum field-patch permission only on `writeAllowedPrefixes`; it needs no list or watch privileges. Vault KV history is not automatically destroyed; operators should set suitable KV `max_versions`/retention and explicitly destroy old versions only under an approved process. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).
 
 ### Several workspaces, one gateway
 

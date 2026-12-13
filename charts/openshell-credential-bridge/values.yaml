@@ -28,6 +28,8 @@ vault:
   # a directory; otherwise matches an exact path. Partial globs are unsupported.
   # Quote "" and "*" in YAML. No matches by default (empty allowedPrefixes).
   allowedPrefixes: []
+  # -- Explicit KV v2 write paths for private_key_jwt output fields only.
+  writeAllowedPrefixes: []
   auth:
     # -- Kubernetes auth mount path.
     mount: kubernetes
@@ -62,6 +64,25 @@ cache:
   # -- 0s disables caching. Expired values are never served.
   ttl: 60s
   maxEntries: 256
+
+privateKeyJWT:
+  # -- Set only when the Gateway uses the external credential-bridge UDS driver.
+  gatewayCredentialDriver: ""
+  # -- Explicit deployment declaration; v0.1.11 has no capability query.
+  gatewayCredentialRuntime: false
+  # -- Each registration must declare source=vault or source=files. Both modes
+  # -- poll/fingerprint the private key; only the access-token output is written
+  # -- to Vault through writeAllowedPrefixes. File mode uses only reader.files
+  # -- root mappings and never accepts arbitrary host paths.
+  registrations: []
+  # Example:
+  # registrations:
+  #   - registrationID: service-auth
+  #     source: vault
+  #     privateKeyRef: hcv:secret/data/keys/service#private_key
+  #     accessTokenRef: hcv:secret/data/tokens/service#access_token
+  # For source=files, privateKeyRef must exactly match reader.files.mappings.
+  workspaces: []
 
 storage:
   # -- sqlite (default) or postgres. Switching backend does not migrate data.
