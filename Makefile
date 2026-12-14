@@ -26,6 +26,14 @@ test-integration:
 generate:
 	protoc -I proto --go_out=. --go_opt=module=$(MODULE) --go-grpc_out=. --go-grpc_opt=module=$(MODULE) $(foreach pair,$(PROTO_MAP),--go_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1 --go-grpc_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1) proto/*.proto
 chart-check:
+	@# The Gateway chart's own values (examples/openshell-values.yaml) are not
+	@# Bridge values, so lint them separately from the Bridge chart.
+	@for example in charts/openshell-credential-bridge/examples/*-values.yaml; do \
+		[ "$$example" = charts/openshell-credential-bridge/examples/openshell-values.yaml ] && continue; \
+		helm lint charts/openshell-credential-bridge -f "$$example" >/dev/null || exit 1; \
+		helm template t charts/openshell-credential-bridge -f "$$example" >/dev/null || exit 1; \
+		helm template t charts/openshell-credential-bridge -f "$$example" --set render.gatewayPatch=true >/dev/null || exit 1; \
+	done
 	helm lint charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml
 	helm lint charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/files-csi-values.yaml
 	helm lint charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/files-vault-agent-values.yaml
@@ -36,6 +44,15 @@ chart-check:
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/files-csi-values.yaml --show-only templates/configmap.yaml | grep -q '^    reader:'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/workspace-identities-values.yaml --show-only templates/configmap.yaml | grep -q 'tenant-a: "tenant-a-openshell"'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml >/dev/null
+	@# The sidecar (uid/gid 65532) can only read Secret and ConfigMap volumes the
+	@# kubelet has chgrped for its group, so the patched Pod must always carry an fsGroup.
+	@for example in charts/openshell-credential-bridge/examples/bridge-values.yaml \
+		charts/openshell-credential-bridge/examples/files-csi-values.yaml \
+		charts/openshell-credential-bridge/examples/postgres-values.yaml; do \
+		helm template bridge charts/openshell-credential-bridge -f "$$example" \
+			--set render.gatewayPatch=true --show-only templates/gateway-patch.yaml \
+			| grep -q 'fsGroup: 65532' || exit 1; \
+	done
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set storage.initialize=true --show-only templates/init-storage-job.yaml >/dev/null
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set storage.persistence.storageClass=fast-ssd --show-only templates/pvc.yaml | grep -q 'storageClassName: "fast-ssd"'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set storage.existingClaim=tenant-a-bridge-data --show-only templates/pvc.yaml 2>&1 | grep -q 'could not find template'

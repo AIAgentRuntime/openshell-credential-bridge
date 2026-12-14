@@ -1,0 +1,43 @@
+# OpenShell Gateway t-00000-os-1-gw, tenant t-00000, workspaces t-00000-os-1-rt
+# (default) and t-00000-os-1-rt1.
+#
+# The Gateway chart's own values (registry, image tag, cert-manager, workspace
+# mode) are not part of this file; they live with the Gateway release.
+#
+# Render this chart under its own release name (helm install bridge ...): the
+# Gateway chart already claims <gateway-release>-config for its ConfigMap, and
+# a matching fullnameOverride would make the two collide.
+
+vault:
+  address: https://vault.vault-demo.svc.cluster.local:8443
+  allowedPrefixes:
+    - mount: secret
+      prefix: "t-00000-os-1/"
+  auth:
+    role: t-00000-os-1-gw
+    jwtAudience: https://kubernetes.default.svc.cluster.local
+  tls:
+    existingConfigMap: vault-ca
+    key: ca.crt
+
+gateway:
+  workloadName: t-00000-os-1-gw-openshell
+  containerName: openshell-gateway
+
+storage:
+  allowManaged: true
+  # The PVC already exists with the credentials initialised; keep the name.
+  existingClaim: bridge-openshell-credential-bridge-data
+  encryption:
+    existingSecret: t-00000-bridge-kek
+
+tenant:
+  admin:
+    existingSecret: t-00000-bridge-admin
+    tokenKey: token
+    address: "127.0.0.1:9092"
+
+driver:
+  image:
+    repository: 192.168.5.221:5000/credential-bridge-go
+    tag: t-00000

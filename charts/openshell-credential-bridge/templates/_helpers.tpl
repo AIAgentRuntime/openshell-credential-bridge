@@ -31,12 +31,22 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- printf "%s-config" (include "bridge.fullname" .) -}}
 {{- end -}}
 
+{{/* The CA ConfigMap the sidecar mounts, whatever its source. Empty means no custom CA. */}}
 {{- define "bridge.caConfigMapName" -}}
 {{- if .Values.vault.tls.caPEM -}}
 {{- printf "%s-vault-ca" (include "bridge.fullname" .) -}}
 {{- else -}}
-{{- .Values.vault.tls.existingConfigMap -}}
+{{- .Values.vault.tls.existingConfigMap | default "" -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+Rolling-restart key for the Gateway Pod: any config or CA change lands here.
+The CA's contents cannot be hashed (it may live in a ConfigMap this chart
+never renders), so its name carries the change.
+*/}}
+{{- define "bridge.storageChecksum" -}}
+{{- printf "%s%s" (include "bridge.config" .) (include "bridge.caConfigMapName" .) | sha256sum -}}
 {{- end -}}
 
 {{- define "bridge.caKey" -}}
@@ -75,6 +85,8 @@ vault:
     method: kubernetes
     mount: {{ .Values.vault.auth.mount | quote }}
     role: {{ required "vault.auth.role is required for reader.backend=vault" .Values.vault.auth.role | quote }}
+    # The Gateway token: every workspace the Identity Manager has not onboarded
+    # authenticates with it under vault.auth.role.
     jwtPath: /var/run/secrets/credential-bridge/token
     {{- with .Values.vault.auth.roles }}
     roles:
@@ -98,10 +110,17 @@ server:
   logLevel: {{ .Values.driver.logLevel | quote }}
   socketPath: /run/openshell/credential-bridge.sock
   metricsAddress: {{ .Values.driver.metricsAddress | quote }}
+  {{- if and (eq $readerBackend "vault") .Values.tenant.admin.existingSecret }}
+  adminAddress: {{ .Values.tenant.admin.address | quote }}
+  adminTokenFile: /etc/credentials-admin/token
+  {{- end }}
 cache:
   ttl: {{ .Values.cache.ttl | quote }}
   maxEntries: {{ .Values.cache.maxEntries }}
 storage:
+  # The store is the source of truth for the Identity Manager across restarts
+  # (docs/identity-manager-design.md), so files mode keeps the configured
+  # backend rather than falling back to memory and losing every mapping.
   backend: {{ $storageBackend | quote }}
   allowManaged: {{ .Values.storage.allowManaged }}
   {{- if eq $storageBackend "sqlite" }}
@@ -128,6 +147,12 @@ capabilities:
   drop: ["ALL"]
 {{- end -}}
 
+{{- /*
+The sidecar runs as uid and gid 65532. Secret and ConfigMap volumes land root-owned
+and 0440, and kubelet only chgrps them into the Pod when the spec sets fsGroup —
+so the Gateway workload has to carry fsGroup: 65532 or the sidecar cannot open its
+own KEK, DSN or admin token and dies with "invalid credential encryption key".
+*/ -}}
 {{- define "bridge.storageMounts" -}}
 - name: credential-bridge-config
   mountPath: /etc/openshell
@@ -143,6 +168,16 @@ capabilities:
 - name: credential-bridge-kek
   mountPath: /etc/credentials
   readOnly: true
+{{- /*
+Its own directory, not a subPath under /etc/credentials: the runtime bind-mounts
+each mountPath onto the rootfs in order, and a file inside another volume's
+mountPath fails with "not a directory".
+*/ -}}
+{{- if and (eq (include "bridge.readerBackend" .) "vault") .Values.tenant.admin.existingSecret }}
+- name: credential-bridge-admin-token
+  mountPath: /etc/credentials-admin
+  readOnly: true
+{{- end }}
 {{- end -}}
 
 {{- define "bridge.claimName" -}}
@@ -153,6 +188,9 @@ capabilities:
 - name: credential-bridge-config
   configMap:
     name: {{ include "bridge.configMapName" . }}
+    # World-readable on purpose: fsGroup chgrp only covers Secret and ConfigMap
+    # volumes kubelet owns, and the driver only ever reads it as config.
+    defaultMode: 0444
 {{- if eq (include "bridge.storageBackend" .) "sqlite" }}
 - name: credential-bridge-data
   persistentVolumeClaim:
@@ -173,4 +211,15 @@ capabilities:
     items:
       - key: {{ .Values.storage.encryption.secretKey | quote }}
         path: kek
+{{- if and (eq (include "bridge.readerBackend" .) "vault") .Values.tenant.admin.existingSecret }}
+- name: credential-bridge-admin-token
+  secret:
+    secretName: {{ .Values.tenant.admin.existingSecret | quote }}
+    defaultMode: 0400
+    items:
+      # The key name must match server.adminTokenFile below: the driver reads
+      # that one path and fails closed when it is absent.
+      - key: {{ .Values.tenant.admin.tokenKey | quote }}
+        path: token
+{{- end }}
 {{- end -}}

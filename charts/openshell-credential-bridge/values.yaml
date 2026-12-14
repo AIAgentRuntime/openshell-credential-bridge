@@ -117,9 +117,37 @@ gateway:
   workloadName: openshell
   # -- Name of the Gateway container that receives the socket mount.
   containerName: openshell-gateway
-  # -- Leave unset to preserve the existing Gateway Pod fsGroup (upstream defaults to 1000).
-  # Set it to match a customized Gateway group for SQLite bootstrap and restarts.
+  # -- fsGroup for the patched Gateway Pod. Unset means 65532, the sidecar's
+  # group: the bridge's Secret and ConfigMap volumes are only readable by gid 65532,
+  # so the Gateway container joins that group instead.
+  # Set it only to run the whole Pod as a different group, and change the sidecar
+  # with it (templates/_helpers.tpl, bridge.securityContext).
   fsGroup: null
+
+# Identity Manager: the tenant mapping store the driver reads at startup.
+# The driver keeps it empty until the tenant management API onboarded a tenant,
+# so this is optional and only needed to pre-seed or to give the unmapped
+# workspace its own role and service account.
+tenant:
+  # -- Workspaces with no entry here and no declared vault.auth.roles role
+  # authenticate as vault.auth.role using the Gateway service account.
+  mappings: []
+  # - namespace: tenant-a
+  #   role: tenant-a-openshell      # defaults to namespace
+  #
+  # A tenant's own service-account JWT is not settable here: the driver reads it
+  # from the tenant mapping's `token` field, which only PUT /api/v1/tenants
+  # writes. Enable tenant.admin and onboard through the API instead.
+  admin:
+    # -- Existing Secret holding the bearer token the management API requires.
+    # The driver refuses to start with adminAddress set and no token file, and
+    # the API answers 401 everywhere without one, so both are set together.
+    existingSecret: ""
+    # -- Key in existingSecret holding the token.
+    tokenKey: token
+    # -- Listener inside the Pod network namespace, reachable only from the
+    # Pod and its sidecars. Keep it off the Gateway container's port space.
+    address: "127.0.0.1:9092"
 
 render:
   # -- Render the Gateway Pod patch. Used only by post-renderer/inject-sidecar.sh

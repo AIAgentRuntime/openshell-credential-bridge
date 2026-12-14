@@ -3,7 +3,9 @@ Strategic-merge patches consumed by the Gateway chart's post-renderer.
 */ -}}
 {{- if .Values.render.gatewayPatch }}
 {{- $vaultReader := eq (include "bridge.readerBackend" .) "vault" }}
-{{- $caName := ternary (include "bridge.caConfigMapName" .) "" $vaultReader }}
+{{- /* helm evaluates every ternary branch eagerly, so guard the include instead. */ -}}
+{{- $caName := "" }}
+{{- if $vaultReader }}{{- $caName = include "bridge.caConfigMapName" . }}{{- end }}
 {{- range $kind := list "Deployment" "StatefulSet" }}
 ---
 apiVersion: apps/v1
@@ -20,12 +22,18 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/credential-bridge-config: {{ printf "%s%s" (include "bridge.config" $) $.Values.vault.tls.caPEM | sha256sum }}
+        checksum/credential-bridge-config: {{ include "bridge.storageChecksum" $ }}
     spec:
       automountServiceAccountToken: false
       {{- with $.Values.gateway.fsGroup }}
       securityContext:
         fsGroup: {{ . }}
+      {{- else }}
+      # The bridge secrets are readable by gid 65532 only. Overriding the Gateway
+      # workload's own fsGroup is a deliberate trade: leaving this null would
+      # break the sidecar's access to its KEK.
+      securityContext:
+        fsGroup: 65532
       {{- end }}
       initContainers:
         - name: credential-bridge-socket-setup
