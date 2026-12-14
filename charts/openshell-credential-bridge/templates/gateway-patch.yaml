@@ -6,6 +6,12 @@ Strategic-merge patches consumed by the Gateway chart's post-renderer.
 {{- /* helm evaluates every ternary branch eagerly, so guard the include instead. */ -}}
 {{- $caName := "" }}
 {{- if $vaultReader }}{{- $caName = include "bridge.caConfigMapName" . }}{{- end }}
+{{- $privateJWT := gt (len .Values.privateKeyJWT.profiles) 0 }}
+{{- if $privateJWT }}
+{{- if not .Values.gatewayClient.existingSecret }}{{ fail "gatewayClient.existingSecret is required when privateKeyJWT.profiles is enabled" }}{{ end }}
+{{- if not .Values.gateway.fsGroup }}{{ fail "gateway.fsGroup is required with gatewayClient.existingSecret" }}{{ end }}
+{{- if and .Values.gatewayClient.serverCA.existingSecret .Values.gatewayClient.serverCA.existingConfigMap }}{{ fail "gatewayClient.serverCA.existingSecret and existingConfigMap are mutually exclusive" }}{{ end }}
+{{- end }}
 {{- range $kind := list "Deployment" "StatefulSet" }}
 ---
 apiVersion: apps/v1
@@ -86,6 +92,16 @@ spec:
               readOnly: true
             {{- end }}
             {{- include "bridge.storageMounts" $ | nindent 12 }}
+            {{- if $privateJWT }}
+            - name: credential-bridge-gateway-client-tls
+              mountPath: {{ $.Values.gatewayClient.mountPath | quote }}
+              readOnly: true
+            {{- if or $.Values.gatewayClient.serverCA.existingSecret $.Values.gatewayClient.serverCA.existingConfigMap }}
+            - name: credential-bridge-gateway-server-ca
+              mountPath: /run/secrets/gateway-server-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
             {{- if eq (include "bridge.readerBackend" $) "files" }}
             {{- with $.Values.reader.files.volumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -137,6 +153,36 @@ spec:
                       fieldRef:
                         fieldPath: metadata.namespace
         {{- include "bridge.storageVolumes" $ | nindent 8 }}
+        {{- if $privateJWT }}
+        - name: credential-bridge-gateway-client-tls
+          secret:
+            secretName: {{ $.Values.gatewayClient.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $.Values.gatewayClient.certKey | quote }}
+                path: tls.crt
+              - key: {{ $.Values.gatewayClient.keyKey | quote }}
+                path: tls.key
+              - key: {{ $.Values.gatewayClient.caKey | quote }}
+                path: ca.crt
+        {{- if $.Values.gatewayClient.serverCA.existingSecret }}
+        - name: credential-bridge-gateway-server-ca
+          secret:
+            secretName: {{ $.Values.gatewayClient.serverCA.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $.Values.gatewayClient.serverCA.key | quote }}
+                path: ca.crt
+        {{- else if $.Values.gatewayClient.serverCA.existingConfigMap }}
+        - name: credential-bridge-gateway-server-ca
+          configMap:
+            name: {{ $.Values.gatewayClient.serverCA.existingConfigMap | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $.Values.gatewayClient.serverCA.key | quote }}
+                path: ca.crt
+        {{- end }}
+        {{- end }}
         {{- if eq (include "bridge.readerBackend" $) "files" }}
         {{- with $.Values.reader.files.volumes }}
         {{- toYaml . | nindent 8 }}

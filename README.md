@@ -64,8 +64,8 @@ vault:
 gateway:
   target: https://127.0.0.1:8080
   caFile: /run/secrets/gateway/ca.crt
-  clientCertFile: /run/secrets/gateway/operator.crt
-  clientKeyFile: /run/secrets/gateway/operator.key
+  clientCertFile: /run/secrets/gateway/tls.crt
+  clientKeyFile: /run/secrets/gateway/tls.key
   serverName: openshell-gateway
   timeout: 5s
 privateKeyJWT:
@@ -87,6 +87,15 @@ privateKeyJWT:
       sourcePollInterval: 60s
       tokenTimeout: 5s
 ```
+
+For the Helm chart, set `gatewayClient.existingSecret` to a dedicated Secret with
+`tls.crt`, `tls.key`, and `ca.crt`, and set `gateway.fsGroup` to the Bridge's
+nonroot-readable group. The client certificate must have exact `OU=operator` and
+client-auth usage. The chart mounts that Secret read-only at `/run/secrets/gateway`
+without `subPath`; `ca.crt` is same-CA server trust only. If the Gateway server
+uses a different trust CA, configure `gatewayClient.serverCA.existingSecret` or
+`existingConfigMap` instead. Do not use the default `openshell-client-tls` unless
+its explicitly selected certificate is an operator certificate.
 
 The reusable ProviderProfile opts in through non-secret management annotations under
 `openshell.ai/credential-bridge/v1/`: `registration_id` and the unique static
@@ -245,7 +254,7 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | `server.socketPath`, `server.metricsAddress` | Private Unix socket and optional HTTP `/metrics` listener. The deployment examples bind metrics to `127.0.0.1:9091` to avoid the Gateway's port. |
 | `server.adminAddress` | Optional HTTP listener for the tenant-mapping management API (see [Tenant mappings](#tenant-mappings-runtime-api)). Empty disables it. |
 | `server.logLevel` | `debug`, `info` (default), `warn`, or `error`. Override for one run with `--log-level debug`. Helm uses `driver.logLevel`. |
-| `gateway.*` | Local Gateway sidecar control-plane connection. Use a trusted CA and a dedicated client leaf with exact `OU=operator`; the client certificate is the only authentication mechanism. No bearer token, server private key, or CA signing key belongs here. |
+| `gateway.*` | Local Gateway sidecar control-plane connection rendered by the raw config. Helm users configure `gatewayClient.existingSecret` and `gateway.fsGroup`; the chart mounts client TLS only into Bridge. Use a dedicated client leaf with exact `OU=operator`; no bearer token, server private key, or CA signing key belongs here. |
 | `privateKeyJWT.*` | Optional profile controller. Each `profiles[]` entry is complete and independent, selected by exact Provider.type/profileID mapping. Requires the external credential-bridge UDS driver, Gateway CredentialRuntime, canonical input/output hcv refs, and a readable provider-owned output binding. `storage.allowManaged` remains independent. Provider discovery polls all workspaces through `ListProviders`. |
 
 The Vault role needs KV v2 `read` on every selected input and stable output binding listed by `vault.allowedPrefixes`. Privatejwt does not write output fields or require a Vault write allowlist. In `files` mode, map the private-key input; an output mapping is optional fallback configuration, not a Bridge write target. It needs no list or watch privileges. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).

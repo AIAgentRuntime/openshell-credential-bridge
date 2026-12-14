@@ -19,6 +19,14 @@ unmodified OpenShell v0.1.11 Gateway chart.
   or your secret-management system. The mounted bytes, not Kubernetes' YAML
   representation, must be raw. Do not use `--from-literal`, hex, base64 text,
   a trailing newline, or Helm values for key material.
+- When private_key_jwt profiles are enabled, provision a dedicated operator
+  client Secret and set `gatewayClient.existingSecret`. It must contain the
+  standard `tls.crt`, `tls.key`, and `ca.crt` keys (or configure key overrides),
+  with a client certificate having exact `OU=operator` and client-auth usage.
+  Set `gateway.fsGroup` so the nonroot Bridge can read the `0440` Secret mount.
+  The chart never defaults to `openshell-client-tls`, whose normal OU is
+  `openshell-user`; select a Secret explicitly. Use `gatewayClient.serverCA` for
+  a distinct Gateway server trust CA.
 - For the default `reader.backend: vault`, a Vault Kubernetes auth role bound
   to the Gateway Pod's exact namespace and ServiceAccount and the Vault
   audience (`vault` in the example). Grant only KV v2 data-path `read` under
@@ -225,15 +233,16 @@ migration utility, and MySQL remains deferred.
 | `vault.writeAllowedPrefixes` | Legacy Vault write-path setting retained for compatibility; private_key_jwt no longer writes access tokens to Vault and does not require this setting. |
 | `vault.timeout`, `vault.failFast`, `vault.retry` | Vault timeout, startup policy, and auth backoff. |
 | `cache.ttl`, `cache.maxEntries` | In-memory cache TTL and size for Vault mode; file mode always disables this cache and reopens files on each resolve. |
-| `gatewayClient.target`, `caFile`, `clientCertFile`, `clientKeyFile`, `serverName`, `timeout` | Local Gateway sidecar control-plane endpoint and operator-mTLS files. Use a dedicated leaf with exact `OU=operator`; no bearer token or CA signing key is configured here. Rendered into the Bridge `gateway` config only when private_key_jwt profiles are enabled. |
+| `gatewayClient.target`, `existingSecret`, `certKey`, `keyKey`, `caKey`, `mountPath`, `serverName`, `timeout` | Local Gateway sidecar endpoint and dedicated operator-mTLS Secret. The Secret defaults to `tls.crt`, `tls.key`, `ca.crt`, mounts read-only at `mountPath` with mode `0440`, and is mounted only into Bridge. `gateway.fsGroup` must be set when profiles are enabled. |
 | `driver.logLevel` | `debug`, `info` (default), `warn`, or `error`. Debug adds request/operation diagnostics and cache statistics without logging credentials, bodies, headers or Secret paths. |
 | `storage.backend`, `storage.allowManaged`, `storage.initialize` | `sqlite` (default) or `postgres`, managed write opt-in (default `false`), and one-time schema Job opt-in (default `false`). |
 | `storage.existingClaim` | SQLite-only existing PVC; empty makes the chart create `<release>-data`. |
 | `storage.postgres.existingSecret`, `secretKey` | PostgreSQL-only Secret and item containing the DSN file bytes. |
 | `storage.persistence.storageClass`, `size`, `accessModes` | For the chart-created PVC: StorageClass (empty = cluster default, `-` = `storageClassName: ""`), capacity (default `1Gi`) and access modes (default `ReadWriteOnce`). The PVC is annotated `helm.sh/resource-policy: keep`, so `helm uninstall` never deletes the encrypted database; its StorageClass and size cannot be changed by upgrading the release. |
 | `storage.encryption.existingSecret`, `secretKey`, `kekId` | Existing KEK Secret, binary data item (default `kek`), and key ID (default `v1`). |
+| `gatewayClient.serverCA.existingSecret`, `existingConfigMap`, `key` | Optional independent Gateway server trust CA. If omitted, the client Secret `ca.crt` is used only in same-CA mode; do not use a client CA as server trust when the chains differ. |
 | `privateKeyJWT.gatewayCredentialDriver`, `gatewayCredentialRuntime`, `profiles` | Reusable profile contracts and explicit external credential-driver prerequisites. Provider discovery is dynamic across all Gateway workspaces; profiles contain no workspace list or Gateway credentials. |
 | `driver.image.repository`, `driver.image.tag` | Defaults to Docker Hub and the chart `appVersion`. To pin a digest, set `tag` to `<version>@sha256:<digest>`. |
 | `driver.metricsAddress`, `driver.resources` | Private metrics listener (default `127.0.0.1:9091`; empty disables) and resource settings. |
-| `gateway.workloadName`, `gateway.containerName`, `gateway.fsGroup` | Patch target and optional Pod group override. |
+| `gateway.workloadName`, `gateway.containerName`, `gateway.fsGroup` | Patch target and Pod group override. `fsGroup` is required with private_key_jwt so the nonroot Bridge can read the `0440` Secret files. |
 | `render.gatewayPatch` | Internal post-renderer setting. Do not enable on install. |

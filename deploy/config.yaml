@@ -48,9 +48,10 @@ cache:
 #       tokenTimeout: 5s
 # gateway:
 #   target: https://127.0.0.1:8080
+#   # The Helm chart renders these paths from gatewayClient.existingSecret.
 #   caFile: /run/secrets/gateway/ca.crt
-#   clientCertFile: /run/secrets/gateway/operator.crt
-#   clientKeyFile: /run/secrets/gateway/operator.key
+#   clientCertFile: /run/secrets/gateway/tls.crt
+#   clientKeyFile: /run/secrets/gateway/tls.key
 #   serverName: openshell-gateway
 #   timeout: 5s
 # For source: files, set reader.backend: files and map privateKeyRef exactly.

@@ -12,11 +12,15 @@ storage:
   encryption:
     existingSecret: privatejwt-bridge-kek
 
+gateway:
+  # Secret volume files use 0440 and this fsGroup for the nonroot Bridge sidecar.
+  fsGroup: 65532
+
 gatewayClient:
   target: https://openshell-gateway.example.com:443
-  caFile: /run/secrets/gateway/ca.crt
-  clientCertFile: /run/secrets/gateway/operator.crt
-  clientKeyFile: /run/secrets/gateway/operator.key
+  existingSecret: openshell-credential-bridge-operator-tls
+  # Same-CA mode: client Secret ca.crt must also trust the Gateway server.
+  serverCA: {}
   serverName: openshell-gateway
   timeout: 5s
 

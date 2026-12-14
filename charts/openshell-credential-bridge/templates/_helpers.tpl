@@ -122,11 +122,22 @@ cache:
   ttl: {{ .Values.cache.ttl | quote }}
   maxEntries: {{ .Values.cache.maxEntries }}
 {{- if .Values.privateKeyJWT.profiles }}
+{{- if not .Values.gatewayClient.existingSecret }}
+{{- fail "gatewayClient.existingSecret is required when privateKeyJWT.profiles is enabled" }}
+{{- end }}
+{{- if not .Values.gateway.fsGroup }}
+{{- fail "gateway.fsGroup is required with gatewayClient.existingSecret so the nonroot Bridge can read 0440 TLS files" }}
+{{- end }}
+{{- if and .Values.gatewayClient.serverCA.existingSecret .Values.gatewayClient.serverCA.existingConfigMap }}
+{{- fail "gatewayClient.serverCA.existingSecret and existingConfigMap are mutually exclusive" }}
+{{- end }}
+{{- $gatewayMount := trimSuffix "/" .Values.gatewayClient.mountPath }}
+{{- $serverCAMount := "/run/secrets/gateway-server-ca" }}
 gateway:
   target: {{ .Values.gatewayClient.target | quote }}
-  caFile: {{ .Values.gatewayClient.caFile | quote }}
-  clientCertFile: {{ .Values.gatewayClient.clientCertFile | quote }}
-  clientKeyFile: {{ .Values.gatewayClient.clientKeyFile | quote }}
+  caFile: {{ if or .Values.gatewayClient.serverCA.existingSecret .Values.gatewayClient.serverCA.existingConfigMap }}{{ printf "%s/ca.crt" $serverCAMount | quote }}{{ else }}{{ printf "%s/ca.crt" $gatewayMount | quote }}{{ end }}
+  clientCertFile: {{ printf "%s/tls.crt" $gatewayMount | quote }}
+  clientKeyFile: {{ printf "%s/tls.key" $gatewayMount | quote }}
   serverName: {{ .Values.gatewayClient.serverName | quote }}
   timeout: {{ .Values.gatewayClient.timeout | quote }}
 privateKeyJWT:

@@ -71,12 +71,20 @@ cache:
 gatewayClient:
   # -- Local Gateway sidecar HTTPS authority.
   target: https://127.0.0.1:8080
-  # -- Trusted Gateway server CA bundle mounted into the Bridge container.
-  caFile: /run/secrets/gateway/ca.crt
-  # -- Dedicated client leaf certificate with exact OU=operator.
-  clientCertFile: /run/secrets/gateway/operator.crt
-  # -- Private key for the dedicated operator client certificate.
-  clientKeyFile: /run/secrets/gateway/operator.key
+  # -- Existing Secret containing a dedicated OU=operator client certificate.
+  # -- Keys default to the Kubernetes TLS convention below.
+  existingSecret: ""
+  certKey: tls.crt
+  keyKey: tls.key
+  caKey: ca.crt
+  # -- Read-only Secret mount path inside the Bridge sidecar.
+  mountPath: /run/secrets/gateway
+  # -- Optional independent Gateway server trust CA. If empty, caKey from the
+  # -- client Secret is used only in the explicitly documented same-CA mode.
+  serverCA:
+    existingSecret: ""
+    existingConfigMap: ""
+    key: ca.crt
   # -- Gateway TLS server name.
   serverName: openshell-gateway
   # -- Per-RPC timeout and initial connection timeout.
@@ -168,7 +176,8 @@ gateway:
   containerName: openshell-gateway
   # -- fsGroup for the patched Gateway Pod. Unset means 65532, the sidecar's
   # group: the bridge's Secret and ConfigMap volumes are only readable by gid 65532,
-  # so the Gateway container joins that group instead.
+  # so the Gateway container joins that group instead. Set it when privatejwt
+  # uses an existing Gateway TLS Secret so the nonroot Bridge UID can read 0440 files.
   # Set it only to run the whole Pod as a different group, and change the sidecar
   # with it (templates/_helpers.tpl, bridge.securityContext).
   fsGroup: null

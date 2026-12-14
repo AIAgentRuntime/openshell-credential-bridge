@@ -30,6 +30,21 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "required": ["privateKeyJWT"],
+        "properties": { "privateKeyJWT": { "required": ["profiles"], "properties": { "profiles": { "minItems": 1 } } } }
+      },
+      "then": {
+        "properties": {
+          "gatewayClient": {
+            "required": ["existingSecret"],
+            "properties": { "existingSecret": { "type": "string", "minLength": 1 } }
+          },
+          "gateway": { "required": ["fsGroup"] }
+        }
+      }
     }
   ],
   "properties": {
@@ -128,11 +143,31 @@
       "additionalProperties": false,
       "properties": {
         "target": { "type": "string", "minLength": 1 },
-        "caFile": { "type": "string", "pattern": "^/" },
-        "clientCertFile": { "type": "string", "pattern": "^/" },
-        "clientKeyFile": { "type": "string", "pattern": "^/" },
+        "existingSecret": { "type": "string" },
+        "certKey": { "type": "string", "minLength": 1 },
+        "keyKey": { "type": "string", "minLength": 1 },
+        "caKey": { "type": "string", "minLength": 1 },
+        "mountPath": { "type": "string", "pattern": "^/" },
         "serverName": { "type": "string", "minLength": 1 },
-        "timeout": { "type": "string" }
+        "timeout": { "type": "string" },
+        "serverCA": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecret": { "type": "string" },
+            "existingConfigMap": { "type": "string" },
+            "key": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workloadName": { "type": "string", "minLength": 1 },
+        "containerName": { "type": "string", "minLength": 1 },
+        "fsGroup": { "type": ["integer", "null"], "minimum": 1 }
       }
     },
     "privateKeyJWT": {
