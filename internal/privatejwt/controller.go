@@ -238,12 +238,13 @@ func NewControllerWithRegistry(registrations []Registration, workspaces []Worksp
 		observer:        observer,
 		minterFactory: func(contract Contract) (Minter, error) {
 			return NewHTTPMinter(Config{
-				TokenEndpoint: contract.TokenEndpoint,
-				ClientID:      contract.ClientID,
-				Audience:      contract.Audience,
-				Scope:         contract.Scope,
-				AssertionTTL:  contract.AssertionTTL,
-				TokenTimeout:  contract.TokenTimeout,
+				TokenEndpoint:      contract.TokenEndpoint,
+				ClientID:           contract.ClientID,
+				Audience:           contract.Audience,
+				Scope:              contract.Scope,
+				AssertionTTL:       contract.AssertionTTL,
+				TokenTimeout:       contract.TokenTimeout,
+				InsecureSkipVerify: contract.InsecureSkipVerify,
 			}, nil)
 		},
 		now:            time.Now,
@@ -467,6 +468,9 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 			installed := item.inst
 			c.instances[item.key] = &installed
 			c.event("instance_discovered", item.key.workspace, item.key.providerID, item.key.providerID, item.key.credentialKey, item.inst.contract.ProfileID, nil, 0)
+			if item.inst.contract.InsecureSkipVerify {
+				c.loggerOrDiscard().Warn("private_key_jwt token endpoint TLS verification is disabled", "profile_id", item.inst.contract.ProfileID, "credential_name", item.inst.contract.CredentialName, "risk", "man-in-the-middle")
+			}
 		} else {
 			current.workspace = item.inst.workspace
 			current.target = item.inst.target
@@ -646,6 +650,9 @@ func (c *Controller) ensureToken(ctx context.Context, key instanceKey, checkSour
 	if err != nil {
 		privateKey = ""
 		return tokenregistry.Value{}, err
+	}
+	if closer, ok := minter.(interface{ Close() }); ok {
+		defer closer.Close()
 	}
 	c.event("token_refresh_started", key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, nil, 0)
 	token, err := minter.Mint(ctx, privateKey)

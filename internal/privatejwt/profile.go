@@ -48,6 +48,7 @@ type Contract struct {
 	RefreshBefore      time.Duration
 	SourcePollInterval time.Duration
 	TokenTimeout       time.Duration
+	InsecureSkipVerify bool
 	Fingerprint        string
 }
 
@@ -161,6 +162,10 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 	if err != nil {
 		return Contract{}, fmt.Errorf("token_timeout is invalid: %w", err)
 	}
+	insecure, err := parseBool(get("insecure_skip_verify"), false)
+	if err != nil {
+		return Contract{}, fmt.Errorf("insecure_skip_verify is invalid: %w", err)
+	}
 	envVars := make([]string, 0, len(credential.GetEnvVars()))
 	seen := make(map[string]struct{})
 	for _, envVar := range credential.GetEnvVars() {
@@ -193,6 +198,7 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 		RefreshBefore:      refreshBefore,
 		SourcePollInterval: sourcePoll,
 		TokenTimeout:       tokenTimeout,
+		InsecureSkipVerify: insecure,
 	}
 	contract.Fingerprint = contractFingerprint(contract)
 	return contract, nil
@@ -229,14 +235,27 @@ func contractFingerprint(contract Contract) string {
 		CredentialName, CredentialKey, SourceMode, PrivateKeyRef, AccessTokenRef, TokenEndpoint, ClientID, Audience, Scope string
 		EnvVars                                                                                                            []string
 		AssertionTTL, RefreshBefore, SourcePollInterval, TokenTimeout                                                      int64
+		InsecureSkipVerify                                                                                                 bool
 	}{
 		contract.CredentialName, contract.CredentialKey, contract.SourceMode, contract.PrivateKeyRef, contract.AccessTokenRef,
 		contract.TokenEndpoint, contract.ClientID, contract.Audience, contract.Scope, contract.EnvVars,
 		contract.AssertionTTL.Nanoseconds(), contract.RefreshBefore.Nanoseconds(),
 		contract.SourcePollInterval.Nanoseconds(), contract.TokenTimeout.Nanoseconds(),
+		contract.InsecureSkipVerify,
 	})
 	digest := sha256.Sum256(value)
 	return hex.EncodeToString(digest[:])
+}
+
+func parseBool(raw string, fallback bool) (bool, error) {
+	if strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		return false, errors.New("must be a boolean")
+	}
+	return value, nil
 }
 
 func parseDuration(raw string, fallback time.Duration) (time.Duration, error) {

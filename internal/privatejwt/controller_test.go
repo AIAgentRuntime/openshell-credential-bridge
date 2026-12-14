@@ -875,6 +875,28 @@ func TestControllerSwappedEnvAndRefsKeepRegistryBindings(t *testing.T) {
 	}
 }
 
+func TestControllerInsecureSkipVerifyChangeRemints(t *testing.T) {
+	profile := testProfile()
+	gatewayFake := &fakeControllerGateway{
+		providers: []*datamodel.Provider{testProvider("p1", "one")},
+		profiles:  map[string]*openshell.ProviderProfile{"profile": profile},
+	}
+	controller, err := NewController(nil, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, &fakeControllerReader{values: []string{"key-a", "key-b"}}, &fakeControllerWriter{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-a" {
+		t.Fatalf("token = %q", got)
+	}
+	profile.Annotations[credentialAnnotation("access_token", "insecure_skip_verify")] = "true"
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-b" {
+		t.Fatalf("flag change token = %q, want reminted access-key-b", got)
+	}
+}
+
 func TestControllerCredentialRenameKeepsRegistryBinding(t *testing.T) {
 	profile := testProfile()
 	gatewayFake := &fakeControllerGateway{

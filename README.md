@@ -118,6 +118,7 @@ in profile `annotations` under prefix `openshell.ai/credential-bridge/v1/`:
 | `credentials.<name>.source` | Optional `vault` or `files` |
 | `credentials.<name>.source_poll_interval` | Private-key reread cadence |
 | `credentials.<name>.token_timeout` | Token HTTP timeout |
+| `credentials.<name>.insecure_skip_verify` | Optional boolean; default `false`. When `true`, only this credential's OAuth token HTTP client skips TLS CA and hostname verification. Gateway mTLS and Vault TLS are unchanged. This is MITM-risky; prefer a trusted CA. |
 
 Unknown annotations are ignored. Annotations must not contain PEMs, tokens, or
 bearer values. See `charts/openshell-credential-bridge/examples/privatejwt-profile.yaml`.

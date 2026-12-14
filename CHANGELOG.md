@@ -8,6 +8,7 @@ not an announcement of a published release.
 
 ### Added
 
+- Per-credential `insecure_skip_verify` annotation for private_key_jwt token-endpoint HTTP clients only. Default `false`; invalid booleans are rejected. Gateway mTLS and Vault TLS are unchanged.
 - Optional mounted-file credential Reader with CSI and Vault Agent examples, preserving the existing `hcv:` reference contract.
 - Optional PostgreSQL ObjectStore backend with explicit initialization and Secret-file DSN configuration; SQLite remains the default and no data migration is performed.
 - Gateway-discovered `private_key_jwt` profiles with explicit Vault or mounted-file private-key sources, owner-bound in-memory token registration, RS256 exchange, stable hcv credential bindings, CAS generation publication, random non-secret delivery generations, no-receipt pending retry, and secret-safe lifecycle telemetry.

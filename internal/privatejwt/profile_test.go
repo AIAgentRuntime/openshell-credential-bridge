@@ -74,6 +74,28 @@ func TestParseContractsRejectsMissingTokenURLOnOptIn(t *testing.T) {
 	}
 }
 
+func TestParseContractsInsecureSkipVerify(t *testing.T) {
+	profile := testProfile()
+	contracts, rejected := ParseContracts(profile)
+	if len(rejected) != 0 || contracts[0].InsecureSkipVerify {
+		t.Fatalf("default insecure = %v rejected=%v", contracts[0].InsecureSkipVerify, rejected)
+	}
+	base := contracts[0].Fingerprint
+	profile.Annotations[credentialAnnotation("access_token", "insecure_skip_verify")] = "true"
+	contracts, rejected = ParseContracts(profile)
+	if len(rejected) != 0 || !contracts[0].InsecureSkipVerify {
+		t.Fatalf("true insecure = %v rejected=%v", contracts[0].InsecureSkipVerify, rejected)
+	}
+	if contracts[0].Fingerprint == base {
+		t.Fatal("insecure_skip_verify did not change contract fingerprint")
+	}
+	profile.Annotations[credentialAnnotation("access_token", "insecure_skip_verify")] = "maybe"
+	_, rejected = ParseContracts(profile)
+	if len(rejected) != 1 || !strings.Contains(rejected[0].Error(), "insecure_skip_verify") {
+		t.Fatalf("rejected = %v", rejected)
+	}
+}
+
 func TestParseContractsIgnoresMaxLifetimeForAssertionTTL(t *testing.T) {
 	profile := testProfile()
 	profile.Credentials[0].Refresh.MaxLifetime = durationpb.New(5 * time.Minute)

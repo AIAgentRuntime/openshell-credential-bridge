@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -35,12 +36,13 @@ var (
 // Config contains non-secret settings for one token exchange. Instance
 // lifecycle, provider identity and key rotation state live in controller.go.
 type Config struct {
-	TokenEndpoint string
-	ClientID      string
-	Audience      string
-	Scope         string
-	AssertionTTL  time.Duration
-	TokenTimeout  time.Duration
+	TokenEndpoint      string
+	ClientID           string
+	Audience           string
+	Scope              string
+	AssertionTTL       time.Duration
+	TokenTimeout       time.Duration
+	InsecureSkipVerify bool
 }
 
 // SecretReader returns current private-key material for an explicit source
@@ -71,14 +73,47 @@ func NewHTTPMinter(cfg Config, client *http.Client) (*HTTPMinter, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
-	if client == nil {
-		client = &http.Client{}
+	return &HTTPMinter{cfg: cfg, clock: time.Now, http: newTokenHTTPClient(client, cfg.InsecureSkipVerify)}, nil
+}
+
+func (m *HTTPMinter) Close() {
+	if m == nil || m.http == nil {
+		return
 	}
-	copy := *client
-	copy.CheckRedirect = func(*http.Request, []*http.Request) error {
+	if transport, ok := m.http.Transport.(*http.Transport); ok {
+		transport.CloseIdleConnections()
+	}
+}
+
+func newTokenHTTPClient(src *http.Client, insecure bool) *http.Client {
+	out := &http.Client{}
+	if src != nil {
+		*out = *src
+	}
+	out.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return errors.New("token endpoint redirects are disabled")
 	}
-	return &HTTPMinter{cfg: cfg, clock: time.Now, http: &copy}, nil
+	var transport *http.Transport
+	if src != nil {
+		if current, ok := src.Transport.(*http.Transport); ok && current != nil {
+			transport = current.Clone()
+		}
+	}
+	if transport == nil {
+		if current, ok := http.DefaultTransport.(*http.Transport); ok && current != nil {
+			transport = current.Clone()
+		} else {
+			transport = &http.Transport{}
+		}
+	}
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if transport.TLSClientConfig != nil {
+		tlsCfg = transport.TLSClientConfig.Clone()
+	}
+	tlsCfg.InsecureSkipVerify = insecure
+	transport.TLSClientConfig = tlsCfg
+	out.Transport = transport
+	return out
 }
 
 // Mint parses the current key and creates fresh claims for every exchange.
