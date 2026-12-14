@@ -12,8 +12,10 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tokenregistry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const contract = "openshell.credentials.contract"
@@ -41,6 +43,9 @@ type Options struct {
 	// mappings. When it returns false the workspace is unconstrained beyond
 	// AllowedPrefixes.
 	WorkspacePrefixes func(workspace string) ([]backend.Prefix, bool)
+	// MemoryTokens contains only explicitly registered private_key_jwt bindings.
+	// Ordinary references continue through the configured resolver.
+	MemoryTokens *tokenregistry.Registry
 }
 
 type Driver struct {
@@ -307,6 +312,21 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			if err != nil {
 				return nil, err
 			}
+			if d.options.MemoryTokens != nil {
+				memory, matched, err := d.options.MemoryTokens.Lookup(ctx, tokenregistry.Owner{
+					Workspace: q.owner.Workspace, ProviderID: q.owner.ProviderID,
+					Provider: q.owner.Provider, CredentialKey: q.owner.CredentialKey,
+				}, value)
+				if matched {
+					if err != nil {
+						return nil, memoryTokenError(err)
+					}
+					c.Value = memory.Token
+					c.ExpirationTime = timestamppb.New(memory.ExpiresAt)
+					result.Credentials[i] = c
+					continue
+				}
+			}
 			b := batches[q.owner.Workspace]
 			if b == nil {
 				b = &referenceBatch{}
@@ -331,6 +351,17 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		}
 	}
 	return result, nil
+}
+
+func memoryTokenError(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, "memory credential request canceled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return status.Error(codes.DeadlineExceeded, "memory credential request timed out")
+	default:
+		return status.Error(codes.Unavailable, "private_key_jwt memory credential unavailable")
+	}
 }
 
 func rpcError(err error) error {

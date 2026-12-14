@@ -3,14 +3,12 @@ vault:
   allowedPrefixes:
     - mount: secret
       prefix: keys/
-  writeAllowedPrefixes:
-    - mount: secret
-      prefix: tokens/
   auth:
     role: credential-bridge
 
 storage:
-  allowManaged: false
+  # Legacy managed credentials may coexist; privatejwt tokens stay in memory.
+  allowManaged: true
   encryption:
     existingSecret: privatejwt-bridge-kek
 
