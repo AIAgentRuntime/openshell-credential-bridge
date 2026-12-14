@@ -109,7 +109,9 @@ and profile credential. OAuth and Vault values live only in the complete profile
 entry; annotations carry no hcv locator, PEM, token, or bearer value.
 
 `privateKeyRef` is read through the selected authorized source at the profile's
-`sourcePollInterval`. `accessTokenRef` must be driver-readable and provisioned as
+`sourcePollInterval`. Helm `privateKeyJWT.providerPollInterval` (default `60s`) is
+the global Gateway `ListProviders` discovery interval; it is not a token TTL and is
+not `sourcePollInterval`. `accessTokenRef` must be driver-readable and provisioned as
 the provider's stable hcv binding before the controller starts; it is not rewritten
 by Bridge. On a cache miss or after restart, the registry refreshes the token
 synchronously; if no binding is registered, normal hcv resolution remains the

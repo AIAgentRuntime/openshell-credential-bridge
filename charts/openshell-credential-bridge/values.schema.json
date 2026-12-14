@@ -176,6 +176,7 @@
       "properties": {
         "gatewayCredentialDriver": { "type": "string" },
         "gatewayCredentialRuntime": { "type": "boolean" },
+        "providerPollInterval": { "type": "string" },
         "profiles": {
           "type": "array",
           "items": {

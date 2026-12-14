@@ -12,6 +12,10 @@ not an announcement of a published release.
 - Optional PostgreSQL ObjectStore backend with explicit initialization and Secret-file DSN configuration; SQLite remains the default and no data migration is performed.
 - Gateway-discovered `private_key_jwt` profiles with explicit Vault or mounted-file private-key sources, owner-bound in-memory token registration, RS256 exchange, stable hcv credential bindings, CAS generation publication, random non-secret delivery generations, no-receipt pending retry, and secret-safe lifecycle telemetry.
 
+### Fixed
+
+- Helm now exposes and renders `privateKeyJWT.providerPollInterval` (default `60s`) as the global Gateway provider-discovery interval. It remains distinct from token TTL and per-profile `sourcePollInterval`; duration range checks stay in Go configuration validation.
+
 ### Changed
 
 - Gateway client mTLS no longer treats subject `OU=operator` as a local Bridge admission check. Bridge loads the configured client certificate, keeps TLS validation, and never sends a bearer token; Gateway authentication still decides workspace access. Operator `OU=operator` remains a Gateway-side identity example when operator authentication is enabled.

@@ -96,6 +96,9 @@ privateKeyJWT:
   gatewayCredentialDriver: ""
   # -- Explicit deployment declaration; v0.1.11 has no capability query.
   gatewayCredentialRuntime: false
+  # -- Global ListProviders discovery interval across all workspaces.
+  # -- This is not a token TTL and is distinct from per-profile sourcePollInterval.
+  providerPollInterval: 60s
   # -- Each profile is one complete, independent private_key_jwt parameter set.
   # -- Provider.type selects profileID exactly; profiles never inherit OAuth or
   # -- Vault fields from Gateway/global defaults. Both source modes poll/fingerprint

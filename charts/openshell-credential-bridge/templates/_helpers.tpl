@@ -143,6 +143,7 @@ gateway:
 privateKeyJWT:
   gatewayCredentialDriver: {{ .Values.privateKeyJWT.gatewayCredentialDriver | quote }}
   gatewayCredentialRuntime: {{ .Values.privateKeyJWT.gatewayCredentialRuntime }}
+  providerPollInterval: {{ .Values.privateKeyJWT.providerPollInterval | quote }}
   profiles:
     {{- toYaml .Values.privateKeyJWT.profiles | nindent 4 }}
 {{- end }}
