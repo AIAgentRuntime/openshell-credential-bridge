@@ -6,9 +6,9 @@ Strategic-merge patches consumed by the Gateway chart's post-renderer.
 {{- /* helm evaluates every ternary branch eagerly, so guard the include instead. */ -}}
 {{- $caName := "" }}
 {{- if $vaultReader }}{{- $caName = include "bridge.caConfigMapName" . }}{{- end }}
-{{- $privateJWT := gt (len .Values.privateKeyJWT.profiles) 0 }}
+{{- $privateJWT := .Values.privateKeyJWT.enabled }}
 {{- if $privateJWT }}
-{{- if not .Values.gatewayClient.existingSecret }}{{ fail "gatewayClient.existingSecret is required when privateKeyJWT.profiles is enabled" }}{{ end }}
+{{- if not .Values.gatewayClient.existingSecret }}{{ fail "gatewayClient.existingSecret is required when privateKeyJWT.enabled is true" }}{{ end }}
 {{- if not .Values.gateway.fsGroup }}{{ fail "gateway.fsGroup is required with gatewayClient.existingSecret" }}{{ end }}
 {{- if and .Values.gatewayClient.serverCA.existingSecret .Values.gatewayClient.serverCA.existingConfigMap }}{{ fail "gatewayClient.serverCA.existingSecret and existingConfigMap are mutually exclusive" }}{{ end }}
 {{- end }}

@@ -17,7 +17,6 @@ import (
 	"unicode"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -44,30 +43,14 @@ type GatewayClientConfig struct {
 	Timeout        time.Duration `yaml:"timeout"`
 }
 
-// PrivateKeyJWTConfig contains reusable profile templates and global discovery
-// timing. It never contains workspace or provider-instance identity.
+// PrivateKeyJWTConfig enables Gateway-discovered private_key_jwt refresh.
+// Refresh parameters come from dynamic ProviderProfile annotations, not a
+// deployment profile whitelist.
 type PrivateKeyJWTConfig struct {
-	Profiles                 []PrivateKeyJWTProfile `yaml:"profiles"`
-	ProviderPollInterval     time.Duration          `yaml:"providerPollInterval"`
-	GatewayCredentialDriver  string                 `yaml:"gatewayCredentialDriver"`
-	GatewayCredentialRuntime bool                   `yaml:"gatewayCredentialRuntime"`
-}
-
-type PrivateKeyJWTProfile struct {
-	ProfileID          string        `yaml:"profileID"`
-	RegistrationID     string        `yaml:"registrationID"`
-	Source             string        `yaml:"source"`
-	PrivateKeyRef      string        `yaml:"privateKeyRef"`
-	TokenEndpoint      string        `yaml:"tokenEndpoint"`
-	ClientID           string        `yaml:"clientID"`
-	Audience           string        `yaml:"audience"`
-	Scopes             []string      `yaml:"scopes"`
-	CredentialKey      string        `yaml:"credentialKey"`
-	AccessTokenRef     string        `yaml:"accessTokenRef"`
-	AssertionTTL       time.Duration `yaml:"assertionTTL"`
-	RefreshBefore      time.Duration `yaml:"refreshBefore"`
-	SourcePollInterval time.Duration `yaml:"sourcePollInterval"`
-	TokenTimeout       time.Duration `yaml:"tokenTimeout"`
+	Enabled                  bool          `yaml:"enabled"`
+	ProviderPollInterval     time.Duration `yaml:"providerPollInterval"`
+	GatewayCredentialDriver  string        `yaml:"gatewayCredentialDriver"`
+	GatewayCredentialRuntime bool          `yaml:"gatewayCredentialRuntime"`
 }
 
 type Reader struct {
@@ -288,64 +271,16 @@ func (c Config) Validate() error {
 }
 
 func (c Config) validatePrivateKeyJWTBoundary() error {
-	if len(c.PrivateKeyJWT.Profiles) == 0 {
-		if c.PrivateKeyJWT.GatewayCredentialDriver != "" || c.PrivateKeyJWT.GatewayCredentialRuntime {
-			return errors.New("gateway credential runtime settings require privateKeyJWT profiles")
-		}
+	if !c.PrivateKeyJWT.Enabled {
 		return nil
 	}
 	if c.PrivateKeyJWT.GatewayCredentialDriver != "credential-bridge" || !c.PrivateKeyJWT.GatewayCredentialRuntime {
-		return errors.New("privateKeyJWT requires gatewayCredentialDriver=credential-bridge and gatewayCredentialRuntime=true")
+		return errors.New("privateKeyJWT.enabled requires gatewayCredentialDriver=credential-bridge and gatewayCredentialRuntime=true")
 	}
 	if err := c.Gateway.Validate(); err != nil {
 		return fmt.Errorf("gateway: %w", err)
 	}
-	outputReferences := make(map[string]string, len(c.PrivateKeyJWT.Profiles))
-	for i, registration := range c.PrivateKeyJWT.Profiles {
-		privateKey, _ := hcv.ParseReference(registration.PrivateKeyRef)
-		if registration.Source != c.Reader.Backend {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].source %q must match reader.backend %q", i, registration.Source, c.Reader.Backend)
-		}
-		if registration.Source == "files" && !fileMappingExists(c.Reader.Files, privateKey) {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].privateKeyRef is not mapped by reader.files", i)
-		}
-		if registration.Source == "vault" {
-			if _, err := hcv.AuthorizeReference(registration.PrivateKeyRef, "", c.Vault.AllowedPrefixes, nil); err != nil {
-				return fmt.Errorf("privateKeyJWT.profiles[%d].privateKeyRef is not read-allowed", i)
-			}
-		}
-		accessToken, err := hcv.AuthorizeReference(registration.AccessTokenRef, "", c.Vault.AllowedPrefixes, nil)
-		if err != nil {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].accessTokenRef is not read-allowed", i)
-		}
-		if c.Reader.Backend == "files" && !fileMappingExists(c.Reader.Files, accessToken) {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].accessTokenRef is not mapped by reader.files", i)
-		}
-		if _, exists := outputReferences[referenceIdentity(accessToken)]; exists {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].accessTokenRef is shared across profiles", i)
-		}
-		outputReferences[referenceIdentity(accessToken)] = registration.ProfileID
-		if privateKey.Mount == accessToken.Mount && privateKey.Path == accessToken.Path && privateKey.Key == accessToken.Key {
-			return fmt.Errorf("privateKeyJWT.profiles[%d] input and output references must differ", i)
-		}
-		if privateKey.Key == accessToken.Key {
-			return fmt.Errorf("privateKeyJWT.profiles[%d] input and output fields must differ", i)
-		}
-	}
 	return nil
-}
-
-func referenceIdentity(ref backend.Reference) string {
-	return ref.Mount + "\x00" + ref.Path + "\x00" + ref.Key
-}
-
-func fileMappingExists(files FilesReader, ref backend.Reference) bool {
-	for _, mapping := range files.Mappings {
-		if mapping.Mount == ref.Mount && mapping.Path == ref.Path && mapping.Key == ref.Key {
-			return true
-		}
-	}
-	return false
 }
 
 func (f FilesReader) Validate() error {
@@ -490,110 +425,22 @@ func (v Vault) Validate() error {
 }
 
 const (
-	defaultPrivateJWTAssertionTTL       = 120 * time.Second
-	defaultPrivateJWTRefreshBefore      = 60 * time.Second
-	defaultPrivateJWTSourcePollInterval = 60 * time.Second
-	defaultPrivateJWTTokenTimeout       = 5 * time.Second
-	defaultPrivateJWTProviderPoll       = 60 * time.Second
-	defaultPrivateKeyJWTGatewayTimeout  = 5 * time.Second
-	maxPrivateKeyJWTRegistrations       = 128
+	defaultPrivateJWTProviderPoll      = 60 * time.Second
+	defaultPrivateKeyJWTGatewayTimeout = 5 * time.Second
 )
 
 func (c *PrivateKeyJWTConfig) applyDefaults() {
 	if c.ProviderPollInterval == 0 {
 		c.ProviderPollInterval = defaultPrivateJWTProviderPoll
 	}
-	for i := range c.Profiles {
-		if c.Profiles[i].AssertionTTL == 0 {
-			c.Profiles[i].AssertionTTL = defaultPrivateJWTAssertionTTL
-		}
-		if c.Profiles[i].RefreshBefore == 0 {
-			c.Profiles[i].RefreshBefore = defaultPrivateJWTRefreshBefore
-		}
-		if c.Profiles[i].SourcePollInterval == 0 {
-			c.Profiles[i].SourcePollInterval = defaultPrivateJWTSourcePollInterval
-		}
-		if c.Profiles[i].TokenTimeout == 0 {
-			c.Profiles[i].TokenTimeout = defaultPrivateJWTTokenTimeout
-		}
-	}
 }
 
 func (c PrivateKeyJWTConfig) Validate() error {
-	if len(c.Profiles) > maxPrivateKeyJWTRegistrations {
-		return errors.New("privateKeyJWT.profiles has too many entries")
+	if !c.Enabled {
+		return nil
 	}
 	if c.ProviderPollInterval < time.Second || c.ProviderPollInterval > 24*time.Hour {
 		return errors.New("privateKeyJWT.providerPollInterval must be between 1s and 24h")
-	}
-	seenProfiles := make(map[string]struct{}, len(c.Profiles))
-	for i, registration := range c.Profiles {
-		if registration.Source != "vault" && registration.Source != "files" {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].source must be vault or files", i)
-		}
-		if !validIdentity(registration.ProfileID) {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].profileID is invalid", i)
-		}
-		if !validIdentity(registration.RegistrationID) {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].registrationID is invalid", i)
-		}
-		if _, exists := seenProfiles[registration.ProfileID]; exists {
-			return fmt.Errorf("privateKeyJWT profileID %q is duplicated", registration.ProfileID)
-		}
-		seenProfiles[registration.ProfileID] = struct{}{}
-		if _, err := hcv.ParseReference(registration.PrivateKeyRef); err != nil {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].privateKeyRef is invalid", i)
-		}
-		if _, err := hcv.ParseReference(registration.AccessTokenRef); err != nil {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].accessTokenRef is invalid", i)
-		}
-		if err := validatePrivateJWTRegistration(registration); err != nil {
-			return fmt.Errorf("privateKeyJWT.profiles[%d]: %w", i, err)
-		}
-	}
-	return nil
-}
-
-func validatePrivateJWTRegistration(registration PrivateKeyJWTProfile) error {
-	if !validHTTPSURL(registration.TokenEndpoint) {
-		return errors.New("tokenEndpoint must be an https URL without credentials, query, fragment or whitespace")
-	}
-	if registration.ClientID == "" || len(registration.ClientID) > 512 || strings.ContainsFunc(registration.ClientID, unicode.IsControl) {
-		return errors.New("clientID is required and invalid")
-	}
-	if registration.Audience == "" {
-		return errors.New("audience is required")
-	}
-	if !validHTTPSURL(registration.Audience) {
-		return errors.New("audience must be an https URL without credentials, query, fragment or whitespace")
-	}
-	if registration.CredentialKey == "" || len(registration.CredentialKey) > 256 || strings.ContainsFunc(registration.CredentialKey, unicode.IsControl) {
-		return errors.New("credentialKey is required and invalid")
-	}
-	if len(registration.Scopes) > 64 {
-		return errors.New("scopes has too many entries")
-	}
-	var scopeBytes int
-	for _, scope := range registration.Scopes {
-		if scope == "" || strings.TrimSpace(scope) != scope || strings.ContainsFunc(scope, unicode.IsControl) {
-			return errors.New("scopes must contain nonempty values without whitespace or control characters")
-		}
-		scopeBytes += len(scope)
-	}
-	if scopeBytes > 4096 {
-		return errors.New("scopes are too long")
-	}
-	if registration.AssertionTTL < 30*time.Second || registration.AssertionTTL > 10*time.Minute {
-		return errors.New("assertionTTL must be between 30s and 10m")
-	}
-	if registration.RefreshBefore < time.Second || registration.RefreshBefore > 24*time.Hour {
-		return errors.New("refreshBefore must be between 1s and 24h")
-	}
-	if registration.SourcePollInterval < time.Second || registration.SourcePollInterval > 24*time.Hour {
-		return errors.New("sourcePollInterval must be between 1s and 24h")
-	}
-	if registration.TokenTimeout < 100*time.Millisecond || registration.TokenTimeout > 30*time.Second {
-		return errors.New("tokenTimeout must be between 100ms and 30s")
 	}
 	return nil
 }

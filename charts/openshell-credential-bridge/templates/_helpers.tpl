@@ -121,9 +121,9 @@ server:
 cache:
   ttl: {{ .Values.cache.ttl | quote }}
   maxEntries: {{ .Values.cache.maxEntries }}
-{{- if .Values.privateKeyJWT.profiles }}
+{{- if .Values.privateKeyJWT.enabled }}
 {{- if not .Values.gatewayClient.existingSecret }}
-{{- fail "gatewayClient.existingSecret is required when privateKeyJWT.profiles is enabled" }}
+{{- fail "gatewayClient.existingSecret is required when privateKeyJWT.enabled is true" }}
 {{- end }}
 {{- if not .Values.gateway.fsGroup }}
 {{- fail "gateway.fsGroup is required with gatewayClient.existingSecret so the nonroot Bridge can read 0440 TLS files" }}
@@ -141,11 +141,10 @@ gateway:
   serverName: {{ .Values.gatewayClient.serverName | quote }}
   timeout: {{ .Values.gatewayClient.timeout | quote }}
 privateKeyJWT:
+  enabled: true
   gatewayCredentialDriver: {{ .Values.privateKeyJWT.gatewayCredentialDriver | quote }}
   gatewayCredentialRuntime: {{ .Values.privateKeyJWT.gatewayCredentialRuntime }}
   providerPollInterval: {{ .Values.privateKeyJWT.providerPollInterval | quote }}
-  profiles:
-    {{- toYaml .Values.privateKeyJWT.profiles | nindent 4 }}
 {{- end }}
 storage:
   # The store is the source of truth for the Identity Manager across restarts

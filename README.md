@@ -47,14 +47,12 @@ tokens, assertions, PEMs, and refresh state in process memory. Ordinary managed
 credential storage remains an independent setting: `storage.allowManaged` may be
 `true` for existing credential workflows without persisting privatejwt tokens.
 
-Each `profiles[]` entry is a complete independent parameter set selected by exact
-`Provider.type`/`profileID` matching. It contains the private-key source, OAuth
-exchange settings, refresh settings, and stable `accessTokenRef`; no profile
-inherits OAuth or Vault fields from another profile or Gateway defaults. `vault`
-uses the authorized Vault reader; `files` requires exact `reader.files.mappings`
-for the private-key input. The access-token reference is an existing, driver-owned
-hcv binding used as the in-memory registry identity; profiles may not share one
-reference.
+Set `privateKeyJWT.enabled: true` to discover refresh contracts from ProviderProfile
+annotations. Bridge does not take a deployment profile whitelist. `Provider.type` is
+the OpenShell profile ID. Profile administrators own `token_endpoint` and the other
+non-secret parameters; Bridge trusts that configuration and does not add an IdP host
+allowlist. Private keys are read through existing Vault prefixes or exact file
+mappings. Tokens and PEMs stay in process memory.
 
 ```yaml
 vault:
@@ -69,23 +67,9 @@ gateway:
   serverName: openshell-gateway
   timeout: 5s
 privateKeyJWT:
+  enabled: true
   gatewayCredentialDriver: credential-bridge
   gatewayCredentialRuntime: true
-  profiles:
-    - profileID: service-profile
-      registrationID: service-auth
-      source: vault
-      privateKeyRef: hcv:secret/data/keys/service#private_key
-      tokenEndpoint: https://issuer.example.com/token
-      clientID: service-client
-      audience: https://issuer.example.com/token
-      scopes: [service.read]
-      credentialKey: ACCESS_TOKEN
-      accessTokenRef: hcv:secret/data/tokens/service#access_token
-      assertionTTL: 120s
-      refreshBefore: 60s
-      sourcePollInterval: 60s
-      tokenTimeout: 5s
 ```
 
 For the Helm chart, set `gatewayClient.existingSecret` to a dedicated Secret with
@@ -102,18 +86,15 @@ is still decided by the live Gateway authentication configuration; an ordinary
 user certificate is not guaranteed to be authorized. If Gateway operator
 authentication is enabled, the Gateway server still requires `OU=operator`.
 
-The reusable ProviderProfile opts in through non-secret management annotations under
-`openshell.ai/credential-bridge/v1/`: `registration_id` and the unique static
-`credential_key`. They must map exactly to the configured `profileID`/`registrationID`
-and profile credential. OAuth and Vault values live only in the complete profile
-entry; annotations carry no hcv locator, PEM, token, or bearer value.
+A ProviderProfile opts in with `openshell.ai/credential-bridge/v1/kind: private_jwt_refresh`
+and the non-secret fields `credential_key`, `private_key_ref`, `access_token_ref`,
+`token_endpoint`, and `client_id`. Audience defaults to the token endpoint. Unrelated
+annotations are ignored. Annotations must not contain PEMs, tokens, or bearer values.
+See `charts/openshell-credential-bridge/examples/privatejwt-profile.yaml`.
 
-`privateKeyRef` is read through the selected authorized source at the profile's
-`sourcePollInterval`. Helm `privateKeyJWT.providerPollInterval` (default `60s`) is
-the global Gateway `ListProviders` discovery interval; it is not a token TTL and is
-not `sourcePollInterval`. `accessTokenRef` must be driver-readable and provisioned as
-the provider's stable hcv binding before the controller starts; it is not rewritten
-by Bridge. On a cache miss or after restart, the registry refreshes the token
+Helm `privateKeyJWT.providerPollInterval` (default `60s`) is the global Gateway
+`ListProviders` discovery interval. `access_token_ref` is the stable hcv identity for
+the in-memory registry; Bridge does not rewrite it. On a cache miss or after restart, the registry refreshes the token
 synchronously; if no binding is registered, normal hcv resolution remains the
 fallback. Each changed token is held transiently, installed in the owner-bound
 in-memory registry, and published through CAS `UpdateProvider` using only expiry
@@ -262,7 +243,7 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | `server.adminAddress` | Optional HTTP listener for the tenant-mapping management API (see [Tenant mappings](#tenant-mappings-runtime-api)). Empty disables it. |
 | `server.logLevel` | `debug`, `info` (default), `warn`, or `error`. Override for one run with `--log-level debug`. Helm uses `driver.logLevel`. |
 | `gateway.*` | Local Gateway sidecar control-plane connection rendered by the raw config. Helm users configure `gatewayClient.existingSecret` and `gateway.fsGroup`; the chart mounts client TLS only into Bridge. Bridge presents the selected client certificate over mTLS and never sends a bearer token, server private key, or CA signing key. Gateway, not Bridge, decides whether that identity is authorized. |
-| `privateKeyJWT.*` | Optional profile controller. Each `profiles[]` entry is complete and independent, selected by exact Provider.type/profileID mapping. Requires the external credential-bridge UDS driver, Gateway CredentialRuntime, canonical input/output hcv refs, and a readable provider-owned output binding. `storage.allowManaged` remains independent. The driver socket and probes do not wait for Gateway to listen; discovery reconnects in the background and polls all workspaces through `ListProviders`. |
+| `privateKeyJWT.*` | Optional discovered refresh controller. `enabled` starts all-workspace discovery; contracts come from ProviderProfile annotations rather than a deployment whitelist. Requires the external credential-bridge UDS driver and Gateway CredentialRuntime. `storage.allowManaged` remains independent. |
 
 The Vault role needs KV v2 `read` on every selected input and stable output binding listed by `vault.allowedPrefixes`. Privatejwt does not write output fields or require a Vault write allowlist. In `files` mode, map the private-key input; an output mapping is optional fallback configuration, not a Bridge write target. It needs no list or watch privileges. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).
 

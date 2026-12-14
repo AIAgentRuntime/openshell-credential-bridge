@@ -47,20 +47,6 @@ gatewayClient:
   timeout: 5s
 
 privateKeyJWT:
+  enabled: true
   gatewayCredentialDriver: credential-bridge
   gatewayCredentialRuntime: true
-  profiles:
-    - profileID: service-profile
-      registrationID: service-auth
-      source: files
-      privateKeyRef: hcv:secret/data/keys/service#private_key
-      tokenEndpoint: https://issuer.example.com/token
-      clientID: service-client
-      audience: https://issuer.example.com/token
-      scopes: [service.read]
-      credentialKey: ACCESS_TOKEN
-      accessTokenRef: hcv:secret/data/tokens/service#access_token
-      assertionTTL: 120s
-      refreshBefore: 60s
-      sourcePollInterval: 60s
-      tokenTimeout: 5s

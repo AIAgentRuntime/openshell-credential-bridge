@@ -93,37 +93,15 @@ gatewayClient:
   timeout: 5s
 
 privateKeyJWT:
+  # -- Enable Gateway-discovered private_key_jwt refresh. Parameters come from
+  # -- ProviderProfile annotations, not a deployment profile whitelist.
+  enabled: false
   # -- Set only when the Gateway uses the external credential-bridge UDS driver.
   gatewayCredentialDriver: ""
   # -- Explicit deployment declaration; v0.1.11 has no capability query.
   gatewayCredentialRuntime: false
   # -- Global ListProviders discovery interval across all workspaces.
-  # -- This is not a token TTL and is distinct from per-profile sourcePollInterval.
   providerPollInterval: 60s
-  # -- Each profile is one complete, independent private_key_jwt parameter set.
-  # -- Provider.type selects profileID exactly; profiles never inherit OAuth or
-  # -- Vault fields from Gateway/global defaults. Both source modes poll/fingerprint
-  # -- the private key; access-token values remain process-local in the registry.
-  # -- Output refs must be driver-readable as stable hcv identities; files mode
-  # -- requires a mounted mapping only for ordinary fallback resolution.
-  profiles: []
-  # Example:
-  # profiles:
-  #   - profileID: service-profile
-  #     registrationID: service-auth
-  #     source: vault
-  #     privateKeyRef: hcv:secret/data/keys/service#private_key
-  #     tokenEndpoint: https://issuer.example.com/token
-  #     clientID: service-client
-  #     audience: https://issuer.example.com/token
-  #     scopes: [service.read]
-  #     credentialKey: ACCESS_TOKEN
-  #     accessTokenRef: hcv:secret/data/tokens/service#access_token
-  #     assertionTTL: 120s
-  #     refreshBefore: 60s
-  #     sourcePollInterval: 60s
-  #     tokenTimeout: 5s
-  # For source=files, privateKeyRef must exactly match reader.files.mappings.
 
 storage:
   # -- sqlite (default) or postgres. Switching backend does not migrate data.

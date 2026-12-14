@@ -1,0 +1,15 @@
+# Example OpenShell ProviderProfile annotations for Bridge private_key_jwt.
+# Profile administrators control token_endpoint and related non-secret parameters.
+# Tokens and PEMs stay out of annotations; Bridge reads hcv: references through
+# existing Vault allowlists or exact file mappings.
+#
+#   openshell.ai/credential-bridge/v1/kind: private_jwt_refresh
+#   openshell.ai/credential-bridge/v1/credential_key: ACCESS_TOKEN
+#   openshell.ai/credential-bridge/v1/private_key_ref: hcv:secret/data/keys/service#private_key
+#   openshell.ai/credential-bridge/v1/access_token_ref: hcv:secret/data/tokens/service#access_token
+#   openshell.ai/credential-bridge/v1/token_endpoint: https://issuer.example.com/token
+#   openshell.ai/credential-bridge/v1/client_id: service-client
+# Optional: audience (defaults to token_endpoint), scope, assertion_ttl,
+# refresh_before, source_poll_interval, token_timeout, source (vault|files).
+# Unrelated annotations are ignored. Provider.type remains the OpenShell profile ID.
+# The mapped credential must be static (no Gateway refresh or token grant).

@@ -19,7 +19,7 @@ unmodified OpenShell v0.1.11 Gateway chart.
   or your secret-management system. The mounted bytes, not Kubernetes' YAML
   representation, must be raw. Do not use `--from-literal`, hex, base64 text,
   a trailing newline, or Helm values for key material.
-- When private_key_jwt profiles are enabled, provision a client TLS Secret and
+- When `privateKeyJWT.enabled` is true, provision a client TLS Secret and
   set `gatewayClient.existingSecret`. It must contain the standard `tls.crt` and
   `tls.key` keys (or configure key overrides). In same-CA mode, it must also
   contain `ca.crt`; when `gatewayClient.serverCA` points to a Secret or ConfigMap,
@@ -247,7 +247,7 @@ migration utility, and MySQL remains deferred.
 | `storage.persistence.storageClass`, `size`, `accessModes` | For the chart-created PVC: StorageClass (empty = cluster default, `-` = `storageClassName: ""`), capacity (default `1Gi`) and access modes (default `ReadWriteOnce`). The PVC is annotated `helm.sh/resource-policy: keep`, so `helm uninstall` never deletes the encrypted database; its StorageClass and size cannot be changed by upgrading the release. |
 | `storage.encryption.existingSecret`, `secretKey`, `kekId` | Existing KEK Secret, binary data item (default `kek`), and key ID (default `v1`). |
 | `gatewayClient.serverCA.existingSecret`, `existingConfigMap`, `key` | Optional independent Gateway server trust CA. If omitted, the client Secret `ca.crt` is used only in same-CA mode; do not use a client CA as server trust when the chains differ. |
-| `privateKeyJWT.gatewayCredentialDriver`, `gatewayCredentialRuntime`, `providerPollInterval`, `profiles` | Reusable profile contracts and explicit external credential-driver prerequisites. `providerPollInterval` (default `60s`) is the global `ListProviders` discovery interval, not a token TTL and not per-profile `sourcePollInterval`. Provider discovery is dynamic across all Gateway workspaces; profiles contain no workspace list or Gateway credentials. |
+| `privateKeyJWT.enabled`, `gatewayCredentialDriver`, `gatewayCredentialRuntime`, `providerPollInterval` | Enable Gateway-discovered private_key_jwt refresh. Contracts come from ProviderProfile annotations (`kind=private_jwt_refresh`); there is no deployment profile whitelist. `providerPollInterval` (default `60s`) is the global `ListProviders` interval. |
 | `driver.image.repository`, `driver.image.tag` | Defaults to Docker Hub and the chart `appVersion`. To pin a digest, set `tag` to `<version>@sha256:<digest>`. |
 | `driver.metricsAddress`, `driver.resources` | Private metrics listener (default `127.0.0.1:9091`; empty disables) and resource settings. |
 | `gateway.workloadName`, `gateway.containerName`, `gateway.fsGroup` | Patch target and Pod group override. `fsGroup` is required with private_key_jwt so the nonroot Bridge can read the `0440` Secret files. |

@@ -325,19 +325,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	})
 
 	var privateController *privatejwt.Controller
-	if len(cfg.PrivateKeyJWT.Profiles) != 0 {
-		registrations := make([]privatejwt.Registration, 0, len(cfg.PrivateKeyJWT.Profiles))
-		for _, registration := range cfg.PrivateKeyJWT.Profiles {
-			registrations = append(registrations, privatejwt.Registration{
-				ProfileID: registration.ProfileID, ID: registration.RegistrationID,
-				SourceMode: registration.Source, PrivateKeyRef: registration.PrivateKeyRef,
-				TokenEndpoint: registration.TokenEndpoint, ClientID: registration.ClientID,
-				Audience: registration.Audience, Scope: strings.Join(registration.Scopes, " "),
-				CredentialKey: registration.CredentialKey, AccessTokenRef: registration.AccessTokenRef,
-				AssertionTTL: registration.AssertionTTL, RefreshBefore: registration.RefreshBefore,
-				SourcePollInterval: registration.SourcePollInterval, TokenTimeout: registration.TokenTimeout,
-			})
-		}
+	if cfg.PrivateKeyJWT.Enabled {
 		client, err := gateway.Dial(ctx, gateway.Config{
 			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
 			ClientCertFile: cfg.Gateway.ClientCertFile, ClientKeyFile: cfg.Gateway.ClientKeyFile,
@@ -351,10 +339,10 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		for _, mapping := range cfg.Reader.Files.Mappings {
 			fileReferences[backend.Reference{Mount: mapping.Mount, Path: mapping.Path, Key: mapping.Key}] = struct{}{}
 		}
-		privateController, err = privatejwt.NewControllerWithGateway(registrations, client, cfg.PrivateKeyJWT.ProviderPollInterval,
+		privateController, err = privatejwt.NewControllerWithGateway(client, cfg.PrivateKeyJWT.ProviderPollInterval,
 			privateJWTReader{defaultResolver: resolver, resolvers: workspaceResolvers,
 				allowedPrefixes: cfg.Vault.AllowedPrefixes, workspacePrefixes: workspacePrefixes,
-				fileReferences: fileReferences}, logger, observer, memoryTokens)
+				fileReferences: fileReferences}, cfg.Reader.Backend, logger, observer, memoryTokens)
 		if err != nil {
 			return fmt.Errorf("private_key_jwt controller setup failed: %w", err)
 		}

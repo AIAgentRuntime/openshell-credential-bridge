@@ -34,7 +34,7 @@
     {
       "if": {
         "required": ["privateKeyJWT"],
-        "properties": { "privateKeyJWT": { "required": ["profiles"], "properties": { "profiles": { "minItems": 1 } } } }
+        "properties": { "privateKeyJWT": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } }
       },
       "then": {
         "properties": {
@@ -174,33 +174,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "enabled": { "type": "boolean" },
         "gatewayCredentialDriver": { "type": "string" },
         "gatewayCredentialRuntime": { "type": "boolean" },
-        "providerPollInterval": { "type": "string" },
-        "profiles": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["profileID", "registrationID", "source", "privateKeyRef", "tokenEndpoint", "clientID", "audience", "credentialKey", "accessTokenRef"],
-            "properties": {
-              "profileID": { "type": "string", "minLength": 1 },
-              "registrationID": { "type": "string", "minLength": 1 },
-              "source": { "type": "string", "enum": ["vault", "files"] },
-              "privateKeyRef": { "type": "string", "minLength": 1 },
-              "tokenEndpoint": { "type": "string", "minLength": 1 },
-              "clientID": { "type": "string", "minLength": 1 },
-              "audience": { "type": "string", "minLength": 1 },
-              "scopes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-              "credentialKey": { "type": "string", "minLength": 1 },
-              "accessTokenRef": { "type": "string", "minLength": 1 },
-              "assertionTTL": { "type": "string" },
-              "refreshBefore": { "type": "string" },
-              "sourcePollInterval": { "type": "string" },
-              "tokenTimeout": { "type": "string" }
-            }
-          }
-        }
+        "providerPollInterval": { "type": "string" }
       }
     },
     "cache": {

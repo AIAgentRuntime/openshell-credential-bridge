@@ -121,23 +121,10 @@ gateway:
   serverName: openshell-gateway
   timeout: 100ms
 privateKeyJWT:
+  enabled: true
   gatewayCredentialDriver: credential-bridge
   gatewayCredentialRuntime: true
   providerPollInterval: 1h
-  profiles:
-    - profileID: profile
-      registrationID: service-auth
-      source: files
-      privateKeyRef: hcv:secret/data/keys/service#private_key
-      tokenEndpoint: https://issuer.example.com/token
-      clientID: service-client
-      audience: https://issuer.example.com/token
-      credentialKey: ACCESS_TOKEN
-      accessTokenRef: hcv:secret/data/tokens/service#access_token
-      assertionTTL: 120s
-      refreshBefore: 60s
-      sourcePollInterval: 60s
-      tokenTimeout: 5s
 `, dir, mappedKey, mappedToken, filepath.Join(dir, "driver.sock"), filepath.Join(dir, "db"), kek, caFile, certFile, keyFile)
 	writeFile(t, path, []byte(text))
 	cfg, err := config.Load(path)
