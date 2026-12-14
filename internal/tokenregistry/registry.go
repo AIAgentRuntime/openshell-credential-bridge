@@ -45,6 +45,7 @@ type Registry struct {
 	mu       sync.Mutex
 	bindings map[key]*binding
 	now      func() time.Time
+	waiting  func()
 }
 
 func New() *Registry {
@@ -63,6 +64,7 @@ func (r *Registry) Register(owner Owner, profileID, fingerprint, reference strin
 			return errors.New("memory token binding conflict")
 		}
 		if current.fingerprint != fingerprint {
+			closeWaitLocked(current)
 			delete(r.bindings, k)
 			r.bindings[k] = &binding{profileID: profileID, fingerprint: fingerprint, refresh: refresh, wait: make(chan struct{})}
 			return nil
@@ -79,8 +81,20 @@ func (r *Registry) Unregister(owner Owner, reference string) {
 		return
 	}
 	r.mu.Lock()
-	delete(r.bindings, key{Owner: owner, Reference: reference})
+	k := key{Owner: owner, Reference: reference}
+	if current := r.bindings[k]; current != nil {
+		closeWaitLocked(current)
+		delete(r.bindings, k)
+	}
 	r.mu.Unlock()
+}
+
+func closeWaitLocked(current *binding) {
+	if current == nil || current.wait == nil {
+		return
+	}
+	close(current.wait)
+	current.wait = nil
 }
 
 func (r *Registry) SetForProfile(workspace, profileID, fingerprint, reference, token string, expiresAt time.Time) {
@@ -116,7 +130,14 @@ func (r *Registry) Lookup(ctx context.Context, owner Owner, reference string) (V
 		}
 		if current.refreshing {
 			wait := current.wait
+			waiting := r.waiting
 			r.mu.Unlock()
+			if waiting != nil {
+				waiting()
+			}
+			if wait == nil {
+				continue
+			}
 			select {
 			case <-wait:
 				continue
@@ -134,6 +155,7 @@ func (r *Registry) Lookup(ctx context.Context, owner Owner, reference string) (V
 		r.mu.Lock()
 		current = r.bindings[k]
 		if current != binding {
+			closeWaitLocked(binding)
 			r.mu.Unlock()
 			return Value{}, true, ErrUnavailable
 		}
@@ -143,8 +165,12 @@ func (r *Registry) Lookup(ctx context.Context, owner Owner, reference string) (V
 		} else if err == nil {
 			err = ErrExpired
 		}
-		close(wait)
-		current.wait = make(chan struct{})
+		if current.wait == wait {
+			closeWaitLocked(current)
+		}
+		if current.wait == nil {
+			current.wait = make(chan struct{})
+		}
 		r.mu.Unlock()
 		if err != nil {
 			return Value{}, true, err
@@ -168,5 +194,13 @@ func (r *Registry) Clear() {
 func (r *Registry) SetNowForTest(now func() time.Time) {
 	r.mu.Lock()
 	r.now = now
+	r.mu.Unlock()
+}
+
+// SetWaitingForTest is invoked after a Lookup has observed an in-flight refresh
+// and released the registry mutex, before it blocks on that generation's wait channel.
+func (r *Registry) SetWaitingForTest(waiting func()) {
+	r.mu.Lock()
+	r.waiting = waiting
 	r.mu.Unlock()
 }
