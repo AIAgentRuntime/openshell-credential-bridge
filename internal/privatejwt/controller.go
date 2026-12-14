@@ -96,6 +96,35 @@ func identityKey(workspace string, contract Contract, registration Registration)
 	return outputKey{workspace: workspace, profileID: contract.ProfileID, fingerprint: contract.Fingerprint, reference: registration.AccessTokenRef}
 }
 
+func (c *Controller) registerBindings(key instanceKey, inst instance) error {
+	refresh := func(ctx context.Context) (tokenregistry.Value, error) {
+		return c.ensureToken(ctx, key, false)
+	}
+	for _, envVar := range credentialKeys(inst.contract) {
+		owner := tokenregistry.Owner{Workspace: key.workspace, ProviderID: key.providerID, Provider: inst.target.ProviderName, CredentialKey: envVar}
+		if err := c.tokens.Register(owner, inst.contract.ProfileID, inst.contract.Fingerprint, inst.registration.AccessTokenRef, refresh); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Controller) unregisterBindings(key instanceKey, inst instance) {
+	for _, envVar := range credentialKeys(inst.contract) {
+		c.tokens.Unregister(tokenregistry.Owner{Workspace: key.workspace, ProviderID: key.providerID, Provider: inst.target.ProviderName, CredentialKey: envVar}, inst.registration.AccessTokenRef)
+	}
+}
+
+func credentialKeys(contract Contract) []string {
+	if len(contract.EnvVars) > 0 {
+		return contract.EnvVars
+	}
+	if contract.CredentialKey != "" {
+		return []string{contract.CredentialKey}
+	}
+	return nil
+}
+
 type sharedOutput struct {
 	sourceDigest string
 	tokenDigest  string
@@ -355,7 +384,7 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 	defer lock.Unlock()
 	start := c.now()
 	seen := make(map[instanceKey]struct{})
-	contracts := make(map[string]Contract)
+	contracts := make(map[string][]Contract)
 	registrationContracts := make(map[registrationKey]string)
 	conflicts := make(map[registrationKey]bool)
 	for _, provider := range providers {
@@ -363,44 +392,45 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 		if metadata == nil || metadata.GetId() == "" || metadata.GetWorkspace() != workspace.Name || provider.GetType() == "" {
 			continue
 		}
-		contract, ok := contracts[provider.GetType()]
+		_, ok := contracts[provider.GetType()]
 		if !ok {
 			profile, profileErr := workspace.Gateway.GetProviderProfile(ctx, workspace.Name, provider.GetType())
 			if profileErr != nil {
 				c.event("profile_rejected", workspace.Name, metadata.GetId(), metadata.GetName(), "", provider.GetType(), profileErr, 0)
 				continue
 			}
-			contract, profileErr = ParseContract(profile)
-			if errors.Is(profileErr, ErrNotManaged) {
-				continue
-			}
-			if profileErr != nil {
+			parsed, rejected := ParseContracts(profile)
+			for _, profileErr := range rejected {
 				c.event("profile_rejected", workspace.Name, metadata.GetId(), metadata.GetName(), "", provider.GetType(), profileErr, 0)
+			}
+			if len(parsed) == 0 {
 				continue
 			}
-			if contract.ProfileID != provider.GetType() {
+			if parsed[0].ProfileID != provider.GetType() {
 				c.event("profile_rejected", workspace.Name, metadata.GetId(), metadata.GetName(), "", provider.GetType(), errors.New("provider type does not match returned profile ID"), 0)
 				continue
 			}
-			contracts[provider.GetType()] = contract
+			contracts[provider.GetType()] = parsed
 		}
-		registryKey := registrationKey{profileID: contract.ProfileID, registrationID: contract.ProfileID}
-		registration := registrationFromContract(contract, c.defaultSource)
-		if previous, ok := registrationContracts[registryKey]; ok && previous != contract.Fingerprint {
-			conflicts[registryKey] = true
-			c.removeRegistrationInstances(workspace.Name, registryKey)
-			continue
+		for _, contract := range contracts[provider.GetType()] {
+			registryKey := registrationKey{profileID: contract.ProfileID, registrationID: contract.CredentialName}
+			registration := registrationFromContract(contract, c.defaultSource)
+			if previous, ok := registrationContracts[registryKey]; ok && previous != contract.Fingerprint {
+				conflicts[registryKey] = true
+				c.removeRegistrationInstances(workspace.Name, registryKey)
+				continue
+			}
+			registrationContracts[registryKey] = contract.Fingerprint
+			if conflicts[registryKey] {
+				continue
+			}
+			key := instanceKey{workspace: workspace.Name, providerID: metadata.GetId(), credentialKey: contract.CredentialName}
+			seen[key] = struct{}{}
+			c.reconcileInstance(ctx, key, instance{workspace: workspace, target: gateway.Target{
+				Workspace: workspace.Name, ProviderID: metadata.GetId(), ProviderName: metadata.GetName(),
+				ProviderType: provider.GetType(), CredentialKey: contract.CredentialKey,
+			}, contract: contract, registration: registration})
 		}
-		registrationContracts[registryKey] = contract.Fingerprint
-		if conflicts[registryKey] {
-			continue
-		}
-		key := instanceKey{workspace: workspace.Name, providerID: metadata.GetId(), credentialKey: contract.CredentialKey}
-		seen[key] = struct{}{}
-		c.reconcileInstance(ctx, key, instance{workspace: workspace, target: gateway.Target{
-			Workspace: workspace.Name, ProviderID: metadata.GetId(), ProviderName: metadata.GetName(),
-			ProviderType: provider.GetType(), CredentialKey: contract.CredentialKey,
-		}, contract: contract, registration: registration})
 	}
 	c.stateMu.Lock()
 	removed := 0
@@ -409,7 +439,7 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 			if _, ok := seen[key]; !ok {
 				delete(c.instances, key)
 				removed++
-				c.tokens.Unregister(tokenregistry.Owner{Workspace: key.workspace, ProviderID: key.providerID, Provider: current.target.ProviderName, CredentialKey: key.credentialKey}, current.registration.AccessTokenRef)
+				c.unregisterBindings(key, *current)
 				c.event("instance_removed", key.workspace, key.providerID, current.target.ProviderName, key.credentialKey, current.contract.ProfileID, nil, 0)
 			}
 		}
@@ -492,11 +522,10 @@ func (c *Controller) reconcileInstance(ctx context.Context, key instanceKey, dis
 		c.instances[key] = current
 		c.event("instance_discovered", key.workspace, key.providerID, key.providerID, key.credentialKey, discovered.contract.ProfileID, nil, 0)
 	} else {
-		oldOwner := tokenregistry.Owner{Workspace: key.workspace, ProviderID: key.providerID, Provider: current.target.ProviderName, CredentialKey: key.credentialKey}
 		oldIdentity := identityKey(key.workspace, current.contract, current.registration)
-		changed := current.contract.Fingerprint != discovered.contract.Fingerprint || current.registration.AccessTokenRef != discovered.registration.AccessTokenRef || current.contract.ProfileID != discovered.contract.ProfileID
+		changed := current.contract.Fingerprint != discovered.contract.Fingerprint || current.registration.AccessTokenRef != discovered.registration.AccessTokenRef || current.contract.ProfileID != discovered.contract.ProfileID || current.contract.CredentialName != discovered.contract.CredentialName
 		if changed {
-			c.tokens.Unregister(oldOwner, current.registration.AccessTokenRef)
+			c.unregisterBindings(key, *current)
 			delete(c.sharedOutputs, oldIdentity)
 			current.sourceDigest = ""
 			current.tokenDigest = ""
@@ -515,10 +544,7 @@ func (c *Controller) reconcileInstance(ctx context.Context, key instanceKey, dis
 	}
 	copy := *current
 	c.stateMu.Unlock()
-	owner := tokenregistry.Owner{Workspace: key.workspace, ProviderID: key.providerID, Provider: copy.target.ProviderName, CredentialKey: key.credentialKey}
-	if err := c.tokens.Register(owner, copy.contract.ProfileID, copy.contract.Fingerprint, copy.registration.AccessTokenRef, func(ctx context.Context) (tokenregistry.Value, error) {
-		return c.ensureToken(ctx, key, false)
-	}); err != nil {
+	if err := c.registerBindings(key, copy); err != nil {
 		c.event("token_binding_rejected", key.workspace, key.providerID, copy.target.ProviderName, key.credentialKey, copy.contract.ProfileID, err, 0)
 		return
 	}
@@ -646,9 +672,9 @@ func (c *Controller) removeRegistrationInstances(workspace string, registryKey r
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	for key, current := range c.instances {
-		if key.workspace == workspace && current.contract.ProfileID == registryKey.profileID && current.contract.ProfileID == registryKey.registrationID {
+		if key.workspace == workspace && current.contract.ProfileID == registryKey.profileID && current.contract.CredentialName == registryKey.registrationID {
 			delete(c.instances, key)
-			c.tokens.Unregister(tokenregistry.Owner{Workspace: key.workspace, ProviderID: key.providerID, Provider: current.target.ProviderName, CredentialKey: key.credentialKey}, current.registration.AccessTokenRef)
+			c.unregisterBindings(key, *current)
 			c.event("instance_removed", key.workspace, key.providerID, current.target.ProviderName, current.contract.CredentialKey, registryKey.registrationID, nil, 0)
 		}
 	}

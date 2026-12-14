@@ -20,6 +20,7 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tokenregistry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 type fakeControllerGateway struct {
@@ -214,18 +215,24 @@ func testProfile() *openshell.ProviderProfile {
 }
 
 func testManagedProfile(id, credentialKey, privateKeyRef, accessTokenRef, endpoint, clientID string) *openshell.ProviderProfile {
+	name := strings.ToLower(credentialKey)
 	return &openshell.ProviderProfile{
 		Id: id,
 		Annotations: map[string]string{
-			annotationKind:          KindPrivateJWTRefresh,
-			annotationCredentialKey: credentialKey,
-			annotationPrivateKeyRef: privateKeyRef,
-			annotationAccessToken:   accessTokenRef,
-			annotationTokenEndpoint: endpoint,
-			annotationClientID:      clientID,
-			annotationSourcePoll:    "1ns",
+			credentialAnnotation(name, "kind"):                 KindPrivateJWTRefresh,
+			credentialAnnotation(name, "private_key_ref"):      privateKeyRef,
+			credentialAnnotation(name, "access_token_ref"):     accessTokenRef,
+			credentialAnnotation(name, "client_id"):            clientID,
+			credentialAnnotation(name, "source_poll_interval"): "1ns",
 		},
-		Credentials: []*openshell.ProviderProfileCredential{{EnvVars: []string{credentialKey}}},
+		Credentials: []*openshell.ProviderProfileCredential{{
+			Name: name, EnvVars: []string{credentialKey},
+			Refresh: &openshell.ProviderCredentialRefresh{
+				Strategy:      openshell.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_EXTERNAL,
+				TokenUrl:      endpoint,
+				RefreshBefore: durationpb.New(DefaultRefreshBefore),
+			},
+		}},
 	}
 }
 
@@ -565,7 +572,7 @@ func TestControllerRetriesTransientNoDeliveryAndKeepsLastGoodState(t *testing.T)
 	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
 	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
 	controller.stateMu.Lock()
-	current := controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "ACCESS_TOKEN"}]
+	current := controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "access_token"}]
 	pending := current.pendingPublish
 	published := current.publishedTokenDigest
 	controller.stateMu.Unlock()
@@ -579,7 +586,7 @@ func TestControllerRetriesTransientNoDeliveryAndKeepsLastGoodState(t *testing.T)
 		t.Fatalf("after transient retry writes/updates = %d/%d, want 0/1", len(writer.values), len(gatewayFake.updates))
 	}
 	controller.stateMu.Lock()
-	current = controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "ACCESS_TOKEN"}]
+	current = controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "access_token"}]
 	pending = current.pendingPublish
 	published = current.publishedTokenDigest
 	controller.stateMu.Unlock()
@@ -743,10 +750,10 @@ func TestControllerReadsAnnotationUpdatesAndDropsUnmanagedProfiles(t *testing.T)
 	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-a" {
 		t.Fatalf("token = %q", got)
 	}
-	profile.Annotations[annotationClientID] = "client-rotated"
+	profile.Annotations[credentialAnnotation("access_token", "client_id")] = "client-rotated"
 	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
 	controller.stateMu.Lock()
-	state := controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "ACCESS_TOKEN"}]
+	state := controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "access_token"}]
 	if state == nil || state.contract.ClientID != "client-rotated" {
 		controller.stateMu.Unlock()
 		t.Fatalf("annotation update not applied: %+v", state)
@@ -755,7 +762,7 @@ func TestControllerReadsAnnotationUpdatesAndDropsUnmanagedProfiles(t *testing.T)
 	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-b" {
 		t.Fatalf("rotated contract token = %q, want reminted access-key-b", got)
 	}
-	delete(profile.Annotations, annotationKind)
+	delete(profile.Annotations, credentialAnnotation("access_token", "kind"))
 	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
 	if _, matched, _ := controller.tokens.Lookup(context.Background(), tokenregistry.Owner{Workspace: "team-a", ProviderID: "p1", Provider: "one", CredentialKey: "ACCESS_TOKEN"}, "hcv:secret/data/tokens#access_token"); matched {
 		t.Fatal("unmanaged profile token remained")
@@ -766,9 +773,9 @@ func TestControllerIsolatesSharedOutputAcrossProfiles(t *testing.T) {
 	const sharedRef = "hcv:secret/data/tokens/shared#access_token"
 	const sharedKey = "hcv:secret/data/keys/shared#private_key"
 	profileA := testManagedProfile("profile-a", "A_TOKEN", sharedKey, sharedRef, "https://issuer-a.example.com/token", "client-a")
-	profileA.Annotations[annotationScope] = "scope-a"
+	profileA.Credentials[0].Refresh.Scopes = []string{"scope-a"}
 	profileB := testManagedProfile("profile-b", "B_TOKEN", sharedKey, sharedRef, "https://issuer-b.example.com/token", "client-b")
-	profileB.Annotations[annotationScope] = "scope-b"
+	profileB.Credentials[0].Refresh.Scopes = []string{"scope-b"}
 	gatewayFake := &fakeControllerGateway{
 		providers: []*datamodel.Provider{testProviderType("a1", "a-one", "profile-a"), testProviderType("b1", "b-one", "profile-b")},
 		profiles:  map[string]*openshell.ProviderProfile{"profile-a": profileA, "profile-b": profileB},
@@ -786,6 +793,59 @@ func TestControllerIsolatesSharedOutputAcrossProfiles(t *testing.T) {
 	}
 	if got := registeredToken(t, controller, "b1", "b-one", "B_TOKEN", sharedRef); got != "access-key-a-client-b/scope-b" {
 		t.Fatalf("profile-b token = %q", got)
+	}
+}
+
+func TestControllerTwoExternalCredentialsIndependent(t *testing.T) {
+	profile := testTwoCredentialProfile()
+	profile.Annotations[credentialAnnotation("api_token", "source_poll_interval")] = "1ns"
+	profile.Annotations[credentialAnnotation("billing_token", "source_poll_interval")] = "1ns"
+	gatewayFake := &fakeControllerGateway{
+		providers: []*datamodel.Provider{testProviderType("p1", "one", "billing-oidc")},
+		profiles:  map[string]*openshell.ProviderProfile{"billing-oidc": profile},
+	}
+	controller, err := NewController(nil, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, &fakeControllerReader{values: []string{"key-a", "key-b"}}, &fakeControllerWriter{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(contract Contract) (Minter, error) {
+		return labeledMinter{label: contract.CredentialName + "/" + contract.ClientID}, nil
+	}
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens/api#access_token"); got != "access-key-a-api_token/api-client" {
+		t.Fatalf("api token = %q", got)
+	}
+	if got := registeredToken(t, controller, "p1", "one", "API_TOKEN", "hcv:secret/data/tokens/api#access_token"); got != "access-key-a-api_token/api-client" {
+		t.Fatalf("api alias = %q", got)
+	}
+	if got := registeredToken(t, controller, "p1", "one", "BILLING_TOKEN", "hcv:secret/data/tokens/billing#access_token"); got != "access-key-b-billing_token/billing-client" {
+		t.Fatalf("billing token = %q", got)
+	}
+}
+
+func TestControllerCredentialArrayReorderDoesNotSwapTokens(t *testing.T) {
+	profile := testTwoCredentialProfile()
+	gatewayFake := &fakeControllerGateway{
+		providers: []*datamodel.Provider{testProviderType("p1", "one", "billing-oidc")},
+		profiles:  map[string]*openshell.ProviderProfile{"billing-oidc": profile},
+	}
+	controller, err := NewController(nil, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, &fakeControllerReader{values: []string{"key-a", "key-b"}}, &fakeControllerWriter{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(contract Contract) (Minter, error) {
+		return labeledMinter{label: contract.CredentialName}, nil
+	}
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	api := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens/api#access_token")
+	billing := registeredToken(t, controller, "p1", "one", "BILLING_TOKEN", "hcv:secret/data/tokens/billing#access_token")
+	profile.Credentials[0], profile.Credentials[1] = profile.Credentials[1], profile.Credentials[0]
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens/api#access_token"); got != api {
+		t.Fatalf("reordered api token = %q, want %q", got, api)
+	}
+	if got := registeredToken(t, controller, "p1", "one", "BILLING_TOKEN", "hcv:secret/data/tokens/billing#access_token"); got != billing {
+		t.Fatalf("reordered billing token = %q, want %q", got, billing)
 	}
 }
 
@@ -824,7 +884,7 @@ func TestControllerLateMintDoesNotOverwriteNewContract(t *testing.T) {
 		done <- err
 	}()
 	<-started
-	profile.Annotations[annotationClientID] = "client-rotated"
+	profile.Annotations[credentialAnnotation("access_token", "client_id")] = "client-rotated"
 	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
 	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-b-client-rotated" {
 		t.Fatalf("new contract token = %q", got)
@@ -850,7 +910,7 @@ func TestControllerAccessTokenRefChangeDropsOldBinding(t *testing.T) {
 	}
 	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
 	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
-	profile.Annotations[annotationAccessToken] = "hcv:secret/data/tokens/rotated#access_token"
+	profile.Annotations[credentialAnnotation("access_token", "access_token_ref")] = "hcv:secret/data/tokens/rotated#access_token"
 	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
 	if _, matched, _ := controller.tokens.Lookup(context.Background(), tokenregistry.Owner{Workspace: "team-a", ProviderID: "p1", Provider: "one", CredentialKey: "ACCESS_TOKEN"}, "hcv:secret/data/tokens#access_token"); matched {
 		t.Fatal("old access_token_ref binding remained")

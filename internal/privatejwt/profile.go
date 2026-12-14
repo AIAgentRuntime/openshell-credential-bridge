@@ -16,20 +16,7 @@ import (
 )
 
 const (
-	AnnotationPrefix        = "openshell.ai/credential-bridge/v1/"
-	annotationKind          = AnnotationPrefix + "kind"
-	annotationCredentialKey = AnnotationPrefix + "credential_key"
-	annotationPrivateKeyRef = AnnotationPrefix + "private_key_ref"
-	annotationAccessToken   = AnnotationPrefix + "access_token_ref"
-	annotationTokenEndpoint = AnnotationPrefix + "token_endpoint"
-	annotationClientID      = AnnotationPrefix + "client_id"
-	annotationAudience      = AnnotationPrefix + "audience"
-	annotationScope         = AnnotationPrefix + "scope"
-	annotationAssertionTTL  = AnnotationPrefix + "assertion_ttl"
-	annotationRefreshBefore = AnnotationPrefix + "refresh_before"
-	annotationSourcePoll    = AnnotationPrefix + "source_poll_interval"
-	annotationTokenTimeout  = AnnotationPrefix + "token_timeout"
-	annotationSource        = AnnotationPrefix + "source"
+	AnnotationPrefix = "openshell.ai/credential-bridge/v1/"
 
 	KindPrivateJWTRefresh = "private_jwt_refresh"
 
@@ -39,13 +26,17 @@ const (
 	DefaultTokenTimeout       = 5 * time.Second
 )
 
-// ErrNotManaged means the profile does not opt in to Bridge private_key_jwt.
+// ErrNotManaged means no credential on the profile opted in to Bridge private_jwt_refresh.
 var ErrNotManaged = errors.New("profile is not Bridge-managed")
 
-// Contract is the non-secret refresh contract declared on a ProviderProfile.
-// Unknown annotations under the Bridge prefix are ignored.
+// Contract is one credentials[] entry that opted in to Bridge private_jwt_refresh.
+// Native refresh.token_url/scopes/refresh_before are read from the credential.
+// Annotations supply only fields OpenShell does not declare natively.
 type Contract struct {
 	ProfileID          string
+	CredentialName     string
+	CredentialKey      string
+	EnvVars            []string
 	SourceMode         string
 	PrivateKeyRef      string
 	AccessTokenRef     string
@@ -57,101 +48,151 @@ type Contract struct {
 	RefreshBefore      time.Duration
 	SourcePollInterval time.Duration
 	TokenTimeout       time.Duration
-	CredentialKey      string
 	Fingerprint        string
 }
 
-func ParseContract(profile *openshell.ProviderProfile) (Contract, error) {
+func credentialAnnotation(name, field string) string {
+	return AnnotationPrefix + "credentials." + name + "." + field
+}
+
+// ParseContracts returns one contract per EXTERNAL credential that opts in with
+// credentials.<name>.kind=private_jwt_refresh. Other entries are skipped.
+func ParseContracts(profile *openshell.ProviderProfile) ([]Contract, []error) {
 	if profile == nil || strings.TrimSpace(profile.GetId()) == "" {
-		return Contract{}, errors.New("provider profile ID is required")
+		return nil, []error{errors.New("provider profile ID is required")}
 	}
 	annotations := profile.GetAnnotations()
-	get := func(key string) string { return strings.TrimSpace(annotations[key]) }
-	kind := get(annotationKind)
-	if kind == "" || kind != KindPrivateJWTRefresh {
-		return Contract{}, ErrNotManaged
-	}
-	credentialKey := get(annotationCredentialKey)
-	privateKeyRef := get(annotationPrivateKeyRef)
-	accessTokenRef := get(annotationAccessToken)
-	tokenEndpoint := get(annotationTokenEndpoint)
-	clientID := get(annotationClientID)
-	if credentialKey == "" || len(credentialKey) > 256 || strings.ContainsFunc(credentialKey, unicode.IsControl) {
-		return Contract{}, errors.New("Bridge profile credential_key is required and invalid")
-	}
-	if _, err := parseHCV(privateKeyRef); err != nil {
-		return Contract{}, errors.New("Bridge profile private_key_ref is required and invalid")
-	}
-	if _, err := parseHCV(accessTokenRef); err != nil {
-		return Contract{}, errors.New("Bridge profile access_token_ref is required and invalid")
-	}
-	if !validHTTPSURL(tokenEndpoint) {
-		return Contract{}, errors.New("Bridge profile token_endpoint must be an https URL without credentials, query, fragment or whitespace")
-	}
-	if clientID == "" || len(clientID) > 512 || strings.ContainsFunc(clientID, unicode.IsControl) {
-		return Contract{}, errors.New("Bridge profile client_id is required and invalid")
-	}
-	audience := get(annotationAudience)
-	if audience == "" {
-		audience = tokenEndpoint
-	} else if !validHTTPSURL(audience) {
-		return Contract{}, errors.New("Bridge profile audience must be an https URL without credentials, query, fragment or whitespace")
-	}
-	source := strings.ToLower(get(annotationSource))
-	if source != "" && source != "vault" && source != "files" {
-		return Contract{}, errors.New("Bridge profile source must be vault or files")
-	}
-	assertionTTL, err := parseDuration(get(annotationAssertionTTL), DefaultAssertionTTL)
-	if err != nil {
-		return Contract{}, fmt.Errorf("Bridge profile assertion_ttl is invalid: %w", err)
-	}
-	refreshBefore, err := parseDuration(get(annotationRefreshBefore), DefaultRefreshBefore)
-	if err != nil {
-		return Contract{}, fmt.Errorf("Bridge profile refresh_before is invalid: %w", err)
-	}
-	sourcePoll, err := parseDuration(get(annotationSourcePoll), DefaultSourcePollInterval)
-	if err != nil {
-		return Contract{}, fmt.Errorf("Bridge profile source_poll_interval is invalid: %w", err)
-	}
-	tokenTimeout, err := parseDuration(get(annotationTokenTimeout), DefaultTokenTimeout)
-	if err != nil {
-		return Contract{}, fmt.Errorf("Bridge profile token_timeout is invalid: %w", err)
-	}
-	matched := -1
-	for i, credential := range profile.GetCredentials() {
-		for _, envVar := range credential.GetEnvVars() {
-			if envVar == credentialKey {
-				if matched >= 0 {
-					return Contract{}, errors.New("Bridge profile credential_key maps to multiple credentials")
-				}
-				matched = i
+	seenNames := make(map[string]struct{})
+	seenEnv := make(map[string]string)
+	var contracts []Contract
+	var rejected []error
+	for _, credential := range profile.GetCredentials() {
+		name := strings.TrimSpace(credential.GetName())
+		if name == "" {
+			continue
+		}
+		kind := strings.TrimSpace(annotations[credentialAnnotation(name, "kind")])
+		refresh := credential.GetRefresh()
+		external := refresh != nil && refresh.GetStrategy() == openshell.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_EXTERNAL
+		if kind != KindPrivateJWTRefresh || !external || credential.GetTokenGrant() != nil {
+			continue
+		}
+		if _, ok := seenNames[name]; ok {
+			rejected = append(rejected, fmt.Errorf("credential %q is duplicated", name))
+			continue
+		}
+		seenNames[name] = struct{}{}
+		contract, err := parseCredentialContract(profile.GetId(), credential, annotations)
+		if err != nil {
+			rejected = append(rejected, fmt.Errorf("credential %q: %w", name, err))
+			continue
+		}
+		conflict := false
+		for _, envVar := range contract.EnvVars {
+			if owner, ok := seenEnv[envVar]; ok {
+				rejected = append(rejected, fmt.Errorf("credential %q env var %q already used by %q", name, envVar, owner))
+				conflict = true
+				break
 			}
 		}
+		if conflict {
+			continue
+		}
+		for _, envVar := range contract.EnvVars {
+			seenEnv[envVar] = name
+		}
+		contracts = append(contracts, contract)
 	}
-	if matched < 0 {
-		return Contract{}, errors.New("Bridge profile credential_key is not declared by profile env_vars")
+	return contracts, rejected
+}
+
+func parseCredentialContract(profileID string, credential *openshell.ProviderProfileCredential, annotations map[string]string) (Contract, error) {
+	name := strings.TrimSpace(credential.GetName())
+	if name == "" || len(name) > 256 || strings.ContainsFunc(name, unicode.IsControl) || strings.ContainsAny(name, " \t\r\n.") {
+		return Contract{}, errors.New("credential name is invalid")
 	}
-	credential := profile.GetCredentials()[matched]
-	if credential.GetRefresh() != nil || credential.GetTokenGrant() != nil {
-		return Contract{}, errors.New("Bridge profile credential_key must be static and not Gateway-refresh-owned")
+	get := func(field string) string { return strings.TrimSpace(annotations[credentialAnnotation(name, field)]) }
+	privateKeyRef := get("private_key_ref")
+	accessTokenRef := get("access_token_ref")
+	clientID := get("client_id")
+	if _, err := parseHCV(privateKeyRef); err != nil {
+		return Contract{}, errors.New("private_key_ref is required and invalid")
+	}
+	if _, err := parseHCV(accessTokenRef); err != nil {
+		return Contract{}, errors.New("access_token_ref is required and invalid")
 	}
 	if privateKeyRef == accessTokenRef {
-		return Contract{}, errors.New("Bridge profile private_key_ref and access_token_ref must differ")
+		return Contract{}, errors.New("private_key_ref and access_token_ref must differ")
+	}
+	if clientID == "" || len(clientID) > 512 || strings.ContainsFunc(clientID, unicode.IsControl) {
+		return Contract{}, errors.New("client_id is required and invalid")
+	}
+	refresh := credential.GetRefresh()
+	tokenURL := strings.TrimSpace(refresh.GetTokenUrl())
+	if !validHTTPSURL(tokenURL) {
+		return Contract{}, errors.New("refresh.token_url must be an https URL without credentials, query, fragment or whitespace")
+	}
+	audience := get("audience")
+	if audience == "" {
+		audience = tokenURL
+	} else if !validHTTPSURL(audience) {
+		return Contract{}, errors.New("audience must be an https URL without credentials, query, fragment or whitespace")
+	}
+	source := strings.ToLower(get("source"))
+	if source != "" && source != "vault" && source != "files" {
+		return Contract{}, errors.New("source must be vault or files")
+	}
+	assertionTTL, err := parseDuration(get("assertion_ttl"), DefaultAssertionTTL)
+	if err != nil {
+		return Contract{}, fmt.Errorf("assertion_ttl is invalid: %w", err)
+	}
+	refreshBefore := DefaultRefreshBefore
+	if refresh.GetRefreshBefore() != nil {
+		refreshBefore = refresh.GetRefreshBefore().AsDuration()
+		if refreshBefore <= 0 {
+			return Contract{}, errors.New("refresh.refresh_before is invalid")
+		}
+	}
+	sourcePoll, err := parseDuration(get("source_poll_interval"), DefaultSourcePollInterval)
+	if err != nil {
+		return Contract{}, fmt.Errorf("source_poll_interval is invalid: %w", err)
+	}
+	tokenTimeout, err := parseDuration(get("token_timeout"), DefaultTokenTimeout)
+	if err != nil {
+		return Contract{}, fmt.Errorf("token_timeout is invalid: %w", err)
+	}
+	envVars := make([]string, 0, len(credential.GetEnvVars()))
+	seen := make(map[string]struct{})
+	for _, envVar := range credential.GetEnvVars() {
+		envVar = strings.TrimSpace(envVar)
+		if envVar == "" || len(envVar) > 256 || strings.ContainsFunc(envVar, unicode.IsControl) {
+			return Contract{}, errors.New("env_vars contain an invalid name")
+		}
+		if _, ok := seen[envVar]; ok {
+			continue
+		}
+		seen[envVar] = struct{}{}
+		envVars = append(envVars, envVar)
+	}
+	if len(envVars) == 0 {
+		return Contract{}, errors.New("env_vars is required")
 	}
 	contract := Contract{
-		ProfileID:          profile.GetId(),
+		ProfileID:          profileID,
+		CredentialName:     name,
+		CredentialKey:      envVars[0],
+		EnvVars:            envVars,
 		SourceMode:         source,
 		PrivateKeyRef:      privateKeyRef,
 		AccessTokenRef:     accessTokenRef,
-		TokenEndpoint:      tokenEndpoint,
+		TokenEndpoint:      tokenURL,
 		ClientID:           clientID,
 		Audience:           audience,
-		Scope:              get(annotationScope),
+		Scope:              strings.Join(refresh.GetScopes(), " "),
 		AssertionTTL:       assertionTTL,
 		RefreshBefore:      refreshBefore,
 		SourcePollInterval: sourcePoll,
 		TokenTimeout:       tokenTimeout,
-		CredentialKey:      credentialKey,
 	}
 	contract.Fingerprint = contractFingerprint(contract)
 	return contract, nil
@@ -167,7 +208,7 @@ func registrationFromContract(contract Contract, defaultSource string) Registrat
 	}
 	return Registration{
 		ProfileID:          contract.ProfileID,
-		ID:                 contract.ProfileID,
+		ID:                 contract.CredentialName,
 		SourceMode:         source,
 		PrivateKeyRef:      contract.PrivateKeyRef,
 		AccessTokenRef:     contract.AccessTokenRef,
@@ -185,11 +226,12 @@ func registrationFromContract(contract Contract, defaultSource string) Registrat
 
 func contractFingerprint(contract Contract) string {
 	value, _ := json.Marshal(struct {
-		SourceMode, PrivateKeyRef, AccessTokenRef, TokenEndpoint, ClientID, Audience, Scope, CredentialKey string
-		AssertionTTL, RefreshBefore, SourcePollInterval, TokenTimeout                                      int64
+		CredentialName, CredentialKey, SourceMode, PrivateKeyRef, AccessTokenRef, TokenEndpoint, ClientID, Audience, Scope string
+		EnvVars                                                                                                            []string
+		AssertionTTL, RefreshBefore, SourcePollInterval, TokenTimeout                                                      int64
 	}{
-		contract.SourceMode, contract.PrivateKeyRef, contract.AccessTokenRef, contract.TokenEndpoint,
-		contract.ClientID, contract.Audience, contract.Scope, contract.CredentialKey,
+		contract.CredentialName, contract.CredentialKey, contract.SourceMode, contract.PrivateKeyRef, contract.AccessTokenRef,
+		contract.TokenEndpoint, contract.ClientID, contract.Audience, contract.Scope, contract.EnvVars,
 		contract.AssertionTTL.Nanoseconds(), contract.RefreshBefore.Nanoseconds(),
 		contract.SourcePollInterval.Nanoseconds(), contract.TokenTimeout.Nanoseconds(),
 	})
