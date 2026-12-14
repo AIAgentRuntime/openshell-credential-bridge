@@ -157,17 +157,44 @@ func TestDialRejectsWrongServerCA(t *testing.T) {
 	otherCAFile := filepath.Join(t.TempDir(), "other-ca.crt")
 	writeTLSFile(t, otherCAFile, otherCA)
 	_ = otherKey
-	if _, err := env.dial(t, env.clientCert, env.clientKey, otherCAFile, env.serverName); err == nil {
-		t.Fatal("expected wrong server CA to fail")
+	client, err := env.dial(t, env.clientCert, env.clientKey, otherCAFile, env.serverName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, _, err := client.ListProviders(context.Background(), ""); err == nil {
+		t.Fatal("expected wrong server CA to fail the RPC")
 	}
 }
 
 func TestDialRejectsWrongServerName(t *testing.T) {
 	t.Parallel()
 	env := newMTLSEnv(t, []string{"openshell-user"})
-	if _, err := env.dial(t, env.clientCert, env.clientKey, env.caFile, "other-gateway"); err == nil {
-		t.Fatal("expected SAN mismatch to fail")
+	client, err := env.dial(t, env.clientCert, env.clientKey, env.caFile, "other-gateway")
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer client.Close()
+	if _, _, err := client.ListProviders(context.Background(), ""); err == nil {
+		t.Fatal("expected SAN mismatch to fail the RPC")
+	}
+}
+
+func TestDialDoesNotRequireGatewayListener(t *testing.T) {
+	t.Parallel()
+	env := newMTLSEnv(t, []string{"openshell-user"})
+	client, err := Dial(context.Background(), Config{
+		Target:         "https://127.0.0.1:1",
+		CAFile:         env.caFile,
+		ClientCertFile: env.clientCert,
+		ClientKeyFile:  env.clientKey,
+		ServerName:     env.serverName,
+		Timeout:        100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("Dial() = %v, want lazy client without a listener", err)
+	}
+	defer client.Close()
 }
 
 func TestDialAcceptsStandardSecretFilenamesWithoutEKU(t *testing.T) {
@@ -210,8 +237,13 @@ func TestDialRejectsUntrustedClientCertificate(t *testing.T) {
 	keyPath := filepath.Join(dir, "tls.key")
 	writeTLSFileMode(t, certPath, certPEM, 0644)
 	writeTLSFileMode(t, keyPath, keyPEM, 0644)
-	if _, err := env.dial(t, certPath, keyPath, env.caFile, env.serverName); err == nil {
-		t.Fatal("expected untrusted client certificate to fail")
+	client, err := env.dial(t, certPath, keyPath, env.caFile, env.serverName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if _, _, err := client.ListProviders(context.Background(), ""); err == nil {
+		t.Fatal("expected untrusted client certificate to fail the RPC")
 	}
 }
 

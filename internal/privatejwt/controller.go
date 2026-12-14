@@ -24,6 +24,8 @@ import (
 const (
 	defaultRefreshBefore = 60 * time.Second
 	defaultTokenTimeout  = 5 * time.Second
+	gatewayRetryMin      = time.Second
+	gatewayRetryMax      = time.Minute
 )
 
 type registrationKey struct {
@@ -272,26 +274,49 @@ func (c *Controller) Run(ctx context.Context) {
 }
 
 func (c *Controller) runAllWorkspaces(ctx context.Context) {
-	c.reconcileAllWorkspaces(ctx)
-	ticker := time.NewTicker(c.providerPollInterval)
-	defer ticker.Stop()
+	backoff := gatewayRetryMin
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		err := c.reconcileAllWorkspaces(ctx)
+		wait := c.providerPollInterval
+		if err != nil {
+			wait = c.retryJitter(backoff)
+			if wait < 100*time.Millisecond {
+				wait = 100 * time.Millisecond
+			}
+			if wait > gatewayRetryMax {
+				wait = gatewayRetryMax
+			}
+			if backoff < gatewayRetryMax {
+				backoff *= 2
+				if backoff > gatewayRetryMax {
+					backoff = gatewayRetryMax
+				}
+			}
+		} else {
+			backoff = gatewayRetryMin
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
 			return
-		case <-ticker.C:
-			c.reconcileAllWorkspaces(ctx)
+		case <-timer.C:
 		}
 	}
 }
 
-func (c *Controller) reconcileAllWorkspaces(ctx context.Context) {
+func (c *Controller) reconcileAllWorkspaces(ctx context.Context) error {
 	start := c.now()
 	providers, err := c.listProviders(ctx, c.gateway)
 	if err != nil {
 		c.event("reconcile_all_failed", "", "", "", "", "", err, time.Since(start))
-		c.record("privatejwt_reconcile", "error", time.Since(start))
-		return
+		c.record("privatejwt_reconcile", controlPlaneResult(err), time.Since(start))
+		return err
 	}
 	byWorkspace := make(map[string][]*datamodel.Provider)
 	for _, provider := range providers {
@@ -310,6 +335,7 @@ func (c *Controller) reconcileAllWorkspaces(ctx context.Context) {
 		c.reconcileWorkspaceProviders(ctx, Workspace{Name: workspace, Gateway: &scopedGateway{parent: c.gateway, workspace: workspace, providers: scopedProviders}}, scopedProviders)
 	}
 	c.record("privatejwt_reconcile", "success", time.Since(start))
+	return nil
 }
 
 func (c *Controller) runWorkspace(ctx context.Context, workspace Workspace) {
@@ -811,6 +837,17 @@ func jitterRetry(base time.Duration) time.Duration {
 		return base
 	}
 	return base - spread + time.Duration(rand.Int64N(int64(2*spread+1)))
+}
+
+func controlPlaneResult(err error) string {
+	switch status.Code(err) {
+	case codes.PermissionDenied, codes.Unauthenticated:
+		return "authorization"
+	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
+		return "unavailable"
+	default:
+		return "error"
+	}
 }
 
 func errorCategory(err error) string {

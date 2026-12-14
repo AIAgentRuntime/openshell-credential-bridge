@@ -16,6 +16,8 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/gateway"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tokenregistry"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type fakeControllerGateway struct {
@@ -33,6 +35,7 @@ type fakeControllerGateway struct {
 	listStarted      chan struct{}
 	listRelease      chan struct{}
 	listCalls        int
+	listErr          error
 }
 
 func (f *fakeControllerGateway) ListProviders(ctx context.Context, page string) ([]*datamodel.Provider, string, error) {
@@ -52,6 +55,9 @@ func (f *fakeControllerGateway) ListProviders(ctx context.Context, page string) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.listCalls++
+	if f.listErr != nil {
+		return nil, "", f.listErr
+	}
 	start := 0
 	if page != "" {
 		parsed, err := strconv.Atoi(page)
@@ -258,6 +264,62 @@ func TestControllerAllWorkspaceDiscoveryDynamicLifecycleAndRestart(t *testing.T)
 	if _, matched, err := restarted.tokens.Lookup(context.Background(), tokenregistry.Owner{Workspace: "team-a", ProviderID: "a", Provider: "provider-a", CredentialKey: "ACCESS_TOKEN"}, "hcv:secret/data/tokens#access_token"); err != nil || !matched {
 		t.Fatalf("restart rescan did not remint team-a token: matched=%v err=%v", matched, err)
 	}
+}
+
+func TestControllerRecoversWhenGatewayBecomesAvailable(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{
+		listErr:   status.Error(codes.Unavailable, "connection refused"),
+		providers: []*datamodel.Provider{{Metadata: &datamodel.ObjectMeta{Id: "a", Name: "provider-a", Workspace: "team-a", ResourceVersion: 3}, Type: "profile"}},
+		profiles:  map[string]*openshell.ProviderProfile{"profile": testProfile()},
+	}
+	controller, err := NewControllerWithGateway([]Registration{testRegistration("vault")}, gatewayFake, time.Hour, &fakeControllerReader{values: []string{"key-a"}}, nil, nil, tokenregistry.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.retryJitter = func(time.Duration) time.Duration { return 5 * time.Millisecond }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		controller.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("controller did not stop")
+		}
+	}()
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		gatewayFake.mu.Lock()
+		calls := gatewayFake.listCalls
+		gatewayFake.mu.Unlock()
+		if calls > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("controller did not retry while Gateway was unavailable")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, matched, _ := controller.tokens.Lookup(context.Background(), tokenregistry.Owner{Workspace: "team-a", ProviderID: "a", Provider: "provider-a", CredentialKey: "ACCESS_TOKEN"}, "hcv:secret/data/tokens#access_token"); matched {
+		t.Fatal("token registered before Gateway became available")
+	}
+	gatewayFake.mu.Lock()
+	gatewayFake.listErr = nil
+	gatewayFake.mu.Unlock()
+	deadline = time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		value, matched, err := controller.tokens.Lookup(context.Background(), tokenregistry.Owner{Workspace: "team-a", ProviderID: "a", Provider: "provider-a", CredentialKey: "ACCESS_TOKEN"}, "hcv:secret/data/tokens#access_token")
+		if err == nil && matched && value.Token != "" {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("controller did not discover providers after Gateway became available")
 }
 
 func TestNewControllerAppliesRefreshBeforeDefault(t *testing.T) {

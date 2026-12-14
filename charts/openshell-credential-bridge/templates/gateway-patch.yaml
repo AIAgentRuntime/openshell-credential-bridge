@@ -62,6 +62,8 @@ spec:
           restartPolicy: Always
           args: ["--config", "/etc/openshell/credential-bridge.yaml"]
           startupProbe:
+            # Local UDS only. Do not wait for Gateway :8080; the main container
+            # cannot start until this native sidecar reports Started.
             exec:
               command: ["/openshell-credential-bridge", "--probe-socket", "/run/openshell/credential-bridge.sock"]
             periodSeconds: 1

@@ -74,6 +74,9 @@ type Client struct {
 // after the connection is rebuilt. Subject OU, CN, and EKU are not local
 // authorization decisions.
 func Dial(ctx context.Context, cfg Config) (*Client, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	u, err := url.Parse(cfg.Target)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
 		(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" ||
@@ -107,16 +110,9 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 			return &cert, nil
 		},
 	}
-	dialCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	defer cancel()
-	conn, err := grpc.DialContext(
-		dialCtx,
-		u.Host,
-		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),
-		grpc.WithBlock(),
-	)
+	conn, err := grpc.NewClient(u.Host, grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)))
 	if err != nil {
-		return nil, errors.New("cannot connect to Gateway with client mTLS")
+		return nil, errors.New("cannot create Gateway client mTLS transport")
 	}
 	return &Client{conn: conn, api: openshell.NewOpenShellClient(conn), timeout: cfg.Timeout}, nil
 }
