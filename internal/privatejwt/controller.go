@@ -461,9 +461,45 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 			c.event("instance_removed", key.workspace, key.providerID, current.target.ProviderName, key.credentialKey, current.contract.ProfileID, nil, 0)
 		}
 	}
+	for _, item := range pending {
+		current, exists := c.instances[item.key]
+		if !exists {
+			installed := item.inst
+			c.instances[item.key] = &installed
+			c.event("instance_discovered", item.key.workspace, item.key.providerID, item.key.providerID, item.key.credentialKey, item.inst.contract.ProfileID, nil, 0)
+		} else {
+			current.workspace = item.inst.workspace
+			current.target = item.inst.target
+		}
+	}
 	c.stateMu.Unlock()
 	for _, item := range pending {
-		c.reconcileInstance(ctx, item.key, item.inst)
+		c.stateMu.Lock()
+		current := c.instances[item.key]
+		var copy instance
+		if current != nil {
+			copy = *current
+		}
+		c.stateMu.Unlock()
+		if current == nil {
+			continue
+		}
+		if err := c.registerBindings(item.key, copy); err != nil {
+			c.event("token_binding_rejected", item.key.workspace, item.key.providerID, copy.target.ProviderName, item.key.credentialKey, copy.contract.ProfileID, err, 0)
+		}
+	}
+	for _, item := range pending {
+		c.stateMu.Lock()
+		current := c.instances[item.key]
+		var copy instance
+		if current != nil {
+			copy = *current
+		}
+		c.stateMu.Unlock()
+		if current == nil {
+			continue
+		}
+		c.refreshInstance(ctx, item.key, &copy)
 	}
 	c.stateMu.Lock()
 	active := 0
@@ -534,26 +570,6 @@ func (g *scopedGateway) Preflight(ctx context.Context, target gateway.Target) (*
 
 func (g *scopedGateway) PublishGeneration(ctx context.Context, target gateway.Target, expiresAt time.Time) error {
 	return g.parent.PublishGeneration(ctx, target, expiresAt)
-}
-
-func (c *Controller) reconcileInstance(ctx context.Context, key instanceKey, discovered instance) {
-	c.stateMu.Lock()
-	current, exists := c.instances[key]
-	if !exists {
-		current = &discovered
-		c.instances[key] = current
-		c.event("instance_discovered", key.workspace, key.providerID, key.providerID, key.credentialKey, discovered.contract.ProfileID, nil, 0)
-	} else {
-		current.workspace = discovered.workspace
-		current.target = discovered.target
-	}
-	copy := *current
-	c.stateMu.Unlock()
-	if err := c.registerBindings(key, copy); err != nil {
-		c.event("token_binding_rejected", key.workspace, key.providerID, copy.target.ProviderName, key.credentialKey, copy.contract.ProfileID, err, 0)
-		return
-	}
-	c.refreshInstance(ctx, key, &copy)
 }
 
 func (c *Controller) refreshInstance(ctx context.Context, key instanceKey, state *instance) {
