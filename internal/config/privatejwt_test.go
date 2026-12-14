@@ -3,6 +3,7 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 )
@@ -12,6 +13,11 @@ func validPrivateKeyJWTConfig() Config {
 	cfg.Vault.Address = "https://vault.example.com"
 	cfg.Vault.Auth.Role = "bridge"
 	cfg.Vault.AllowedPrefixes = []backend.Prefix{{Mount: "secret", Prefix: "keys/"}, {Mount: "secret", Prefix: "tokens/"}}
+	cfg.Gateway = GatewayClientConfig{
+		Target: "https://127.0.0.1:8080", CAFile: "/run/secrets/gateway/ca.crt",
+		ClientCertFile: "/run/secrets/bridge/tls.crt", ClientKeyFile: "/run/secrets/bridge/tls.key",
+		ServerName: "gateway.local", Timeout: 5 * time.Second,
+	}
 	cfg.PrivateKeyJWT = PrivateKeyJWTConfig{
 		GatewayCredentialDriver:  "credential-bridge",
 		GatewayCredentialRuntime: true,
@@ -26,12 +32,6 @@ func validPrivateKeyJWTConfig() Config {
 			Scopes:         []string{"scope.read"},
 			CredentialKey:  "ACCESS_TOKEN",
 			AccessTokenRef: "hcv:secret/data/tokens/service#access_token",
-		}},
-		Workspaces: []PrivateKeyJWTWorkspace{{
-			Name: "team-a",
-			Gateway: PrivateKeyJWTGateway{
-				Target: "https://gateway.example.com:443", BearerTokenFile: "/run/secrets/gateway-token",
-			},
 		}},
 	}
 	cfg.PrivateKeyJWT.applyDefaults()

@@ -46,13 +46,13 @@ cache:
 #       refreshBefore: 60s
 #       sourcePollInterval: 60s
 #       tokenTimeout: 5s
-#   workspaces:
-#     - name: team-a
-#       pollInterval: 60s # discovery/source-change detection delay is bounded by this poll
-#       gateway:
-#         target: https://openshell-gateway.example.com:443
-#         bearerTokenFile: /run/secrets/gateway/team-a
-#         timeout: 5s
+# gateway:
+#   target: https://127.0.0.1:8080
+#   caFile: /run/secrets/gateway/ca.crt
+#   clientCertFile: /run/secrets/gateway/operator.crt
+#   clientKeyFile: /run/secrets/gateway/operator.key
+#   serverName: openshell-gateway
+#   timeout: 5s
 # For source: files, set reader.backend: files and map privateKeyRef exactly.
 # An accessTokenRef mapping is optional fallback configuration; privatejwt does not
 # write the output field and there is no implicit Vault resolver fallback:

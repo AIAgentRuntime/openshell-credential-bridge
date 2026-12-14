@@ -34,6 +34,14 @@ storage:
   encryption:
     existingSecret: privatejwt-bridge-kek
 
+gatewayClient:
+  target: https://openshell-gateway.example.com:443
+  caFile: /run/secrets/gateway/ca.crt
+  clientCertFile: /run/secrets/gateway/operator.crt
+  clientKeyFile: /run/secrets/gateway/operator.key
+  serverName: openshell-gateway
+  timeout: 5s
+
 privateKeyJWT:
   gatewayCredentialDriver: credential-bridge
   gatewayCredentialRuntime: true
@@ -52,10 +60,3 @@ privateKeyJWT:
       refreshBefore: 60s
       sourcePollInterval: 60s
       tokenTimeout: 5s
-  workspaces:
-    - name: team-a
-      pollInterval: 60s
-      gateway:
-        target: https://openshell-gateway.example.com:443
-        bearerTokenFile: /run/secrets/gateway/team-a
-        timeout: 5s

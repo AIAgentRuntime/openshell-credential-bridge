@@ -61,6 +61,13 @@ vault:
   allowedPrefixes:
     - {mount: secret, prefix: keys/}
     - {mount: secret, prefix: tokens/} # stable output binding must be readable
+gateway:
+  target: https://127.0.0.1:8080
+  caFile: /run/secrets/gateway/ca.crt
+  clientCertFile: /run/secrets/gateway/operator.crt
+  clientKeyFile: /run/secrets/gateway/operator.key
+  serverName: openshell-gateway
+  timeout: 5s
 privateKeyJWT:
   gatewayCredentialDriver: credential-bridge
   gatewayCredentialRuntime: true
@@ -79,13 +86,6 @@ privateKeyJWT:
       refreshBefore: 60s
       sourcePollInterval: 60s
       tokenTimeout: 5s
-  workspaces:
-    - name: team-a
-      pollInterval: 60s
-      gateway:
-        target: https://openshell-gateway.example.com:443
-        bearerTokenFile: /run/secrets/gateway/team-a
-        timeout: 5s
 ```
 
 The reusable ProviderProfile opts in through non-secret management annotations under
@@ -237,7 +237,7 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | `vault.allowedPrefixes` | Allowed mount and logical path pairs for hcv reads. Match the Vault role's read ACL. |
 | `vault.writeAllowedPrefixes` | Legacy KV2 write paths retained for compatibility; private_key_jwt no longer writes access tokens to Vault. |
 | `vault.auth`, `vault.tls` | Kubernetes auth mount, role and projected JWT path; optional CA file, otherwise system roots. |
-| `vault.auth.roles` | Maps a workspace to its own Vault role, so Vault enforces per-workspace authorization. A workspace absent from the map uses `vault.auth.role`. See [Several workspaces](#several-workspaces-one-gateway). |
+| `vault.auth.roles` | Maps a workspace to its own Vault role, so Vault enforces per-workspace authorization. A workspace absent from the map uses `vault.auth.role`. See [Several workspaces](#several-workspaces-one-sidecar-gateway). |
 | `vault.failFast` | `false` by default: serve the store without Vault and retry authentication in the background. `true`: require Vault authentication before exposing the socket. |
 | `cache.ttl`, `cache.maxEntries` | Bounded in-memory cache of Vault reads. `ttl: 0s` disables it; expired entries are never used. |
 | `storage.backend` | `sqlite` (default), `postgres`, or `memory`. |
@@ -247,13 +247,16 @@ Use [`deploy/config.yaml`](deploy/config.yaml) as the Bridge configuration refer
 | `server.socketPath`, `server.metricsAddress` | Private Unix socket and optional HTTP `/metrics` listener. The deployment examples bind metrics to `127.0.0.1:9091` to avoid the Gateway's port. |
 | `server.adminAddress` | Optional HTTP listener for the tenant-mapping management API (see [Tenant mappings](#tenant-mappings-runtime-api)). Empty disables it. |
 | `server.logLevel` | `debug`, `info` (default), `warn`, or `error`. Override for one run with `--log-level debug`. Helm uses `driver.logLevel`. |
-| `privateKeyJWT.*` | Optional profile controller. Each `profiles[]` entry is complete and independent, selected by exact Provider.type/profileID mapping. Requires the external credential-bridge UDS driver, Gateway CredentialRuntime, canonical input/output hcv refs, and a readable provider-owned output binding. `storage.allowManaged` remains independent. Workspace polling bounds discovery/source-change delay. |
+| `gateway.*` | Local Gateway sidecar control-plane connection. Use a trusted CA and a dedicated client leaf with exact `OU=operator`; the client certificate is the only authentication mechanism. No bearer token, server private key, or CA signing key belongs here. |
+| `privateKeyJWT.*` | Optional profile controller. Each `profiles[]` entry is complete and independent, selected by exact Provider.type/profileID mapping. Requires the external credential-bridge UDS driver, Gateway CredentialRuntime, canonical input/output hcv refs, and a readable provider-owned output binding. `storage.allowManaged` remains independent. Provider discovery polls all workspaces through `ListProviders`. |
 
 The Vault role needs KV v2 `read` on every selected input and stable output binding listed by `vault.allowedPrefixes`. Privatejwt does not write output fields or require a Vault write allowlist. In `files` mode, map the private-key input; an output mapping is optional fallback configuration, not a Bridge write target. It needs no list or watch privileges. Protect the Pod, restrict exec/debug access, and protect and back up the database and its KEK separately. See [Design](docs/design.md) and [Security](SECURITY.md).
 
-### Several workspaces, one gateway
+### Several workspaces, one sidecar Gateway
 
-One gateway serves many workspaces. Without `vault.auth.roles` every workspace
+The sidecar Bridge uses one operator-mTLS connection and discovers all workspaces
+through paginated `ListProviders`. Provider updates remain named-workspace CAS
+operations. Without `vault.auth.roles` every workspace
 resolves under one Vault role, so any workspace can read any path
 `vault.allowedPrefixes` reaches. The allowlist is process-wide: it is a coarse
 pre-filter, not a tenant boundary.

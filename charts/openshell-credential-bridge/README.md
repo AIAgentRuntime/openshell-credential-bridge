@@ -225,12 +225,14 @@ migration utility, and MySQL remains deferred.
 | `vault.writeAllowedPrefixes` | Legacy Vault write-path setting retained for compatibility; private_key_jwt no longer writes access tokens to Vault and does not require this setting. |
 | `vault.timeout`, `vault.failFast`, `vault.retry` | Vault timeout, startup policy, and auth backoff. |
 | `cache.ttl`, `cache.maxEntries` | In-memory cache TTL and size for Vault mode; file mode always disables this cache and reopens files on each resolve. |
+| `gatewayClient.target`, `caFile`, `clientCertFile`, `clientKeyFile`, `serverName`, `timeout` | Local Gateway sidecar control-plane endpoint and operator-mTLS files. Use a dedicated leaf with exact `OU=operator`; no bearer token or CA signing key is configured here. Rendered into the Bridge `gateway` config only when private_key_jwt profiles are enabled. |
 | `driver.logLevel` | `debug`, `info` (default), `warn`, or `error`. Debug adds request/operation diagnostics and cache statistics without logging credentials, bodies, headers or Secret paths. |
 | `storage.backend`, `storage.allowManaged`, `storage.initialize` | `sqlite` (default) or `postgres`, managed write opt-in (default `false`), and one-time schema Job opt-in (default `false`). |
 | `storage.existingClaim` | SQLite-only existing PVC; empty makes the chart create `<release>-data`. |
 | `storage.postgres.existingSecret`, `secretKey` | PostgreSQL-only Secret and item containing the DSN file bytes. |
 | `storage.persistence.storageClass`, `size`, `accessModes` | For the chart-created PVC: StorageClass (empty = cluster default, `-` = `storageClassName: ""`), capacity (default `1Gi`) and access modes (default `ReadWriteOnce`). The PVC is annotated `helm.sh/resource-policy: keep`, so `helm uninstall` never deletes the encrypted database; its StorageClass and size cannot be changed by upgrading the release. |
 | `storage.encryption.existingSecret`, `secretKey`, `kekId` | Existing KEK Secret, binary data item (default `kek`), and key ID (default `v1`). |
+| `privateKeyJWT.gatewayCredentialDriver`, `gatewayCredentialRuntime`, `profiles` | Reusable profile contracts and explicit external credential-driver prerequisites. Provider discovery is dynamic across all Gateway workspaces; profiles contain no workspace list or Gateway credentials. |
 | `driver.image.repository`, `driver.image.tag` | Defaults to Docker Hub and the chart `appVersion`. To pin a digest, set `tag` to `<version>@sha256:<digest>`. |
 | `driver.metricsAddress`, `driver.resources` | Private metrics listener (default `127.0.0.1:9091`; empty disables) and resource settings. |
 | `gateway.workloadName`, `gateway.containerName`, `gateway.fsGroup` | Patch target and optional Pod group override. |

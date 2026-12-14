@@ -30,15 +30,24 @@ type fakeOpenShell struct {
 	abortedOnce       bool
 	unavailableOnce   bool
 	blockList         bool
+	listError         error
 	listStarted       chan struct{}
 	sameReferenceNoop bool
 	noDeliveryOnce    bool
 	deliveryReceipts  int
 	updates           []*openshell.UpdateProviderRequest
+	listRequests      []*openshell.ListProvidersRequest
 	authValues        []string
 }
 
-func (f *fakeOpenShell) ListProviders(ctx context.Context, _ *openshell.ListProvidersRequest) (*openshell.ListProvidersResponse, error) {
+func (f *fakeOpenShell) ListProviders(ctx context.Context, req *openshell.ListProvidersRequest) (*openshell.ListProvidersResponse, error) {
+	f.recordAuth(ctx)
+	f.mu.Lock()
+	f.listRequests = append(f.listRequests, proto.Clone(req).(*openshell.ListProvidersRequest))
+	f.mu.Unlock()
+	if f.listError != nil {
+		return nil, f.listError
+	}
 	if f.blockList {
 		if f.listStarted != nil {
 			select {
@@ -135,7 +144,7 @@ func startFakeGatewayWithTimeout(t *testing.T, fake *fakeOpenShell, timeout time
 		listener.Close()
 		t.Fatal(err)
 	}
-	client, err := NewClientFromConnWithTimeout(conn, "gateway-token", "isolated", timeout)
+	client, err := NewClientFromConnWithTimeout(conn, timeout)
 	if err != nil {
 		conn.Close()
 		server.Stop()
@@ -159,6 +168,34 @@ func baseFake() *fakeOpenShell {
 		Type:        "profile",
 		Credentials: map[string]string{"ACCESS_TOKEN": "<redacted>"},
 	}}
+}
+
+func TestClientListProvidersUsesAllWorkspacesAndNoAuthorization(t *testing.T) {
+	fake := baseFake()
+	client, cleanup := startFakeGateway(t, fake)
+	defer cleanup()
+	if _, _, err := client.ListProviders(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.listRequests) != 1 || fake.listRequests[0].GetWorkspaceScope().GetAllWorkspaces() == nil {
+		t.Fatalf("ListProviders scope = %#v, want all_workspaces", fake.listRequests)
+	}
+	if len(fake.authValues) != 0 {
+		t.Fatalf("operator mTLS client sent Authorization metadata: %v", fake.authValues)
+	}
+}
+
+func TestClientListProvidersFailsClosedOnPermissionDenied(t *testing.T) {
+	fake := baseFake()
+	fake.listError = status.Error(codes.PermissionDenied, "operator lacks workspace access")
+	client, cleanup := startFakeGateway(t, fake)
+	defer cleanup()
+	_, _, err := client.ListProviders(context.Background(), "")
+	if status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("error = %v, want permission denied", err)
+	}
 }
 
 func TestClientListProvidersUsesPerRPCTimeout(t *testing.T) {
@@ -215,10 +252,8 @@ func TestClientPublishUsesAuthBindingCASAndExpiry(t *testing.T) {
 	if req.GetCredentialExpirationTimes()["ACCESS_TOKEN"] == nil {
 		t.Fatal("credential expiry was not sent")
 	}
-	for _, value := range fake.authValues {
-		if value != "Bearer gateway-token" {
-			t.Fatalf("authorization = %q", value)
-		}
+	if len(fake.authValues) != 0 {
+		t.Fatalf("operator mTLS client sent Authorization metadata: %v", fake.authValues)
 	}
 }
 

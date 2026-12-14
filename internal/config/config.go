@@ -28,16 +28,29 @@ type Config struct {
 	Server        Server              `yaml:"server"`
 	Cache         Cache               `yaml:"cache"`
 	Storage       Storage             `yaml:"storage"`
+	Gateway       GatewayClientConfig `yaml:"gateway"`
 	PrivateKeyJWT PrivateKeyJWTConfig `yaml:"privateKeyJWT"`
 }
 
-// PrivateKeyJWTConfig contains complete profile entries and workspace Gateway
-// discovery targets. It never contains provider-instance identity or token state.
+// GatewayClientConfig describes the one-to-one local Gateway control-plane
+// connection. It contains no workspace or provider inventory and never stores
+// a bearer token; operator mTLS is the only supported authentication mode.
+type GatewayClientConfig struct {
+	Target         string        `yaml:"target"`
+	CAFile         string        `yaml:"caFile"`
+	ClientCertFile string        `yaml:"clientCertFile"`
+	ClientKeyFile  string        `yaml:"clientKeyFile"`
+	ServerName     string        `yaml:"serverName"`
+	Timeout        time.Duration `yaml:"timeout"`
+}
+
+// PrivateKeyJWTConfig contains reusable profile templates and global discovery
+// timing. It never contains workspace or provider-instance identity.
 type PrivateKeyJWTConfig struct {
-	Profiles                 []PrivateKeyJWTProfile   `yaml:"profiles"`
-	Workspaces               []PrivateKeyJWTWorkspace `yaml:"workspaces"`
-	GatewayCredentialDriver  string                   `yaml:"gatewayCredentialDriver"`
-	GatewayCredentialRuntime bool                     `yaml:"gatewayCredentialRuntime"`
+	Profiles                 []PrivateKeyJWTProfile `yaml:"profiles"`
+	ProviderPollInterval     time.Duration          `yaml:"providerPollInterval"`
+	GatewayCredentialDriver  string                 `yaml:"gatewayCredentialDriver"`
+	GatewayCredentialRuntime bool                   `yaml:"gatewayCredentialRuntime"`
 }
 
 type PrivateKeyJWTProfile struct {
@@ -55,20 +68,6 @@ type PrivateKeyJWTProfile struct {
 	RefreshBefore      time.Duration `yaml:"refreshBefore"`
 	SourcePollInterval time.Duration `yaml:"sourcePollInterval"`
 	TokenTimeout       time.Duration `yaml:"tokenTimeout"`
-}
-
-type PrivateKeyJWTWorkspace struct {
-	Name         string               `yaml:"name"`
-	PollInterval time.Duration        `yaml:"pollInterval"`
-	Gateway      PrivateKeyJWTGateway `yaml:"gateway"`
-}
-
-type PrivateKeyJWTGateway struct {
-	Target          string        `yaml:"target"`
-	CAFile          string        `yaml:"caFile"`
-	ServerName      string        `yaml:"serverName"`
-	BearerTokenFile string        `yaml:"bearerTokenFile"`
-	Timeout         time.Duration `yaml:"timeout"`
 }
 
 type Reader struct {
@@ -176,6 +175,8 @@ func defaults() Config {
 			Backend: "sqlite", SQLite: SQLite{Path: "/data/credentials.db"},
 			Encryption: Encryption{KEKFile: "/etc/credentials/kek", KEKID: "v1"},
 		},
+		Gateway:       GatewayClientConfig{Target: "https://127.0.0.1:8080", Timeout: 5 * time.Second},
+		PrivateKeyJWT: PrivateKeyJWTConfig{ProviderPollInterval: defaultPrivateJWTProviderPoll},
 	}
 }
 
@@ -295,6 +296,9 @@ func (c Config) validatePrivateKeyJWTBoundary() error {
 	}
 	if c.PrivateKeyJWT.GatewayCredentialDriver != "credential-bridge" || !c.PrivateKeyJWT.GatewayCredentialRuntime {
 		return errors.New("privateKeyJWT requires gatewayCredentialDriver=credential-bridge and gatewayCredentialRuntime=true")
+	}
+	if err := c.Gateway.Validate(); err != nil {
+		return fmt.Errorf("gateway: %w", err)
 	}
 	outputReferences := make(map[string]string, len(c.PrivateKeyJWT.Profiles))
 	for i, registration := range c.PrivateKeyJWT.Profiles {
@@ -486,17 +490,19 @@ func (v Vault) Validate() error {
 }
 
 const (
-	defaultPrivateKeyJWTPollInterval    = 60 * time.Second
 	defaultPrivateJWTAssertionTTL       = 120 * time.Second
 	defaultPrivateJWTRefreshBefore      = 60 * time.Second
 	defaultPrivateJWTSourcePollInterval = 60 * time.Second
 	defaultPrivateJWTTokenTimeout       = 5 * time.Second
+	defaultPrivateJWTProviderPoll       = 60 * time.Second
 	defaultPrivateKeyJWTGatewayTimeout  = 5 * time.Second
 	maxPrivateKeyJWTRegistrations       = 128
-	maxPrivateKeyJWTWorkspaces          = 128
 )
 
 func (c *PrivateKeyJWTConfig) applyDefaults() {
+	if c.ProviderPollInterval == 0 {
+		c.ProviderPollInterval = defaultPrivateJWTProviderPoll
+	}
 	for i := range c.Profiles {
 		if c.Profiles[i].AssertionTTL == 0 {
 			c.Profiles[i].AssertionTTL = defaultPrivateJWTAssertionTTL
@@ -511,22 +517,14 @@ func (c *PrivateKeyJWTConfig) applyDefaults() {
 			c.Profiles[i].TokenTimeout = defaultPrivateJWTTokenTimeout
 		}
 	}
-	for i := range c.Workspaces {
-		if c.Workspaces[i].PollInterval == 0 {
-			c.Workspaces[i].PollInterval = defaultPrivateKeyJWTPollInterval
-		}
-		if c.Workspaces[i].Gateway.Timeout == 0 {
-			c.Workspaces[i].Gateway.Timeout = defaultPrivateKeyJWTGatewayTimeout
-		}
-	}
 }
 
 func (c PrivateKeyJWTConfig) Validate() error {
 	if len(c.Profiles) > maxPrivateKeyJWTRegistrations {
 		return errors.New("privateKeyJWT.profiles has too many entries")
 	}
-	if len(c.Workspaces) > maxPrivateKeyJWTWorkspaces {
-		return errors.New("privateKeyJWT.workspaces has too many entries")
+	if c.ProviderPollInterval < time.Second || c.ProviderPollInterval > 24*time.Hour {
+		return errors.New("privateKeyJWT.providerPollInterval must be between 1s and 24h")
 	}
 	seenProfiles := make(map[string]struct{}, len(c.Profiles))
 	for i, registration := range c.Profiles {
@@ -551,25 +549,6 @@ func (c PrivateKeyJWTConfig) Validate() error {
 		}
 		if err := validatePrivateJWTRegistration(registration); err != nil {
 			return fmt.Errorf("privateKeyJWT.profiles[%d]: %w", i, err)
-		}
-	}
-	if len(c.Profiles) != 0 && len(c.Workspaces) == 0 {
-		return errors.New("privateKeyJWT.workspaces is required when profiles are configured")
-	}
-	seenWorkspaces := make(map[string]struct{}, len(c.Workspaces))
-	for i, workspace := range c.Workspaces {
-		if !validIdentity(workspace.Name) {
-			return fmt.Errorf("privateKeyJWT.workspaces[%d].name is invalid", i)
-		}
-		if _, exists := seenWorkspaces[workspace.Name]; exists {
-			return fmt.Errorf("privateKeyJWT workspace %q is duplicated", workspace.Name)
-		}
-		seenWorkspaces[workspace.Name] = struct{}{}
-		if workspace.PollInterval < time.Second || workspace.PollInterval > 24*time.Hour {
-			return fmt.Errorf("privateKeyJWT.workspaces[%d].pollInterval must be between 1s and 24h", i)
-		}
-		if err := validateGateway(workspace.Gateway); err != nil {
-			return fmt.Errorf("privateKeyJWT.workspaces[%d].gateway: %w", i, err)
 		}
 	}
 	return nil
@@ -635,12 +614,13 @@ func validHTTPSURL(raw string) bool {
 	return true
 }
 
-func validateGateway(g PrivateKeyJWTGateway) error {
+func (g GatewayClientConfig) Validate() error {
 	u, err := url.Parse(g.Target)
 	if err != nil || u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" ||
-		strings.ContainsAny(g.Target, "\r\n\t ") || !validHost(u.Hostname()) {
-		return errors.New("target must be an https URL without credentials, query, fragment or whitespace")
+		u.Path != "" && u.Path != "/" || u.RawPath != "" || u.RawQuery != "" ||
+		u.ForceQuery || u.Fragment != "" || strings.ContainsAny(g.Target, "\r\n\t ") ||
+		!validHost(u.Hostname()) {
+		return errors.New("target must be an https authority URL without credentials, path, query, fragment or whitespace")
 	}
 	if port := u.Port(); port != "" {
 		n, err := strconv.Atoi(port)
@@ -650,14 +630,17 @@ func validateGateway(g PrivateKeyJWTGateway) error {
 	} else if strings.HasSuffix(u.Host, ":") {
 		return errors.New("target has an invalid port")
 	}
-	if g.CAFile != "" && !absoluteFile(g.CAFile) {
+	if !absoluteFile(g.CAFile) {
 		return errors.New("caFile must be an absolute file path")
 	}
-	if !absoluteFile(g.BearerTokenFile) {
-		return errors.New("bearerTokenFile must be an absolute file path")
+	if !absoluteFile(g.ClientCertFile) || !absoluteFile(g.ClientKeyFile) {
+		return errors.New("clientCertFile and clientKeyFile must be absolute file paths")
 	}
-	if g.ServerName != "" && !validHost(g.ServerName) {
-		return errors.New("serverName is invalid")
+	if g.ClientCertFile == g.ClientKeyFile || g.ClientCertFile == g.CAFile || g.ClientKeyFile == g.CAFile {
+		return errors.New("gateway TLS certificate, key and CA files must be distinct")
+	}
+	if !validHost(g.ServerName) {
+		return errors.New("serverName is required and invalid")
 	}
 	if g.Timeout < 100*time.Millisecond || g.Timeout > 30*time.Second {
 		return errors.New("timeout must be between 100ms and 30s")

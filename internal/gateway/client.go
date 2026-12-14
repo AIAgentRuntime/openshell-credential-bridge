@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -13,22 +14,19 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode"
 
 	datamodel "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
 	openshell "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
-	maxBearerFileBytes = 16 * 1024
-	maxCAFileBytes     = 1 << 20
-	listPageSize       = 100
+	maxTLSFileBytes = 1 << 20
+	listPageSize    = 100
 	// DeliveryGenerationConfig is controller-owned non-secret Provider config.
 	// Its random value forces a fresh provider mutation without changing the
 	// user-visible credential reference or depending on secret-derived hashes.
@@ -43,17 +41,20 @@ var (
 	ErrRefreshOwned = errors.New("gateway credential is already refresh-owned")
 )
 
-// Config is the TLS and bearer configuration for one Gateway connection.
+// Config is the local Gateway operator-mTLS configuration. Bearer
+// authentication is intentionally not supported: OpenShell rejects an
+// Authorization header when an operator certificate is presented.
 type Config struct {
-	Target          string
-	CAFile          string
-	ServerName      string
-	BearerTokenFile string
-	Timeout         time.Duration
+	Target         string
+	CAFile         string
+	ClientCertFile string
+	ClientKeyFile  string
+	ServerName     string
+	Timeout        time.Duration
 }
 
 // Target identifies a Provider instance discovered from Gateway. It is never
-// loaded from Bridge configuration; the controller obtains it from List/Get.
+// loaded from Bridge configuration; the controller obtains it from ListProviders.
 type Target struct {
 	Workspace     string
 	ProviderID    string
@@ -62,43 +63,51 @@ type Target struct {
 	CredentialKey string
 }
 
-// Client is scoped to exactly one configured workspace, but may operate on
-// every Provider instance discovered in that workspace.
+// Client is one local Gateway control-plane connection. Workspace identity is
+// supplied per named workspace RPC; ListProviders always uses all_workspaces.
 type Client struct {
-	conn      *grpc.ClientConn
-	api       openshell.OpenShellClient
-	token     string
-	workspace string
-	timeout   time.Duration
+	conn    *grpc.ClientConn
+	api     openshell.OpenShellClient
+	timeout time.Duration
 }
 
-// Dial opens a TLS-only Gateway connection for one configured workspace.
-func Dial(ctx context.Context, cfg Config, workspace string) (*Client, error) {
-	if workspace == "" {
-		return nil, fmt.Errorf("%w: workspace is required", ErrBinding)
-	}
+// Dial opens a TLS-only Gateway connection with a dedicated OU=operator client
+// certificate. The client certificate is loaded for every new TLS handshake so
+// an atomic Secret replacement is picked up after the connection is rebuilt.
+func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	u, err := url.Parse(cfg.Target)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		u.Path != "" && u.Path != "/" || u.RawPath != "" || u.RawQuery != "" ||
+		(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.RawQuery != "" ||
 		u.Fragment != "" || strings.ContainsAny(cfg.Target, "\r\n\t ") {
 		return nil, fmt.Errorf("%w: gateway target must be an https authority URL", ErrBinding)
 	}
 	if cfg.Timeout <= 0 {
 		return nil, fmt.Errorf("%w: gateway timeout must be positive", ErrBinding)
 	}
-	token, err := readBearerToken(cfg.BearerTokenFile)
-	if err != nil {
-		return nil, err
+	if cfg.ServerName == "" || strings.ContainsAny(cfg.ServerName, "\r\n\t /") {
+		return nil, fmt.Errorf("%w: gateway server name is required", ErrBinding)
 	}
 	roots, err := loadRoots(cfg.CAFile)
 	if err != nil {
 		return nil, err
 	}
-	serverName := cfg.ServerName
-	if serverName == "" {
-		serverName = u.Hostname()
+	certificate, err := loadOperatorCertificate(cfg.ClientCertFile, cfg.ClientKeyFile)
+	if err != nil {
+		return nil, err
 	}
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: serverName}
+	tlsConfig := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		RootCAs:      roots,
+		ServerName:   cfg.ServerName,
+		Certificates: []tls.Certificate{certificate},
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			cert, err := loadOperatorCertificate(cfg.ClientCertFile, cfg.ClientKeyFile)
+			if err != nil {
+				return nil, err
+			}
+			return &cert, nil
+		},
+	}
 	dialCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	conn, err := grpc.DialContext(
@@ -108,25 +117,25 @@ func Dial(ctx context.Context, cfg Config, workspace string) (*Client, error) {
 		grpc.WithBlock(),
 	)
 	if err != nil {
-		return nil, errors.New("cannot connect to Gateway")
+		return nil, errors.New("cannot connect to Gateway with operator mTLS")
 	}
-	return &Client{conn: conn, api: openshell.NewOpenShellClient(conn), token: token, workspace: workspace, timeout: cfg.Timeout}, nil
+	return &Client{conn: conn, api: openshell.NewOpenShellClient(conn), timeout: cfg.Timeout}, nil
 }
 
 // NewClientFromConn adapts a generated client connection for deterministic
-// tests. Production code must use Dial, which enforces TLS and secure token
-// file loading before creating the connection.
-func NewClientFromConn(conn grpc.ClientConnInterface, token, workspace string) (*Client, error) {
-	return NewClientFromConnWithTimeout(conn, token, workspace, 5*time.Second)
+// tests. It has no authentication metadata and therefore exercises the same
+// operator-mTLS RPC contract at the application boundary.
+func NewClientFromConn(conn grpc.ClientConnInterface) (*Client, error) {
+	return NewClientFromConnWithTimeout(conn, 5*time.Second)
 }
 
 // NewClientFromConnWithTimeout adapts a generated client connection for tests
-// while preserving the same per-RPC deadline behavior as production clients.
-func NewClientFromConnWithTimeout(conn grpc.ClientConnInterface, token, workspace string, timeout time.Duration) (*Client, error) {
-	if conn == nil || strings.TrimSpace(token) == "" || workspace == "" || timeout <= 0 {
-		return nil, fmt.Errorf("%w: test client requires connection, bearer token, workspace and timeout", ErrBinding)
+// while preserving per-RPC deadline behavior and never injecting Bearer auth.
+func NewClientFromConnWithTimeout(conn grpc.ClientConnInterface, timeout time.Duration) (*Client, error) {
+	if conn == nil || timeout <= 0 {
+		return nil, fmt.Errorf("%w: test client requires connection and timeout", ErrBinding)
 	}
-	return &Client{api: openshell.NewOpenShellClient(conn), token: token, workspace: workspace, timeout: timeout}, nil
+	return &Client{api: openshell.NewOpenShellClient(conn), timeout: timeout}, nil
 }
 
 func (c *Client) Close() error {
@@ -136,8 +145,6 @@ func (c *Client) Close() error {
 	return c.conn.Close()
 }
 
-func (c *Client) Workspace() string { return c.workspace }
-
 func (c *Client) rpcContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if c.timeout <= 0 {
 		return ctx, func() {}
@@ -145,17 +152,17 @@ func (c *Client) rpcContext(ctx context.Context) (context.Context, context.Cance
 	return context.WithTimeout(ctx, c.timeout)
 }
 
-// ListProviders returns one page of redacted Provider records.
+// ListProviders returns one all-workspaces page of redacted Provider records.
 func (c *Client) ListProviders(ctx context.Context, pageToken string) ([]*datamodel.Provider, string, error) {
 	rpcCtx, cancel := c.rpcContext(ctx)
 	defer cancel()
-	response, err := c.api.ListProviders(withBearer(rpcCtx, c.token), &openshell.ListProvidersRequest{
-		WorkspaceScope: workspaceScope(c.workspace),
+	response, err := c.api.ListProviders(rpcCtx, &openshell.ListProvidersRequest{
+		WorkspaceScope: allWorkspacesScope(),
 		PageSize:       listPageSize,
 		PageToken:      pageToken,
 	})
 	if err != nil {
-		return nil, "", sanitizeRPCError(err, "cannot list Gateway providers")
+		return nil, "", sanitizeRPCError(err, "cannot list Gateway providers across workspaces")
 	}
 	if response == nil {
 		return nil, "", status.Error(codes.Unavailable, "Gateway returned no provider list")
@@ -163,14 +170,14 @@ func (c *Client) ListProviders(ctx context.Context, pageToken string) ([]*datamo
 	return response.GetProviders(), response.GetNextPageToken(), nil
 }
 
-func (c *Client) GetProvider(ctx context.Context, name string) (*datamodel.Provider, error) {
-	if strings.TrimSpace(name) == "" {
-		return nil, fmt.Errorf("%w: provider name is required", ErrBinding)
+func (c *Client) GetProvider(ctx context.Context, workspace, name string) (*datamodel.Provider, error) {
+	if strings.TrimSpace(workspace) == "" || strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("%w: workspace and provider name are required", ErrBinding)
 	}
 	rpcCtx, cancel := c.rpcContext(ctx)
 	defer cancel()
-	response, err := c.api.GetProvider(withBearer(rpcCtx, c.token), &openshell.GetProviderRequest{
-		WorkspaceScope: workspaceScope(c.workspace),
+	response, err := c.api.GetProvider(rpcCtx, &openshell.GetProviderRequest{
+		WorkspaceScope: namedWorkspaceScope(workspace),
 		Name:           name,
 	})
 	if err != nil {
@@ -182,14 +189,14 @@ func (c *Client) GetProvider(ctx context.Context, name string) (*datamodel.Provi
 	return response.GetProvider(), nil
 }
 
-func (c *Client) GetProviderProfile(ctx context.Context, id string) (*openshell.ProviderProfile, error) {
-	if strings.TrimSpace(id) == "" {
-		return nil, fmt.Errorf("%w: provider profile ID is required", ErrBinding)
+func (c *Client) GetProviderProfile(ctx context.Context, workspace, id string) (*openshell.ProviderProfile, error) {
+	if strings.TrimSpace(workspace) == "" || strings.TrimSpace(id) == "" {
+		return nil, fmt.Errorf("%w: workspace and provider profile ID are required", ErrBinding)
 	}
 	rpcCtx, cancel := c.rpcContext(ctx)
 	defer cancel()
-	response, err := c.api.GetProviderProfile(withBearer(rpcCtx, c.token), &openshell.GetProviderProfileRequest{
-		WorkspaceScope: workspaceScope(c.workspace),
+	response, err := c.api.GetProviderProfile(rpcCtx, &openshell.GetProviderProfileRequest{
+		WorkspaceScope: namedWorkspaceScope(workspace),
 		Id:             id,
 	})
 	if err != nil {
@@ -202,11 +209,11 @@ func (c *Client) GetProviderProfile(ctx context.Context, id string) (*openshell.
 }
 
 // RefreshOwned reports whether Gateway refresh state owns one credential.
-func (c *Client) RefreshOwned(ctx context.Context, providerName, credentialKey string) (bool, error) {
+func (c *Client) RefreshOwned(ctx context.Context, workspace, providerName, credentialKey string) (bool, error) {
 	rpcCtx, cancel := c.rpcContext(ctx)
 	defer cancel()
-	response, err := c.api.GetProviderRefreshStatus(withBearer(rpcCtx, c.token), &openshell.GetProviderRefreshStatusRequest{
-		WorkspaceScope: workspaceScope(c.workspace),
+	response, err := c.api.GetProviderRefreshStatus(rpcCtx, &openshell.GetProviderRefreshStatusRequest{
+		WorkspaceScope: namedWorkspaceScope(workspace),
 		Provider:       providerName,
 		CredentialKey:  credentialKey,
 	})
@@ -223,17 +230,17 @@ func (c *Client) RefreshOwned(ctx context.Context, providerName, credentialKey s
 // publication. The credential key may be absent when a static optional
 // credential has not yet been published.
 func (c *Client) Preflight(ctx context.Context, target Target) (*datamodel.Provider, error) {
-	if err := validateTarget(target, c.workspace); err != nil {
+	if err := validateTarget(target); err != nil {
 		return nil, err
 	}
-	provider, err := c.GetProvider(ctx, target.ProviderName)
+	provider, err := c.GetProvider(ctx, target.Workspace, target.ProviderName)
 	if err != nil {
 		return nil, err
 	}
 	if err := validateProviderIdentity(target, provider); err != nil {
 		return nil, err
 	}
-	owned, err := c.RefreshOwned(ctx, target.ProviderName, target.CredentialKey)
+	owned, err := c.RefreshOwned(ctx, target.Workspace, target.ProviderName, target.CredentialKey)
 	if err != nil {
 		return nil, err
 	}
@@ -250,10 +257,8 @@ func (c *Client) Preflight(ctx context.Context, target Target) (*datamodel.Provi
 // PublishGeneration mutates only non-secret Provider config and expiry. The
 // stable credential handle is pre-registered on the Provider; no credential
 // value or hcv reference crosses this boundary during privatejwt rotation.
-// A lost response is replayed with the same request ID; a known CAS conflict
-// is reconciled by reading the instance again and using a fresh request ID.
 func (c *Client) PublishGeneration(ctx context.Context, target Target, expiresAt time.Time) error {
-	if err := validateTarget(target, c.workspace); err != nil {
+	if err := validateTarget(target); err != nil {
 		return err
 	}
 	if expiresAt.IsZero() || !expiresAt.After(time.Now()) {
@@ -273,7 +278,7 @@ func (c *Client) PublishGeneration(ctx context.Context, target Target, expiresAt
 		}
 		req := updateRequest(target, provider.GetMetadata().GetResourceVersion(), expiresAt, requestID)
 		rpcCtx, cancel := c.rpcContext(ctx)
-		response, err := c.api.UpdateProvider(withBearer(rpcCtx, c.token), req)
+		response, err := c.api.UpdateProvider(rpcCtx, req)
 		cancel()
 		if err == nil {
 			return validateUpdateResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), response)
@@ -286,7 +291,7 @@ func (c *Client) PublishGeneration(ctx context.Context, target Target, expiresAt
 				return ctxErr
 			}
 			replayCtx, replayCancel := c.rpcContext(ctx)
-			replay, replayErr := c.api.UpdateProvider(withBearer(replayCtx, c.token), req)
+			replay, replayErr := c.api.UpdateProvider(replayCtx, req)
 			replayCancel()
 			if replayErr == nil {
 				return validateUpdateResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), replay)
@@ -306,27 +311,21 @@ func (c *Client) PublishReference(ctx context.Context, target Target, _ string, 
 
 func updateRequest(target Target, version uint64, expiresAt time.Time, requestID string) *openshell.UpdateProviderRequest {
 	return &openshell.UpdateProviderRequest{
-		WorkspaceScope: workspaceScope(target.Workspace),
+		WorkspaceScope: namedWorkspaceScope(target.Workspace),
 		Provider: &datamodel.Provider{
 			Metadata: &datamodel.ObjectMeta{
-				Id:              target.ProviderID,
-				Name:            target.ProviderName,
-				Workspace:       target.Workspace,
-				ResourceVersion: version,
+				Id: target.ProviderID, Name: target.ProviderName, Workspace: target.Workspace, ResourceVersion: version,
 			},
 			Config: map[string]string{DeliveryGenerationConfig: deliveryGenerationPrefix + requestID},
 		},
-		CredentialExpirationTimes: map[string]*timestamppb.Timestamp{
-			target.CredentialKey: timestamppb.New(expiresAt),
-		},
-		RequestId: requestID,
+		CredentialExpirationTimes: map[string]*timestamppb.Timestamp{target.CredentialKey: timestamppb.New(expiresAt)},
+		RequestId:                 requestID,
 	}
 }
 
-func validateTarget(target Target, workspace string) error {
-	if target.Workspace == "" || target.Workspace != workspace || target.ProviderID == "" ||
-		target.ProviderName == "" || target.ProviderType == "" || target.CredentialKey == "" {
-		return fmt.Errorf("%w: incomplete or cross-workspace provider target", ErrBinding)
+func validateTarget(target Target) error {
+	if target.Workspace == "" || target.ProviderID == "" || target.ProviderName == "" || target.ProviderType == "" || target.CredentialKey == "" {
+		return fmt.Errorf("%w: incomplete provider target", ErrBinding)
 	}
 	return nil
 }
@@ -364,12 +363,12 @@ func isOwnedDeliveryGeneration(value string) bool {
 	return strings.HasPrefix(value, deliveryGenerationPrefix) && len(strings.TrimPrefix(value, deliveryGenerationPrefix)) == 36
 }
 
-func workspaceScope(workspace string) *datamodel.WorkspaceSelector {
+func namedWorkspaceScope(workspace string) *datamodel.WorkspaceSelector {
 	return &datamodel.WorkspaceSelector{Selection: &datamodel.WorkspaceSelector_Workspace{Workspace: workspace}}
 }
 
-func withBearer(ctx context.Context, token string) context.Context {
-	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+func allWorkspacesScope() *datamodel.WorkspaceSelector {
+	return &datamodel.WorkspaceSelector{Selection: &datamodel.WorkspaceSelector_AllWorkspaces{AllWorkspaces: &datamodel.AllWorkspaces{}}}
 }
 
 func sanitizeRPCError(err error, message string) error {
@@ -383,51 +382,84 @@ func sanitizeRPCError(err error, message string) error {
 	return status.Error(code, message)
 }
 
-func readBearerToken(path string) (string, error) {
+func loadOperatorCertificate(certPath, keyPath string) (tls.Certificate, error) {
+	certPEM, err := readTLSFile(certPath, "client certificate")
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	keyPEM, err := readTLSFile(keyPath, "client key")
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	certificate, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		return tls.Certificate{}, errors.New("invalid gateway client certificate or key")
+	}
+	if len(certificate.Certificate) == 0 {
+		return tls.Certificate{}, errors.New("gateway client certificate is empty")
+	}
+	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
+	if err != nil {
+		return tls.Certificate{}, errors.New("invalid gateway client certificate")
+	}
+	if len(leaf.Subject.OrganizationalUnit) != 1 || leaf.Subject.OrganizationalUnit[0] != "operator" {
+		return tls.Certificate{}, errors.New("gateway client certificate must have exact OU=operator")
+	}
+	if !hasClientAuthUsage(leaf) {
+		return tls.Certificate{}, errors.New("gateway client certificate must allow client authentication")
+	}
+	certificate.Leaf = leaf
+	return certificate, nil
+}
+
+func hasClientAuthUsage(cert *x509.Certificate) bool {
+	if len(cert.ExtKeyUsage) == 0 {
+		return false
+	}
+	for _, usage := range cert.ExtKeyUsage {
+		if usage == x509.ExtKeyUsageClientAuth || usage == x509.ExtKeyUsageAny {
+			return true
+		}
+	}
+	return false
+}
+
+func readTLSFile(path, description string) ([]byte, error) {
 	if path == "" {
-		return "", errors.New("gateway bearer token file is required")
+		return nil, fmt.Errorf("gateway %s file is required", description)
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return "", errors.New("cannot open gateway bearer token file")
+		return nil, fmt.Errorf("cannot open gateway %s file", description)
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxBearerFileBytes || info.Mode().Perm()&0o022 != 0 {
-		return "", errors.New("invalid gateway bearer token file")
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxTLSFileBytes || info.Mode().Perm()&0o022 != 0 {
+		return nil, fmt.Errorf("invalid gateway %s file", description)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxBearerFileBytes+1))
-	if err != nil || len(data) == 0 || len(data) > maxBearerFileBytes {
-		return "", errors.New("invalid gateway bearer token file")
+	data, err := io.ReadAll(io.LimitReader(file, maxTLSFileBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxTLSFileBytes {
+		return nil, fmt.Errorf("invalid gateway %s file", description)
 	}
-	token := string(data)
-	if strings.TrimSpace(token) != token || strings.ContainsFunc(token, unicode.IsControl) {
-		return "", errors.New("invalid gateway bearer token file")
-	}
-	return token, nil
+	return data, nil
 }
 
 func loadRoots(path string) (*x509.CertPool, error) {
-	if path == "" {
-		return nil, nil
-	}
-	file, err := os.Open(path)
+	data, err := readTLSFile(path, "CA")
 	if err != nil {
-		return nil, errors.New("cannot open gateway CA file")
+		return nil, err
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxCAFileBytes {
-		return nil, errors.New("invalid gateway CA file")
+	for rest := data; len(rest) > 0; {
+		block, next := pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if strings.Contains(block.Type, "PRIVATE KEY") {
+			return nil, errors.New("gateway CA file must not contain private keys")
+		}
+		rest = next
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxCAFileBytes+1))
-	if err != nil || len(data) == 0 || len(data) > maxCAFileBytes {
-		return nil, errors.New("invalid gateway CA file")
-	}
-	roots, err := x509.SystemCertPool()
-	if err != nil || roots == nil {
-		roots = x509.NewCertPool()
-	}
+	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(data) {
 		return nil, errors.New("gateway CA file contains no certificates")
 	}
