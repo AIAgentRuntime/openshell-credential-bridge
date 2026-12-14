@@ -122,13 +122,18 @@ cache:
   ttl: {{ .Values.cache.ttl | quote }}
   maxEntries: {{ .Values.cache.maxEntries }}
 {{- if .Values.privateKeyJWT.profiles }}
+gateway:
+  target: {{ .Values.gatewayClient.target | quote }}
+  caFile: {{ .Values.gatewayClient.caFile | quote }}
+  clientCertFile: {{ .Values.gatewayClient.clientCertFile | quote }}
+  clientKeyFile: {{ .Values.gatewayClient.clientKeyFile | quote }}
+  serverName: {{ .Values.gatewayClient.serverName | quote }}
+  timeout: {{ .Values.gatewayClient.timeout | quote }}
 privateKeyJWT:
   gatewayCredentialDriver: {{ .Values.privateKeyJWT.gatewayCredentialDriver | quote }}
   gatewayCredentialRuntime: {{ .Values.privateKeyJWT.gatewayCredentialRuntime }}
   profiles:
     {{- toYaml .Values.privateKeyJWT.profiles | nindent 4 }}
-  workspaces:
-    {{- toYaml .Values.privateKeyJWT.workspaces | nindent 4 }}
 {{- end }}
 storage:
   # The store is the source of truth for the Identity Manager across restarts

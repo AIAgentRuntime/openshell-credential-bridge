@@ -68,6 +68,20 @@ cache:
   ttl: 60s
   maxEntries: 256
 
+gatewayClient:
+  # -- Local Gateway sidecar HTTPS authority.
+  target: https://127.0.0.1:8080
+  # -- Trusted Gateway server CA bundle mounted into the Bridge container.
+  caFile: /run/secrets/gateway/ca.crt
+  # -- Dedicated client leaf certificate with exact OU=operator.
+  clientCertFile: /run/secrets/gateway/operator.crt
+  # -- Private key for the dedicated operator client certificate.
+  clientKeyFile: /run/secrets/gateway/operator.key
+  # -- Gateway TLS server name.
+  serverName: openshell-gateway
+  # -- Per-RPC timeout and initial connection timeout.
+  timeout: 5s
+
 privateKeyJWT:
   # -- Set only when the Gateway uses the external credential-bridge UDS driver.
   gatewayCredentialDriver: ""
@@ -76,9 +90,9 @@ privateKeyJWT:
   # -- Each profile is one complete, independent private_key_jwt parameter set.
   # -- Provider.type selects profileID exactly; profiles never inherit OAuth or
   # -- Vault fields from Gateway/global defaults. Both source modes poll/fingerprint
-  # -- the private key; only the access-token output is written through Vault.
-  # -- Output refs must also be driver-readable; files mode requires a mounted
-  # -- mapping refreshed by the file producer.
+  # -- the private key; access-token values remain process-local in the registry.
+  # -- Output refs must be driver-readable as stable hcv identities; files mode
+  # -- requires a mounted mapping only for ordinary fallback resolution.
   profiles: []
   # Example:
   # profiles:
@@ -97,7 +111,6 @@ privateKeyJWT:
   #     sourcePollInterval: 60s
   #     tokenTimeout: 5s
   # For source=files, privateKeyRef must exactly match reader.files.mappings.
-  workspaces: []
 
 storage:
   # -- sqlite (default) or postgres. Switching backend does not migrate data.

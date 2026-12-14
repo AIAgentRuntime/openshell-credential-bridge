@@ -325,7 +325,6 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	})
 
 	var privateController *privatejwt.Controller
-	var gatewayClients []*gateway.Client
 	if len(cfg.PrivateKeyJWT.Profiles) != 0 {
 		registrations := make([]privatejwt.Registration, 0, len(cfg.PrivateKeyJWT.Profiles))
 		for _, registration := range cfg.PrivateKeyJWT.Profiles {
@@ -339,34 +338,23 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 				SourcePollInterval: registration.SourcePollInterval, TokenTimeout: registration.TokenTimeout,
 			})
 		}
-		privateWorkspaces := make([]privatejwt.Workspace, 0, len(cfg.PrivateKeyJWT.Workspaces))
-		for _, workspace := range cfg.PrivateKeyJWT.Workspaces {
-			client, err := gateway.Dial(ctx, gateway.Config{
-				Target: workspace.Gateway.Target, CAFile: workspace.Gateway.CAFile,
-				ServerName: workspace.Gateway.ServerName, BearerTokenFile: workspace.Gateway.BearerTokenFile,
-				Timeout: workspace.Gateway.Timeout,
-			}, workspace.Name)
-			if err != nil {
-				return fmt.Errorf("private_key_jwt Gateway setup for workspace %s failed: %w", workspace.Name, err)
-			}
-			gatewayClients = append(gatewayClients, client)
-			privateWorkspaces = append(privateWorkspaces, privatejwt.Workspace{
-				Name: workspace.Name, PollInterval: workspace.PollInterval, Gateway: client,
-			})
+		client, err := gateway.Dial(ctx, gateway.Config{
+			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
+			ClientCertFile: cfg.Gateway.ClientCertFile, ClientKeyFile: cfg.Gateway.ClientKeyFile,
+			ServerName: cfg.Gateway.ServerName, Timeout: cfg.Gateway.Timeout,
+		})
+		if err != nil {
+			return fmt.Errorf("private_key_jwt Gateway setup failed: %w", err)
 		}
-		defer func() {
-			for _, client := range gatewayClients {
-				_ = client.Close()
-			}
-		}()
+		defer func() { _ = client.Close() }()
 		fileReferences := make(map[backend.Reference]struct{}, len(cfg.Reader.Files.Mappings))
 		for _, mapping := range cfg.Reader.Files.Mappings {
 			fileReferences[backend.Reference{Mount: mapping.Mount, Path: mapping.Path, Key: mapping.Key}] = struct{}{}
 		}
-		privateController, err = privatejwt.NewControllerWithRegistry(registrations, privateWorkspaces,
+		privateController, err = privatejwt.NewControllerWithGateway(registrations, client, cfg.PrivateKeyJWT.ProviderPollInterval,
 			privateJWTReader{defaultResolver: resolver, resolvers: workspaceResolvers,
 				allowedPrefixes: cfg.Vault.AllowedPrefixes, workspacePrefixes: workspacePrefixes,
-				fileReferences: fileReferences}, nil, logger, observer, memoryTokens)
+				fileReferences: fileReferences}, logger, observer, memoryTokens)
 		if err != nil {
 			return fmt.Errorf("private_key_jwt controller setup failed: %w", err)
 		}

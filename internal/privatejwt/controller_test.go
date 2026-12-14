@@ -32,6 +32,7 @@ type fakeControllerGateway struct {
 	deliver          func()
 	listStarted      chan struct{}
 	listRelease      chan struct{}
+	listCalls        int
 }
 
 func (f *fakeControllerGateway) ListProviders(ctx context.Context, page string) ([]*datamodel.Provider, string, error) {
@@ -50,6 +51,7 @@ func (f *fakeControllerGateway) ListProviders(ctx context.Context, page string) 
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.listCalls++
 	start := 0
 	if page != "" {
 		parsed, err := strconv.Atoi(page)
@@ -72,7 +74,7 @@ func (f *fakeControllerGateway) ListProviders(ctx context.Context, page string) 
 	return f.providers[start:end], next, nil
 }
 
-func (f *fakeControllerGateway) GetProviderProfile(_ context.Context, profileID string) (*openshell.ProviderProfile, error) {
+func (f *fakeControllerGateway) GetProviderProfile(_ context.Context, _ string, profileID string) (*openshell.ProviderProfile, error) {
 	if f.profiles != nil {
 		return f.profiles[profileID], nil
 	}
@@ -208,6 +210,53 @@ func testRegistrationValues(profileID, registrationID, source, privateKeyRef, en
 		TokenEndpoint: endpoint, ClientID: clientID, Audience: audience,
 		CredentialKey: credentialKey, AssertionTTL: DefaultAssertionTTL,
 		RefreshBefore: defaultRefreshBefore, SourcePollInterval: time.Nanosecond, TokenTimeout: defaultTokenTimeout,
+	}
+}
+
+func TestControllerAllWorkspaceDiscoveryDynamicLifecycleAndRestart(t *testing.T) {
+	gatewayFake := &fakeControllerGateway{
+		providers: []*datamodel.Provider{
+			{Metadata: &datamodel.ObjectMeta{Id: "a", Name: "provider-a", Workspace: "team-a", ResourceVersion: 3}, Type: "profile"},
+			{Metadata: &datamodel.ObjectMeta{Id: "b", Name: "provider-b", Workspace: "team-b", ResourceVersion: 3}, Type: "profile"},
+		},
+		profiles: map[string]*openshell.ProviderProfile{"profile": testProfile()},
+	}
+	reader := &fakeControllerReader{values: []string{"key-a", "key-b"}}
+	controller, err := NewControllerWithGateway([]Registration{testRegistration("vault")}, gatewayFake, time.Minute, reader, nil, nil, tokenregistry.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.reconcileAllWorkspaces(context.Background())
+	if gatewayFake.listCalls < 2 {
+		t.Fatalf("all-workspace pagination calls = %d, want at least 2", gatewayFake.listCalls)
+	}
+	for _, owner := range []tokenregistry.Owner{
+		{Workspace: "team-a", ProviderID: "a", Provider: "provider-a", CredentialKey: "ACCESS_TOKEN"},
+		{Workspace: "team-b", ProviderID: "b", Provider: "provider-b", CredentialKey: "ACCESS_TOKEN"},
+	} {
+		value, matched, err := controller.tokens.Lookup(context.Background(), owner, "hcv:secret/data/tokens#access_token")
+		if err != nil || !matched || value.Token == "" {
+			t.Fatalf("owner %+v lookup matched=%v err=%v", owner, matched, err)
+		}
+	}
+
+	gatewayFake.mu.Lock()
+	gatewayFake.providers = gatewayFake.providers[:1]
+	gatewayFake.mu.Unlock()
+	controller.reconcileAllWorkspaces(context.Background())
+	if _, matched, err := controller.tokens.Lookup(context.Background(), tokenregistry.Owner{Workspace: "team-b", ProviderID: "b", Provider: "provider-b", CredentialKey: "ACCESS_TOKEN"}, "hcv:secret/data/tokens#access_token"); matched {
+		t.Fatalf("deleted workspace token remained available: matched=%v err=%v", matched, err)
+	}
+
+	restarted, err := NewControllerWithGateway([]Registration{testRegistration("vault")}, gatewayFake, time.Minute, &fakeControllerReader{values: []string{"key-restart"}}, nil, nil, tokenregistry.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	restarted.reconcileAllWorkspaces(context.Background())
+	if _, matched, err := restarted.tokens.Lookup(context.Background(), tokenregistry.Owner{Workspace: "team-a", ProviderID: "a", Provider: "provider-a", CredentialKey: "ACCESS_TOKEN"}, "hcv:secret/data/tokens#access_token"); err != nil || !matched {
+		t.Fatalf("restart rescan did not remint team-a token: matched=%v err=%v", matched, err)
 	}
 }
 

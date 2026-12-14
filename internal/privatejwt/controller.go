@@ -55,7 +55,7 @@ type Registration struct {
 // OpenShell gRPC services behind this interface.
 type Gateway interface {
 	ListProviders(context.Context, string) ([]*datamodel.Provider, string, error)
-	GetProviderProfile(context.Context, string) (*openshell.ProviderProfile, error)
+	GetProviderProfile(context.Context, string, string) (*openshell.ProviderProfile, error)
 	Preflight(context.Context, gateway.Target) (*datamodel.Provider, error)
 	PublishGeneration(context.Context, gateway.Target, time.Time) error
 }
@@ -116,15 +116,18 @@ type instance struct {
 // deliberately process memory only; no token, assertion, PEM, or registration
 // state is written to Bridge storage.
 type Controller struct {
-	registrations map[registrationKey]Registration
-	workspaces    []Workspace
-	reader        Reader
-	tokens        *tokenregistry.Registry
-	logger        *slog.Logger
-	observer      *observe.Observer
-	minterFactory func(Contract) (Minter, error)
-	now           func() time.Time
-	retryJitter   func(time.Duration) time.Duration
+	registrations        map[registrationKey]Registration
+	workspaces           []Workspace
+	gateway              Gateway
+	providerPollInterval time.Duration
+	knownWorkspaces      map[string]struct{}
+	reader               Reader
+	tokens               *tokenregistry.Registry
+	logger               *slog.Logger
+	observer             *observe.Observer
+	minterFactory        func(Contract) (Minter, error)
+	now                  func() time.Time
+	retryJitter          func(time.Duration) time.Duration
 
 	workspaceLocksMu sync.Mutex
 	workspaceLocks   map[string]*sync.Mutex
@@ -174,12 +177,13 @@ func NewControllerWithRegistry(registrations []Registration, workspaces []Worksp
 		normalizedWorkspaces[i] = workspace
 	}
 	return &Controller{
-		registrations: registry,
-		workspaces:    normalizedWorkspaces,
-		reader:        reader,
-		tokens:        tokens,
-		logger:        logger,
-		observer:      observer,
+		registrations:   registry,
+		workspaces:      normalizedWorkspaces,
+		knownWorkspaces: make(map[string]struct{}),
+		reader:          reader,
+		tokens:          tokens,
+		logger:          logger,
+		observer:        observer,
 		minterFactory: func(contract Contract) (Minter, error) {
 			return NewHTTPMinter(Config{
 				TokenEndpoint: contract.TokenEndpoint,
@@ -197,6 +201,22 @@ func NewControllerWithRegistry(registrations []Registration, workspaces []Worksp
 		instances:      make(map[instanceKey]*instance),
 		sharedOutputs:  make(map[outputKey]sharedOutput),
 	}, nil
+}
+
+// NewControllerWithGateway wires the production sidecar mode: one operator-mTLS
+// Gateway client performs all-workspaces discovery, while named workspace
+// operations are selected from each discovered Provider instance.
+func NewControllerWithGateway(registrations []Registration, client Gateway, providerPollInterval time.Duration, reader Reader, logger *slog.Logger, observer *observe.Observer, tokens *tokenregistry.Registry) (*Controller, error) {
+	if client == nil || providerPollInterval <= 0 {
+		return nil, errors.New("private_key_jwt Gateway client and provider poll interval are required")
+	}
+	controller, err := NewControllerWithRegistry(registrations, nil, reader, nil, logger, observer, tokens)
+	if err != nil {
+		return nil, err
+	}
+	controller.gateway = client
+	controller.providerPollInterval = providerPollInterval
+	return controller, nil
 }
 
 // Run performs an immediate startup rescan, then bounded polling until ctx is
@@ -231,6 +251,10 @@ func (r Registration) contract(profile Contract) Contract {
 }
 
 func (c *Controller) Run(ctx context.Context) {
+	if c.gateway != nil {
+		c.runAllWorkspaces(ctx)
+		return
+	}
 	if len(c.workspaces) == 0 {
 		return
 	}
@@ -245,6 +269,47 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 	<-ctx.Done()
 	workers.Wait()
+}
+
+func (c *Controller) runAllWorkspaces(ctx context.Context) {
+	c.reconcileAllWorkspaces(ctx)
+	ticker := time.NewTicker(c.providerPollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			c.reconcileAllWorkspaces(ctx)
+		}
+	}
+}
+
+func (c *Controller) reconcileAllWorkspaces(ctx context.Context) {
+	start := c.now()
+	providers, err := c.listProviders(ctx, c.gateway)
+	if err != nil {
+		c.event("reconcile_all_failed", "", "", "", "", "", err, time.Since(start))
+		c.record("privatejwt_reconcile", "error", time.Since(start))
+		return
+	}
+	byWorkspace := make(map[string][]*datamodel.Provider)
+	for _, provider := range providers {
+		workspace := provider.GetMetadata().GetWorkspace()
+		if workspace != "" {
+			byWorkspace[workspace] = append(byWorkspace[workspace], provider)
+		}
+	}
+	for workspace := range c.knownWorkspaces {
+		if _, ok := byWorkspace[workspace]; !ok {
+			byWorkspace[workspace] = nil
+		}
+	}
+	for workspace, scopedProviders := range byWorkspace {
+		c.knownWorkspaces[workspace] = struct{}{}
+		c.reconcileWorkspaceProviders(ctx, Workspace{Name: workspace, Gateway: &scopedGateway{parent: c.gateway, workspace: workspace, providers: scopedProviders}}, scopedProviders)
+	}
+	c.record("privatejwt_reconcile", "success", time.Since(start))
 }
 
 func (c *Controller) runWorkspace(ctx context.Context, workspace Workspace) {
@@ -262,16 +327,19 @@ func (c *Controller) runWorkspace(ctx context.Context, workspace Workspace) {
 }
 
 func (c *Controller) reconcileWorkspace(ctx context.Context, workspace Workspace) {
+	providers, err := c.listProviders(ctx, workspace.Gateway)
+	if err != nil {
+		c.event("reconcile_failed", workspace.Name, "", "", "", "", err, 0)
+		return
+	}
+	c.reconcileWorkspaceProviders(ctx, workspace, providers)
+}
+
+func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace Workspace, providers []*datamodel.Provider) {
 	lock := c.workspaceLock(workspace.Name)
 	lock.Lock()
 	defer lock.Unlock()
 	start := c.now()
-	providers, err := c.listProviders(ctx, workspace.Gateway)
-	if err != nil {
-		c.event("reconcile_failed", workspace.Name, "", "", "", "", err, time.Since(start))
-		c.record("privatejwt_reconcile", "error", time.Since(start))
-		return
-	}
 	seen := make(map[instanceKey]struct{})
 	contracts := make(map[string]Contract)
 	registrationContracts := make(map[registrationKey]string)
@@ -283,7 +351,7 @@ func (c *Controller) reconcileWorkspace(ctx context.Context, workspace Workspace
 		}
 		contract, ok := contracts[provider.GetType()]
 		if !ok {
-			profile, profileErr := workspace.Gateway.GetProviderProfile(ctx, provider.GetType())
+			profile, profileErr := workspace.Gateway.GetProviderProfile(ctx, workspace.Name, provider.GetType())
 			if profileErr != nil {
 				c.event("profile_rejected", workspace.Name, metadata.GetId(), metadata.GetName(), "", provider.GetType(), profileErr, 0)
 				continue
@@ -364,6 +432,48 @@ func (c *Controller) listProviders(ctx context.Context, client Gateway) ([]*data
 		}
 		page = next
 	}
+}
+
+type scopedGateway struct {
+	parent    Gateway
+	workspace string
+	providers []*datamodel.Provider
+}
+
+func (g *scopedGateway) ListProviders(_ context.Context, page string) ([]*datamodel.Provider, string, error) {
+	start := 0
+	if page != "" {
+		if _, err := fmt.Sscanf(page, "%d", &start); err != nil || start < 0 {
+			return nil, "", errors.New("invalid provider page token")
+		}
+	}
+	if start >= len(g.providers) {
+		return nil, "", nil
+	}
+	end := start + 100
+	if end > len(g.providers) {
+		end = len(g.providers)
+	}
+	next := ""
+	if end < len(g.providers) {
+		next = fmt.Sprintf("%d", end)
+	}
+	return g.providers[start:end], next, nil
+}
+
+func (g *scopedGateway) GetProviderProfile(ctx context.Context, workspace, profileID string) (*openshell.ProviderProfile, error) {
+	if workspace != g.workspace {
+		return nil, errors.New("provider workspace mismatch")
+	}
+	return g.parent.GetProviderProfile(ctx, workspace, profileID)
+}
+
+func (g *scopedGateway) Preflight(ctx context.Context, target gateway.Target) (*datamodel.Provider, error) {
+	return g.parent.Preflight(ctx, target)
+}
+
+func (g *scopedGateway) PublishGeneration(ctx context.Context, target gateway.Target, expiresAt time.Time) error {
+	return g.parent.PublishGeneration(ctx, target, expiresAt)
 }
 
 func (c *Controller) reconcileInstance(ctx context.Context, key instanceKey, discovered instance) {

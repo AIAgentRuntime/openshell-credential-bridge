@@ -123,6 +123,18 @@
         "failFast": { "type": "boolean" }
       }
     },
+    "gatewayClient": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": { "type": "string", "minLength": 1 },
+        "caFile": { "type": "string", "pattern": "^/" },
+        "clientCertFile": { "type": "string", "pattern": "^/" },
+        "clientKeyFile": { "type": "string", "pattern": "^/" },
+        "serverName": { "type": "string", "minLength": 1 },
+        "timeout": { "type": "string" }
+      }
+    },
     "privateKeyJWT": {
       "type": "object",
       "additionalProperties": false,
@@ -150,30 +162,6 @@
               "refreshBefore": { "type": "string" },
               "sourcePollInterval": { "type": "string" },
               "tokenTimeout": { "type": "string" }
-            }
-          }
-        },
-        "workspaces": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["name", "gateway"],
-            "properties": {
-              "name": { "type": "string", "minLength": 1 },
-              "pollInterval": { "type": "string" },
-              "gateway": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["target", "bearerTokenFile"],
-                "properties": {
-                  "target": { "type": "string", "minLength": 1 },
-                  "caFile": { "type": "string" },
-                  "serverName": { "type": "string" },
-                  "bearerTokenFile": { "type": "string", "minLength": 1 },
-                  "timeout": { "type": "string" }
-                }
-              }
             }
           }
         }
