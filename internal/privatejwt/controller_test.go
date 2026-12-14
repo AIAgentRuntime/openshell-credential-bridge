@@ -849,6 +849,38 @@ func TestControllerCredentialArrayReorderDoesNotSwapTokens(t *testing.T) {
 	}
 }
 
+func TestControllerCredentialRenameKeepsRegistryBinding(t *testing.T) {
+	profile := testProfile()
+	gatewayFake := &fakeControllerGateway{
+		providers: []*datamodel.Provider{testProvider("p1", "one")},
+		profiles:  map[string]*openshell.ProviderProfile{"profile": profile},
+	}
+	controller, err := NewController(nil, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, &fakeControllerReader{values: []string{"key-a", "key-b"}}, &fakeControllerWriter{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-a" {
+		t.Fatalf("initial token = %q", got)
+	}
+	profile.Credentials[0].Name = "api_token"
+	profile.Annotations = map[string]string{
+		credentialAnnotation("api_token", "kind"):                 KindPrivateJWTRefresh,
+		credentialAnnotation("api_token", "private_key_ref"):      "hcv:secret/data/keys#private_key",
+		credentialAnnotation("api_token", "access_token_ref"):     "hcv:secret/data/tokens#access_token",
+		credentialAnnotation("api_token", "client_id"):            "client",
+		credentialAnnotation("api_token", "source_poll_interval"): "1ns",
+	}
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if _, ok := controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "access_token"}]; ok {
+		t.Fatal("old credential name instance remained")
+	}
+	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got == "" {
+		t.Fatal("renamed credential lost memory binding")
+	}
+}
+
 func TestControllerLateMintDoesNotOverwriteNewContract(t *testing.T) {
 	profile := testProfile()
 	gatewayFake := &fakeControllerGateway{

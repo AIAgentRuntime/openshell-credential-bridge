@@ -387,6 +387,11 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 	contracts := make(map[string][]Contract)
 	registrationContracts := make(map[registrationKey]string)
 	conflicts := make(map[registrationKey]bool)
+	type pendingInstance struct {
+		key  instanceKey
+		inst instance
+	}
+	var pending []pendingInstance
 	for _, provider := range providers {
 		metadata := provider.GetMetadata()
 		if metadata == nil || metadata.GetId() == "" || metadata.GetWorkspace() != workspace.Name || provider.GetType() == "" {
@@ -426,10 +431,10 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 			}
 			key := instanceKey{workspace: workspace.Name, providerID: metadata.GetId(), credentialKey: contract.CredentialName}
 			seen[key] = struct{}{}
-			c.reconcileInstance(ctx, key, instance{workspace: workspace, target: gateway.Target{
+			pending = append(pending, pendingInstance{key: key, inst: instance{workspace: workspace, target: gateway.Target{
 				Workspace: workspace.Name, ProviderID: metadata.GetId(), ProviderName: metadata.GetName(),
 				ProviderType: provider.GetType(), CredentialKey: contract.CredentialKey,
-			}, contract: contract, registration: registration})
+			}, contract: contract, registration: registration}})
 		}
 	}
 	c.stateMu.Lock()
@@ -437,13 +442,18 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 	for key, current := range c.instances {
 		if key.workspace == workspace.Name {
 			if _, ok := seen[key]; !ok {
+				c.unregisterBindings(key, *current)
 				delete(c.instances, key)
 				removed++
-				c.unregisterBindings(key, *current)
 				c.event("instance_removed", key.workspace, key.providerID, current.target.ProviderName, key.credentialKey, current.contract.ProfileID, nil, 0)
 			}
 		}
 	}
+	c.stateMu.Unlock()
+	for _, item := range pending {
+		c.reconcileInstance(ctx, item.key, item.inst)
+	}
+	c.stateMu.Lock()
 	active := 0
 	for key := range c.instances {
 		if key.workspace == workspace.Name {
