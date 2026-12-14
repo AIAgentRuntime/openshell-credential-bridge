@@ -23,8 +23,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
-
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 )
 
 const (
@@ -249,16 +247,14 @@ func (c *Client) Preflight(ctx context.Context, target Target) (*datamodel.Provi
 	return provider, nil
 }
 
-// PublishReference updates only the discovered credential key with a fixed
-// hcv reference. A lost response is replayed with the same request ID; a known
-// CAS conflict is reconciled by reading the instance again and using a fresh
-// request ID. The access-token value never crosses this boundary.
-func (c *Client) PublishReference(ctx context.Context, target Target, reference string, expiresAt time.Time) error {
+// PublishGeneration mutates only non-secret Provider config and expiry. The
+// stable credential handle is pre-registered on the Provider; no credential
+// value or hcv reference crosses this boundary during privatejwt rotation.
+// A lost response is replayed with the same request ID; a known CAS conflict
+// is reconciled by reading the instance again and using a fresh request ID.
+func (c *Client) PublishGeneration(ctx context.Context, target Target, expiresAt time.Time) error {
 	if err := validateTarget(target, c.workspace); err != nil {
 		return err
-	}
-	if _, err := hcv.ParseReference(reference); err != nil {
-		return fmt.Errorf("%w: output credential reference is invalid", ErrBinding)
 	}
 	if expiresAt.IsZero() || !expiresAt.After(time.Now()) {
 		return errors.New("gateway credential expiry is invalid")
@@ -275,7 +271,7 @@ func (c *Client) PublishReference(ctx context.Context, target Target, reference 
 		if existing := provider.GetConfig()[DeliveryGenerationConfig]; existing != "" && !isOwnedDeliveryGeneration(existing) {
 			return fmt.Errorf("%w: controller-owned delivery generation key is occupied", ErrBinding)
 		}
-		req := updateRequest(target, provider.GetMetadata().GetResourceVersion(), reference, expiresAt, requestID)
+		req := updateRequest(target, provider.GetMetadata().GetResourceVersion(), expiresAt, requestID)
 		rpcCtx, cancel := c.rpcContext(ctx)
 		response, err := c.api.UpdateProvider(withBearer(rpcCtx, c.token), req)
 		cancel()
@@ -302,7 +298,13 @@ func (c *Client) PublishReference(ctx context.Context, target Target, reference 
 	return fmt.Errorf("%w: Gateway provider CAS conflicted repeatedly", ErrUncertain)
 }
 
-func updateRequest(target Target, version uint64, reference string, expiresAt time.Time, requestID string) *openshell.UpdateProviderRequest {
+// PublishReference is retained only for source compatibility with older
+// callers; private_key_jwt never submits credential values during rotation.
+func (c *Client) PublishReference(ctx context.Context, target Target, _ string, expiresAt time.Time) error {
+	return c.PublishGeneration(ctx, target, expiresAt)
+}
+
+func updateRequest(target Target, version uint64, expiresAt time.Time, requestID string) *openshell.UpdateProviderRequest {
 	return &openshell.UpdateProviderRequest{
 		WorkspaceScope: workspaceScope(target.Workspace),
 		Provider: &datamodel.Provider{
@@ -312,8 +314,7 @@ func updateRequest(target Target, version uint64, reference string, expiresAt ti
 				Workspace:       target.Workspace,
 				ResourceVersion: version,
 			},
-			Credentials: map[string]string{target.CredentialKey: reference},
-			Config:      map[string]string{DeliveryGenerationConfig: deliveryGenerationPrefix + requestID},
+			Config: map[string]string{DeliveryGenerationConfig: deliveryGenerationPrefix + requestID},
 		},
 		CredentialExpirationTimes: map[string]*timestamppb.Timestamp{
 			target.CredentialKey: timestamppb.New(expiresAt),

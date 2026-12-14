@@ -12,7 +12,6 @@ func validPrivateKeyJWTConfig() Config {
 	cfg.Vault.Address = "https://vault.example.com"
 	cfg.Vault.Auth.Role = "bridge"
 	cfg.Vault.AllowedPrefixes = []backend.Prefix{{Mount: "secret", Prefix: "keys/"}, {Mount: "secret", Prefix: "tokens/"}}
-	cfg.Vault.WriteAllowedPrefixes = []backend.Prefix{{Mount: "secret", Prefix: "tokens/"}}
 	cfg.PrivateKeyJWT = PrivateKeyJWTConfig{
 		GatewayCredentialDriver:  "credential-bridge",
 		GatewayCredentialRuntime: true,
@@ -86,18 +85,12 @@ func TestPrivateKeyJWTOutputReferenceSafety(t *testing.T) {
 		{"outside-read-allowlist", func(cfg *Config) {
 			cfg.PrivateKeyJWT.Profiles[0].AccessTokenRef = "hcv:secret/data/other#access_token"
 		}, "not read-allowed"},
-		{"outside-write-allowlist", func(cfg *Config) {
-			cfg.Vault.WriteAllowedPrefixes = []backend.Prefix{{Mount: "secret", Prefix: "other/"}}
-		}, "not write-allowed"},
 		{"duplicate-output-reference", func(cfg *Config) {
 			profile := cfg.PrivateKeyJWT.Profiles[0]
 			profile.ProfileID = "other-profile"
 			profile.RegistrationID = "other-auth"
 			cfg.PrivateKeyJWT.Profiles = append(cfg.PrivateKeyJWT.Profiles, profile)
 		}, "shared across profiles"},
-		{"managed-storage", func(cfg *Config) {
-			cfg.Storage.AllowManaged = true
-		}, "allowManaged"},
 		{"missing-runtime-declaration", func(cfg *Config) {
 			cfg.PrivateKeyJWT.GatewayCredentialRuntime = false
 		}, "gatewayCredentialRuntime"},
@@ -115,5 +108,9 @@ func TestPrivateKeyJWTOutputReferenceSafety(t *testing.T) {
 				t.Fatalf("error = %v, want substring %q", err, tt.want)
 			}
 		})
+	}
+	cfg.Storage.AllowManaged = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("allowManaged=true must coexist with privateKeyJWT: %v", err)
 	}
 }
