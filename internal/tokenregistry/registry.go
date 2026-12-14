@@ -33,11 +33,12 @@ type key struct {
 }
 
 type binding struct {
-	profileID  string
-	refresh    Refresh
-	value      Value
-	refreshing bool
-	wait       chan struct{}
+	profileID   string
+	fingerprint string
+	refresh     Refresh
+	value       Value
+	refreshing  bool
+	wait        chan struct{}
 }
 
 type Registry struct {
@@ -50,8 +51,8 @@ func New() *Registry {
 	return &Registry{bindings: make(map[key]*binding), now: time.Now}
 }
 
-func (r *Registry) Register(owner Owner, profileID, reference string, refresh Refresh) error {
-	if r == nil || owner.Workspace == "" || owner.ProviderID == "" || owner.Provider == "" || owner.CredentialKey == "" || profileID == "" || reference == "" || refresh == nil {
+func (r *Registry) Register(owner Owner, profileID, fingerprint, reference string, refresh Refresh) error {
+	if r == nil || owner.Workspace == "" || owner.ProviderID == "" || owner.Provider == "" || owner.CredentialKey == "" || profileID == "" || fingerprint == "" || reference == "" || refresh == nil {
 		return errors.New("incomplete memory token binding")
 	}
 	k := key{Owner: owner, Reference: reference}
@@ -61,10 +62,15 @@ func (r *Registry) Register(owner Owner, profileID, reference string, refresh Re
 		if current.profileID != profileID {
 			return errors.New("memory token binding conflict")
 		}
+		if current.fingerprint != fingerprint {
+			delete(r.bindings, k)
+			r.bindings[k] = &binding{profileID: profileID, fingerprint: fingerprint, refresh: refresh, wait: make(chan struct{})}
+			return nil
+		}
 		current.refresh = refresh
 		return nil
 	}
-	r.bindings[k] = &binding{profileID: profileID, refresh: refresh, wait: make(chan struct{})}
+	r.bindings[k] = &binding{profileID: profileID, fingerprint: fingerprint, refresh: refresh, wait: make(chan struct{})}
 	return nil
 }
 
@@ -77,13 +83,13 @@ func (r *Registry) Unregister(owner Owner, reference string) {
 	r.mu.Unlock()
 }
 
-func (r *Registry) SetForProfile(workspace, profileID, reference, token string, expiresAt time.Time) {
-	if r == nil || token == "" || expiresAt.IsZero() {
+func (r *Registry) SetForProfile(workspace, profileID, fingerprint, reference, token string, expiresAt time.Time) {
+	if r == nil || token == "" || expiresAt.IsZero() || fingerprint == "" {
 		return
 	}
 	r.mu.Lock()
 	for k, current := range r.bindings {
-		if k.Workspace == workspace && current.profileID == profileID && k.Reference == reference {
+		if k.Workspace == workspace && current.profileID == profileID && current.fingerprint == fingerprint && k.Reference == reference {
 			current.value = Value{Token: token, ExpiresAt: expiresAt}
 		}
 	}

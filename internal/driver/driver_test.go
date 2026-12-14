@@ -187,7 +187,7 @@ func TestMemoryTokenBindingResolvesWithoutBackendAndSingleflight(t *testing.T) {
 	d.options.MemoryTokens = registry
 	request := stored(t, d, "TOKEN", "hcv:secret/data/team/a#pat")
 	var refreshes atomic.Int32
-	if err := registry.Register(tokenregistry.Owner{Workspace: "tenant", ProviderID: "uuid", Provider: "provider", CredentialKey: "TOKEN"}, "profile", "hcv:secret/data/team/a#pat", func(context.Context) (tokenregistry.Value, error) {
+	if err := registry.Register(tokenregistry.Owner{Workspace: "tenant", ProviderID: "uuid", Provider: "provider", CredentialKey: "TOKEN"}, "profile", "fp-profile", "hcv:secret/data/team/a#pat", func(context.Context) (tokenregistry.Value, error) {
 		refreshes.Add(1)
 		time.Sleep(10 * time.Millisecond)
 		return tokenregistry.Value{Token: "memory-token", ExpiresAt: time.Now().Add(time.Minute)}, nil

@@ -86,8 +86,14 @@ type instanceKey struct {
 }
 
 type outputKey struct {
-	workspace string
-	reference string
+	workspace   string
+	profileID   string
+	fingerprint string
+	reference   string
+}
+
+func identityKey(workspace string, contract Contract, registration Registration) outputKey {
+	return outputKey{workspace: workspace, profileID: contract.ProfileID, fingerprint: contract.Fingerprint, reference: registration.AccessTokenRef}
 }
 
 type sharedOutput struct {
@@ -486,6 +492,22 @@ func (c *Controller) reconcileInstance(ctx context.Context, key instanceKey, dis
 		c.instances[key] = current
 		c.event("instance_discovered", key.workspace, key.providerID, key.providerID, key.credentialKey, discovered.contract.ProfileID, nil, 0)
 	} else {
+		oldOwner := tokenregistry.Owner{Workspace: key.workspace, ProviderID: key.providerID, Provider: current.target.ProviderName, CredentialKey: key.credentialKey}
+		oldIdentity := identityKey(key.workspace, current.contract, current.registration)
+		changed := current.contract.Fingerprint != discovered.contract.Fingerprint || current.registration.AccessTokenRef != discovered.registration.AccessTokenRef || current.contract.ProfileID != discovered.contract.ProfileID
+		if changed {
+			c.tokens.Unregister(oldOwner, current.registration.AccessTokenRef)
+			delete(c.sharedOutputs, oldIdentity)
+			current.sourceDigest = ""
+			current.tokenDigest = ""
+			current.publishedTokenDigest = ""
+			current.expiresAt = time.Time{}
+			current.publishedExpiresAt = time.Time{}
+			current.sourceCheckedAt = time.Time{}
+			current.pendingPublish = false
+			current.retryAt = time.Time{}
+			current.retryInterval = 0
+		}
 		current.workspace = discovered.workspace
 		current.target = discovered.target
 		current.contract = discovered.contract
@@ -494,7 +516,7 @@ func (c *Controller) reconcileInstance(ctx context.Context, key instanceKey, dis
 	copy := *current
 	c.stateMu.Unlock()
 	owner := tokenregistry.Owner{Workspace: key.workspace, ProviderID: key.providerID, Provider: copy.target.ProviderName, CredentialKey: key.credentialKey}
-	if err := c.tokens.Register(owner, copy.contract.ProfileID, copy.registration.AccessTokenRef, func(ctx context.Context) (tokenregistry.Value, error) {
+	if err := c.tokens.Register(owner, copy.contract.ProfileID, copy.contract.Fingerprint, copy.registration.AccessTokenRef, func(ctx context.Context) (tokenregistry.Value, error) {
 		return c.ensureToken(ctx, key, false)
 	}); err != nil {
 		c.event("token_binding_rejected", key.workspace, key.providerID, copy.target.ProviderName, key.credentialKey, copy.contract.ProfileID, err, 0)
@@ -535,22 +557,26 @@ func (c *Controller) refreshInstance(ctx context.Context, key instanceKey, state
 // publication. Registry lookups use this callback as a singleflight refresh
 // path when a sandbox resolves a cold, expired, or newly registered binding.
 func (c *Controller) ensureToken(ctx context.Context, key instanceKey, checkSource bool) (tokenregistry.Value, error) {
-	lock := c.outputLock(key.workspace, stateOutputReference(c, key))
+	identity := c.instanceIdentity(key)
+	if identity.reference == "" || identity.fingerprint == "" {
+		return tokenregistry.Value{}, errors.New("private_key_jwt instance is no longer registered")
+	}
+	lock := c.outputLock(identity)
 	lock.Lock()
 	defer lock.Unlock()
 
 	c.stateMu.Lock()
 	current := c.instances[key]
-	if current == nil {
+	if current == nil || identityKey(key.workspace, current.contract, current.registration) != identity {
 		c.stateMu.Unlock()
-		return tokenregistry.Value{}, errors.New("private_key_jwt instance is no longer registered")
+		return tokenregistry.Value{}, errors.New("private_key_jwt contract changed during refresh")
 	}
 	state := *current
 	c.stateMu.Unlock()
 	now := c.now()
 	if !checkSource {
-		if shared, ok := c.sharedOutputFor(key.workspace, state.registration.AccessTokenRef); ok && shared.token != "" && shared.expiresAt.After(now) {
-			c.applySharedToken(key, state.registration, shared)
+		if shared, ok := c.sharedOutputFor(identity); ok && shared.token != "" && shared.expiresAt.After(now) {
+			c.applySharedToken(key, state.contract, state.registration, shared)
 			return tokenregistry.Value{Token: shared.token, ExpiresAt: shared.expiresAt}, nil
 		}
 	}
@@ -561,9 +587,9 @@ func (c *Controller) ensureToken(ctx context.Context, key instanceKey, checkSour
 		return tokenregistry.Value{}, err
 	}
 	sourceDigest := digest(privateKey)
-	if shared, ok := c.sharedOutputFor(key.workspace, state.registration.AccessTokenRef); ok && shared.sourceDigest == sourceDigest && shared.token != "" && shared.expiresAt.After(now) {
+	if shared, ok := c.sharedOutputFor(identity); ok && shared.sourceDigest == sourceDigest && shared.token != "" && shared.expiresAt.After(now) {
 		privateKey = ""
-		c.applySharedToken(key, state.registration, shared)
+		c.applySharedToken(key, state.contract, state.registration, shared)
 		return tokenregistry.Value{Token: shared.token, ExpiresAt: shared.expiresAt}, nil
 	}
 	if sourceDigest != state.sourceDigest && state.sourceDigest != "" {
@@ -583,20 +609,28 @@ func (c *Controller) ensureToken(ctx context.Context, key instanceKey, checkSour
 	if token.AccessToken == "" || !token.ExpiresAt.After(now) {
 		return tokenregistry.Value{}, errors.New("private_key_jwt token is empty or expired")
 	}
+	c.stateMu.Lock()
+	current = c.instances[key]
+	if current == nil || identityKey(key.workspace, current.contract, current.registration) != identity {
+		c.stateMu.Unlock()
+		return tokenregistry.Value{}, errors.New("private_key_jwt contract changed during refresh")
+	}
+	c.stateMu.Unlock()
 	newTokenDigest := digest(token.AccessToken)
 	c.eventFingerprint("token_refresh_succeeded", key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, newTokenDigest)
 	shared := sharedOutput{sourceDigest: sourceDigest, tokenDigest: newTokenDigest, token: token.AccessToken, expiresAt: token.ExpiresAt}
-	c.setSharedOutput(key.workspace, state.registration.AccessTokenRef, shared)
-	c.applySharedToken(key, state.registration, shared)
+	c.setSharedOutput(identity, shared)
+	c.applySharedToken(key, state.contract, state.registration, shared)
 	return tokenregistry.Value{Token: token.AccessToken, ExpiresAt: token.ExpiresAt}, nil
 }
 
-func (c *Controller) applySharedToken(key instanceKey, registration Registration, shared sharedOutput) {
-	c.tokens.SetForProfile(key.workspace, registration.ProfileID, registration.AccessTokenRef, shared.token, shared.expiresAt)
+func (c *Controller) applySharedToken(key instanceKey, contract Contract, registration Registration, shared sharedOutput) {
+	c.tokens.SetForProfile(key.workspace, contract.ProfileID, contract.Fingerprint, registration.AccessTokenRef, shared.token, shared.expiresAt)
 	now := c.now()
+	identity := identityKey(key.workspace, contract, registration)
 	c.stateMu.Lock()
 	for instanceKey, current := range c.instances {
-		if instanceKey.workspace == key.workspace && current.registration.ProfileID == registration.ProfileID && current.registration.AccessTokenRef == registration.AccessTokenRef {
+		if identityKey(instanceKey.workspace, current.contract, current.registration) == identity {
 			current.sourceDigest = shared.sourceDigest
 			current.tokenDigest = shared.tokenDigest
 			current.expiresAt = shared.expiresAt
@@ -675,8 +709,7 @@ func (c *Controller) workspaceLock(workspace string) *sync.Mutex {
 	return lock
 }
 
-func (c *Controller) outputLock(workspace, reference string) *sync.Mutex {
-	key := outputKey{workspace: workspace, reference: reference}
+func (c *Controller) outputLock(key outputKey) *sync.Mutex {
 	c.outputLocksMu.Lock()
 	defer c.outputLocksMu.Unlock()
 	if lock := c.outputLocks[key]; lock != nil {
@@ -687,40 +720,40 @@ func (c *Controller) outputLock(workspace, reference string) *sync.Mutex {
 	return lock
 }
 
-func stateOutputReference(c *Controller, key instanceKey) string {
+func (c *Controller) instanceIdentity(key instanceKey) outputKey {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	if current := c.instances[key]; current != nil {
-		return current.registration.AccessTokenRef
+		return identityKey(key.workspace, current.contract, current.registration)
 	}
-	return ""
+	return outputKey{}
 }
 
-func (c *Controller) sharedOutputFor(workspace, reference string) (sharedOutput, bool) {
+func (c *Controller) sharedOutputFor(key outputKey) (sharedOutput, bool) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
-	shared, ok := c.sharedOutputs[outputKey{workspace: workspace, reference: reference}]
+	shared, ok := c.sharedOutputs[key]
 	return shared, ok
 }
 
-func (c *Controller) setSharedOutput(workspace, reference string, shared sharedOutput) {
+func (c *Controller) setSharedOutput(key outputKey, shared sharedOutput) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
-	c.sharedOutputs[outputKey{workspace: workspace, reference: reference}] = shared
+	c.sharedOutputs[key] = shared
 }
 
 func (c *Controller) pruneSharedOutputs(workspace string) {
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
-	active := make(map[string]struct{})
+	active := make(map[outputKey]struct{})
 	for key, current := range c.instances {
 		if key.workspace == workspace {
-			active[current.registration.AccessTokenRef] = struct{}{}
+			active[identityKey(key.workspace, current.contract, current.registration)] = struct{}{}
 		}
 	}
 	for key := range c.sharedOutputs {
 		if key.workspace == workspace {
-			if _, ok := active[key.reference]; !ok {
+			if _, ok := active[key]; !ok {
 				delete(c.sharedOutputs, key)
 			}
 		}
