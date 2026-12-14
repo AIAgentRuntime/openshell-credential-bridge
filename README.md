@@ -217,12 +217,14 @@ kubectl -n openshell create configmap credential-bridge-config \
 
 Supply `vault-ca` with `ca.crt`, or remove its mount and `vault.tls` from the sample to use system roots. Run and remove the bootstrap Job, merge [`deploy/gateway.toml`](deploy/gateway.toml) into the Gateway configuration, and merge [`deploy/sidecar-patch.yaml`](deploy/sidecar-patch.yaml) into the existing Deployment. Preserve the Gateway's existing requirements, including RBAC, TLS and its own database. The patch disables automatic token mounting and replaces only the Gateway's Kubernetes API token mount, so any custom containers that depend on automatic mounting need their own explicit projection. Keep Gateway autoscaling off.
 
-Images are published to `docker.io/laiks/openshell-credential-bridge` for `linux/amd64` and `linux/arm64`.
-
-Every push to `main` publishes `:main` and an immutable `:sha-<commit>` tag. Version
-tags publish an immutable version and are signed. Prefer a digest or `:sha-<commit>`
-over `:main`, which moves. `VERSION` is not evidence of publication. See
-[Releasing](docs/releasing.md).
+Development images are published by the `CI` workflow to
+`$DOCKERHUB_USERNAME/openshell-credential-bridge` for `linux/amd64`. Configure
+`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` as GitHub Actions repository secrets;
+never place their values in workflow files or source. Only a push to `main` or an
+explicit `workflow_dispatch` publishes the moving `:dev` tag and the immutable
+`:dev-<12-character-commit-sha>` tag. Pull requests build and smoke-test locally
+on the runner without Docker Hub login or registry push. Versioned releases
+remain governed by [Releasing](docs/releasing.md).
 
 ## Configure
 

@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -59,3 +60,48 @@ jobs:
         run: docker buildx build --platform linux/amd64 --load --tag "openshell-credential-bridge:ci-${GITHUB_SHA}" .
       - name: Smoke-test the image
         run: docker run --rm "openshell-credential-bridge:ci-${GITHUB_SHA}" --version
+
+  publish:
+    name: Publish Docker Hub image
+    needs: [go-quality, docker]
+    if: >-
+      needs.go-quality.result == 'success' &&
+      needs.docker.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DOCKER_BUILDKIT: '1'
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+      IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/openshell-credential-bridge
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify required Docker Hub secrets
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          test -n "$DOCKERHUB_USERNAME"
+          test -n "$DOCKERHUB_TOKEN"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          cache-binary: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push development tags
+        run: |
+          short_sha="${GITHUB_SHA:0:12}"
+          version="$(cat VERSION)"
+          docker buildx build \
+            --platform linux/amd64 \
+            --build-arg VERSION="$version" \
+            --build-arg REVISION="$GITHUB_SHA" \
+            --tag "$IMAGE:dev-$short_sha" \
+            --tag "$IMAGE:dev" \
+            --push \
+            .
