@@ -89,13 +89,14 @@ privateKeyJWT:
 ```
 
 For the Helm chart, set `gatewayClient.existingSecret` to a dedicated Secret with
-`tls.crt`, `tls.key`, and `ca.crt`, and set `gateway.fsGroup` to the Bridge's
-nonroot-readable group. The client certificate must have exact `OU=operator` and
-client-auth usage. The chart mounts that Secret read-only at `/run/secrets/gateway`
-without `subPath`; `ca.crt` is same-CA server trust only. If the Gateway server
-uses a different trust CA, configure `gatewayClient.serverCA.existingSecret` or
-`existingConfigMap` instead. Do not use the default `openshell-client-tls` unless
-its explicitly selected certificate is an operator certificate.
+`tls.crt` and `tls.key`, and set `gateway.fsGroup` to the Bridge's nonroot-readable
+group. In same-CA mode, the Secret must also provide `ca.crt`; the chart mounts it
+read-only at `/run/secrets/gateway` without `subPath`. If the Gateway server uses a
+different trust CA, configure `gatewayClient.serverCA.existingSecret` or
+`existingConfigMap` instead; that separate source supplies `ca.crt`, so the client
+Secret needs only the certificate and key. The client certificate must have exact
+`OU=operator` and client-auth usage. Do not use the default `openshell-client-tls`
+unless its explicitly selected certificate is an operator certificate.
 
 The reusable ProviderProfile opts in through non-secret management annotations under
 `openshell.ai/credential-bridge/v1/`: `registration_id` and the unique static

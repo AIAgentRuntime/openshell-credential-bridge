@@ -163,8 +163,10 @@ spec:
                 path: tls.crt
               - key: {{ $.Values.gatewayClient.keyKey | quote }}
                 path: tls.key
+              {{- if not (or $.Values.gatewayClient.serverCA.existingSecret $.Values.gatewayClient.serverCA.existingConfigMap) }}
               - key: {{ $.Values.gatewayClient.caKey | quote }}
                 path: ca.crt
+              {{- end }}
         {{- if $.Values.gatewayClient.serverCA.existingSecret }}
         - name: credential-bridge-gateway-server-ca
           secret:

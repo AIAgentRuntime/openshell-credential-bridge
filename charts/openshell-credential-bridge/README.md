@@ -21,9 +21,12 @@ unmodified OpenShell v0.1.11 Gateway chart.
   a trailing newline, or Helm values for key material.
 - When private_key_jwt profiles are enabled, provision a dedicated operator
   client Secret and set `gatewayClient.existingSecret`. It must contain the
-  standard `tls.crt`, `tls.key`, and `ca.crt` keys (or configure key overrides),
-  with a client certificate having exact `OU=operator` and client-auth usage.
-  Set `gateway.fsGroup` so the nonroot Bridge can read the `0440` Secret mount.
+  standard `tls.crt` and `tls.key` keys (or configure key overrides). In same-CA
+  mode, it must also contain `ca.crt`; when `gatewayClient.serverCA` points to a
+  Secret or ConfigMap, that separate source supplies `ca.crt` and the client
+  Secret needs only the certificate and key. The client certificate must have
+  exact `OU=operator` and client-auth usage. Set `gateway.fsGroup` so the
+  nonroot Bridge can read the `0440` Secret mount.
   The chart never defaults to `openshell-client-tls`, whose normal OU is
   `openshell-user`; select a Secret explicitly. Use `gatewayClient.serverCA` for
   a distinct Gateway server trust CA.
@@ -233,7 +236,7 @@ migration utility, and MySQL remains deferred.
 | `vault.writeAllowedPrefixes` | Legacy Vault write-path setting retained for compatibility; private_key_jwt no longer writes access tokens to Vault and does not require this setting. |
 | `vault.timeout`, `vault.failFast`, `vault.retry` | Vault timeout, startup policy, and auth backoff. |
 | `cache.ttl`, `cache.maxEntries` | In-memory cache TTL and size for Vault mode; file mode always disables this cache and reopens files on each resolve. |
-| `gatewayClient.target`, `existingSecret`, `certKey`, `keyKey`, `caKey`, `mountPath`, `serverName`, `timeout` | Local Gateway sidecar endpoint and dedicated operator-mTLS Secret. The Secret defaults to `tls.crt`, `tls.key`, `ca.crt`, mounts read-only at `mountPath` with mode `0440`, and is mounted only into Bridge. `gateway.fsGroup` must be set when profiles are enabled. |
+| `gatewayClient.target`, `existingSecret`, `certKey`, `keyKey`, `caKey`, `mountPath`, `serverName`, `timeout` | Local Gateway sidecar endpoint and dedicated operator-mTLS Secret. The Secret defaults to `tls.crt`, `tls.key`, `ca.crt`; `ca.crt` is projected only in same-CA mode. With `gatewayClient.serverCA`, the separate Secret/ConfigMap supplies server trust and the client Secret needs only cert/key. The client Secret mounts read-only at `mountPath` with mode `0440`, only into Bridge. `gateway.fsGroup` must be set when profiles are enabled. |
 | `driver.logLevel` | `debug`, `info` (default), `warn`, or `error`. Debug adds request/operation diagnostics and cache statistics without logging credentials, bodies, headers or Secret paths. |
 | `storage.backend`, `storage.allowManaged`, `storage.initialize` | `sqlite` (default) or `postgres`, managed write opt-in (default `false`), and one-time schema Job opt-in (default `false`). |
 | `storage.existingClaim` | SQLite-only existing PVC; empty makes the chart create `<release>-data`. |
