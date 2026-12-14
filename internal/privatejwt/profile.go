@@ -73,9 +73,17 @@ func ParseContracts(profile *openshell.ProviderProfile) ([]Contract, []error) {
 			continue
 		}
 		kind := strings.TrimSpace(annotations[credentialAnnotation(name, "kind")])
+		if kind != KindPrivateJWTRefresh {
+			continue
+		}
 		refresh := credential.GetRefresh()
 		external := refresh != nil && refresh.GetStrategy() == openshell.ProviderCredentialRefreshStrategy_PROVIDER_CREDENTIAL_REFRESH_STRATEGY_EXTERNAL
-		if kind != KindPrivateJWTRefresh || !external || credential.GetTokenGrant() != nil {
+		if !external {
+			rejected = append(rejected, fmt.Errorf("credential %q: refresh.strategy must be EXTERNAL", name))
+			continue
+		}
+		if credential.GetTokenGrant() != nil {
+			rejected = append(rejected, fmt.Errorf("credential %q: token_grant is not supported for private_jwt_refresh", name))
 			continue
 		}
 		if _, ok := seenNames[name]; ok {

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -32,6 +33,27 @@ var (
 	ErrTokenEndpoint = errors.New("token endpoint rejected private_key_jwt request")
 	ErrKey           = errors.New("private_key_jwt key is invalid")
 )
+
+// TokenEndpointError classifies a token HTTP failure without retaining the
+// upstream body or transport error in a loggable error chain.
+type TokenEndpointError struct {
+	Category   string
+	StatusCode int
+}
+
+func (e *TokenEndpointError) Error() string {
+	if e.StatusCode != 0 {
+		return fmt.Sprintf("private_key_jwt token endpoint %s (HTTP status %d)", e.Category, e.StatusCode)
+	}
+	return "private_key_jwt token endpoint " + e.Category
+}
+
+func (e *TokenEndpointError) Unwrap() error {
+	if e.Category == "status" {
+		return ErrTokenEndpoint
+	}
+	return nil
+}
 
 // Config contains non-secret settings for one token exchange. Instance
 // lifecycle, provider identity and key rotation state live in controller.go.
@@ -149,30 +171,48 @@ func (m *HTTPMinter) Mint(ctx context.Context, privateKeyPEM string) (Token, err
 	req.Header.Set("Accept", "application/json")
 	response, err := m.http.Do(req)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return Token{}, err
+		if errors.Is(err, context.Canceled) {
+			return Token{}, &TokenEndpointError{Category: "canceled"}
 		}
-		return Token{}, errors.New("token endpoint request failed")
+		if errors.Is(err, context.DeadlineExceeded) || isTimeoutError(err) {
+			return Token{}, &TokenEndpointError{Category: "timeout"}
+		}
+		if isTLSError(err) {
+			return Token{}, &TokenEndpointError{Category: "tls"}
+		}
+		return Token{}, &TokenEndpointError{Category: "network"}
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxTokenResponse+1))
 	if err != nil || len(body) > maxTokenResponse {
-		return Token{}, errors.New("token endpoint response is invalid")
+		return Token{}, &TokenEndpointError{Category: "invalid_response"}
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return Token{}, fmt.Errorf("%w: HTTP status %d", ErrTokenEndpoint, response.StatusCode)
+		return Token{}, &TokenEndpointError{Category: "status", StatusCode: response.StatusCode}
 	}
 	var result struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int64  `json:"expires_in"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil || strings.TrimSpace(result.AccessToken) == "" || result.ExpiresIn <= 0 {
-		return Token{}, errors.New("token endpoint returned an invalid success response")
+		return Token{}, &TokenEndpointError{Category: "invalid_response"}
 	}
 	if result.ExpiresIn > int64(maxTokenLifetime/time.Second) {
-		return Token{}, errors.New("token endpoint returned an excessive lifetime")
+		return Token{}, &TokenEndpointError{Category: "invalid_response"}
 	}
 	return Token{AccessToken: result.AccessToken, ExpiresAt: now.Add(time.Duration(result.ExpiresIn) * time.Second)}, nil
+}
+
+func isTimeoutError(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func isTLSError(err error) bool {
+	var unknownAuthority x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	var recordHeader tls.RecordHeaderError
+	return errors.As(err, &unknownAuthority) || errors.As(err, &hostname) || errors.As(err, &recordHeader)
 }
 
 func validateConfig(cfg Config) error {

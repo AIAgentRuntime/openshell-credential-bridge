@@ -56,6 +56,18 @@ not add an IdP host allowlist or extra scope restrictions. Private keys are read
 through existing Vault prefixes or exact file mappings. Tokens and PEMs stay in
 process memory.
 
+At the default `info` log level, Bridge records controller startup, discovered
+managed profiles and credentials, source reads/rotations, token exchange
+start/success/failure, and Gateway generation publication acceptance or pending
+retry. Successful exchanges include expiry, next-refresh time, trigger, and
+latency; HTTP failures are classified as TLS, timeout, network, status, or
+invalid response without logging status bodies. Gateway acceptance is not a
+claim that Supervisor has already applied the environment. Memory-token cache
+hits are `debug`; resolve failures are `warn` with workspace/provider/profile/
+credential and a sanitized request ID. Logs never contain PEMs, tokens, JWTs,
+Bearer values, complete `hcv:` locators, request forms, URLs with query/userinfo,
+or upstream response bodies.
+
 ```yaml
 vault:
   allowedPrefixes:

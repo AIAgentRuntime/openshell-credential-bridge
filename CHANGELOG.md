@@ -21,6 +21,7 @@ not an announcement of a published release.
 
 ### Changed
 
+- private_key_jwt lifecycle logs now expose redacted controller/profile/source, token-exchange, refresh, memory-resolution, and Gateway generation-publication outcomes at operational levels. HTTP failures retain only TLS/timeout/network/status/invalid-response categories and status codes; Gateway acceptance is explicitly not Supervisor application. PEMs, tokens, JWTs, Bearer values, complete references, forms, URLs with query/userinfo, and upstream bodies remain excluded.
 - Gateway client mTLS loads certificates with `tls.LoadX509KeyPair` and `x509.CertPool.AppendCertsFromPEM`. Bridge no longer applies local OU, CN, EKU, file-permission, or size admission checks. Server CA/SAN verification, TLS 1.2, handshake cert reload, sanitized errors, and no Authorization header remain. Gateway still decides whether a reused `openshell-client-tls` identity is authorized.
 - private_key_jwt is enabled with `privateKeyJWT.enabled` and reads refresh contracts from ProviderProfile annotations (`kind=private_jwt_refresh`). Deployment no longer enumerates `profiles[]`.
 

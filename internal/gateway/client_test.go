@@ -233,8 +233,12 @@ func TestClientPublishUsesAuthBindingCASAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	expiresAt := time.Now().Add(time.Hour)
-	if err := client.PublishGeneration(context.Background(), fakeTarget(), expiresAt); err != nil {
+	publication, err := client.PublishGenerationResult(context.Background(), fakeTarget(), expiresAt)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if publication.MutationID != "mutation-1" || publication.TargetReceiptCount != 1 || publication.ResourceVersion <= 7 {
+		t.Fatalf("publication metadata = %#v", publication)
 	}
 
 	fake.mu.Lock()

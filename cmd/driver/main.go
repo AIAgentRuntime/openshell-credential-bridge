@@ -317,6 +317,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	}
 	memoryTokens := tokenregistry.New()
 	service := driver.New(resolver, store, codec, driver.Options{
+		Logger:            logger,
 		AllowedPrefixes:   cfg.Vault.AllowedPrefixes,
 		AllowManaged:      cfg.Storage.AllowManaged,
 		Resolvers:         workspaceResolvers,

@@ -97,6 +97,20 @@ func closeWaitLocked(current *binding) {
 	current.wait = nil
 }
 
+// ProfileID returns the profile identity for an owner/reference binding.
+// It is diagnostic metadata only; an empty result means no active binding.
+func (r *Registry) ProfileID(owner Owner, reference string) string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if current := r.bindings[key{Owner: owner, Reference: reference}]; current != nil {
+		return current.profileID
+	}
+	return ""
+}
+
 func (r *Registry) SetForProfile(workspace, profileID, fingerprint, reference, token string, expiresAt time.Time) {
 	if r == nil || token == "" || expiresAt.IsZero() || fingerprint == "" {
 		return

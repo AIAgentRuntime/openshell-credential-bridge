@@ -60,6 +60,15 @@ type Target struct {
 	CredentialKey string
 }
 
+// Publication contains non-secret acceptance metadata for one provider update.
+// It proves Gateway mutation/receipt acceptance only; it does not mean that a
+// Supervisor has already applied the resulting environment.
+type Publication struct {
+	MutationID         string
+	ResourceVersion    uint64
+	TargetReceiptCount int
+}
+
 // Client is one local Gateway control-plane connection. Workspace identity is
 // supplied per named workspace RPC; ListProviders always uses all_workspaces.
 type Client struct {
@@ -253,49 +262,56 @@ func (c *Client) Preflight(ctx context.Context, target Target) (*datamodel.Provi
 // stable credential handle is pre-registered on the Provider; no credential
 // value or hcv reference crosses this boundary during privatejwt rotation.
 func (c *Client) PublishGeneration(ctx context.Context, target Target, expiresAt time.Time) error {
+	_, err := c.PublishGenerationResult(ctx, target, expiresAt)
+	return err
+}
+
+// PublishGenerationResult is the metadata-preserving form used by
+// observability. It returns only non-secret Gateway acceptance metadata.
+func (c *Client) PublishGenerationResult(ctx context.Context, target Target, expiresAt time.Time) (Publication, error) {
 	if err := validateTarget(target); err != nil {
-		return err
+		return Publication{}, err
 	}
 	if expiresAt.IsZero() || !expiresAt.After(time.Now()) {
-		return errors.New("gateway credential expiry is invalid")
+		return Publication{}, errors.New("gateway credential expiry is invalid")
 	}
 	for conflict := 0; conflict < 3; conflict++ {
 		provider, err := c.Preflight(ctx, target)
 		if err != nil {
-			return err
+			return Publication{}, err
 		}
 		requestID, err := newRequestID()
 		if err != nil {
-			return errors.New("cannot allocate Gateway request ID")
+			return Publication{}, errors.New("cannot allocate Gateway request ID")
 		}
 		if existing := provider.GetConfig()[DeliveryGenerationConfig]; existing != "" && !isOwnedDeliveryGeneration(existing) {
-			return fmt.Errorf("%w: controller-owned delivery generation key is occupied", ErrBinding)
+			return Publication{}, fmt.Errorf("%w: controller-owned delivery generation key is occupied", ErrBinding)
 		}
 		req := updateRequest(target, provider.GetMetadata().GetResourceVersion(), expiresAt, requestID)
 		rpcCtx, cancel := c.rpcContext(ctx)
 		response, err := c.api.UpdateProvider(rpcCtx, req)
 		cancel()
 		if err == nil {
-			return validateUpdateResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), response)
+			return publicationFromResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), response)
 		}
 		if status.Code(err) == codes.Aborted {
 			continue
 		}
 		if status.Code(err) == codes.Unavailable || status.Code(err) == codes.DeadlineExceeded {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return ctxErr
+				return Publication{}, ctxErr
 			}
 			replayCtx, replayCancel := c.rpcContext(ctx)
 			replay, replayErr := c.api.UpdateProvider(replayCtx, req)
 			replayCancel()
 			if replayErr == nil {
-				return validateUpdateResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), replay)
+				return publicationFromResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), replay)
 			}
-			return fmt.Errorf("%w: Gateway update could not be reconciled", ErrUncertain)
+			return Publication{}, fmt.Errorf("%w: Gateway update could not be reconciled", ErrUncertain)
 		}
-		return sanitizeRPCError(err, "Gateway provider update failed")
+		return Publication{}, sanitizeRPCError(err, "Gateway provider update failed")
 	}
-	return fmt.Errorf("%w: Gateway provider CAS conflicted repeatedly", ErrUncertain)
+	return Publication{}, fmt.Errorf("%w: Gateway provider CAS conflicted repeatedly", ErrUncertain)
 }
 
 // PublishReference is retained only for source compatibility with older
@@ -337,21 +353,21 @@ func validateProviderIdentity(target Target, provider *datamodel.Provider) error
 	return nil
 }
 
-func validateUpdateResponse(target Target, previousVersion uint64, response *openshell.ProviderResponse) error {
+func publicationFromResponse(target Target, previousVersion uint64, response *openshell.ProviderResponse) (Publication, error) {
 	if response == nil || response.GetMutationId() == "" {
-		return fmt.Errorf("%w: Gateway returned no mutation receipt", ErrUncertain)
+		return Publication{}, fmt.Errorf("%w: Gateway returned no mutation receipt", ErrUncertain)
 	}
 	if len(response.GetTargetReceipts()) == 0 {
-		return fmt.Errorf("%w: %w: Gateway returned no target delivery receipt", ErrNoDelivery, ErrUncertain)
+		return Publication{}, fmt.Errorf("%w: %w: Gateway returned no target delivery receipt", ErrNoDelivery, ErrUncertain)
 	}
 	provider := response.GetProvider()
 	if err := validateProviderIdentity(target, provider); err != nil {
-		return err
+		return Publication{}, err
 	}
 	if provider.GetMetadata().GetResourceVersion() <= previousVersion {
-		return fmt.Errorf("%w: Gateway did not advance provider resource version", ErrUncertain)
+		return Publication{}, fmt.Errorf("%w: Gateway did not advance provider resource version", ErrUncertain)
 	}
-	return nil
+	return Publication{MutationID: response.GetMutationId(), ResourceVersion: provider.GetMetadata().GetResourceVersion(), TargetReceiptCount: len(response.GetTargetReceipts())}, nil
 }
 
 func isOwnedDeliveryGeneration(value string) bool {

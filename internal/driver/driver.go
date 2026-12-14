@@ -3,7 +3,10 @@ package driver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"log/slog"
 	"strings"
 	"unicode"
 
@@ -33,6 +36,7 @@ type Resolver interface {
 }
 
 type Options struct {
+	Logger          *slog.Logger
 	AllowedPrefixes []backend.Prefix
 	AllowManaged    bool
 	// Resolvers gives a workspace its own Vault identity and cache. A workspace
@@ -313,14 +317,18 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 				return nil, err
 			}
 			if d.options.MemoryTokens != nil {
-				memory, matched, err := d.options.MemoryTokens.Lookup(ctx, tokenregistry.Owner{
-					Workspace: q.owner.Workspace, ProviderID: q.owner.ProviderID,
-					Provider: q.owner.Provider, CredentialKey: q.owner.CredentialKey,
-				}, value)
+				owner := tokenregistry.Owner{Workspace: q.owner.Workspace, ProviderID: q.owner.ProviderID, Provider: q.owner.Provider, CredentialKey: q.owner.CredentialKey}
+				profileID := d.options.MemoryTokens.ProfileID(owner, value)
+				memory, matched, err := d.options.MemoryTokens.Lookup(ctx, owner, value)
 				if matched {
+					if profileID == "" {
+						profileID = d.options.MemoryTokens.ProfileID(owner, value)
+					}
 					if err != nil {
+						d.logMemory("memory_token_resolve_failed", owner, profileID, req.Credentials[i].RequestId, memoryTokenCategory(err))
 						return nil, memoryTokenError(err)
 					}
+					d.logMemory("memory_token_cache_hit", owner, profileID, req.Credentials[i].RequestId, "")
 					c.Value = memory.Token
 					c.ExpirationTime = timestamppb.New(memory.ExpiresAt)
 					result.Credentials[i] = c
@@ -351,6 +359,50 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		}
 	}
 	return result, nil
+}
+
+func (d *Driver) logMemory(event string, owner tokenregistry.Owner, profileID, requestID, category string) {
+	logger := d.options.Logger
+	if logger == nil {
+		return
+	}
+	attrs := []any{
+		"workspace", owner.Workspace, "provider_id", owner.ProviderID, "provider_name", owner.Provider,
+		"credential_key", owner.CredentialKey, "profile_id", profileID, "request_id", safeRequestID(requestID),
+	}
+	if category != "" {
+		attrs = append(attrs, "error_category", category)
+		logger.Warn("private_key_jwt "+event, attrs...)
+		return
+	}
+	logger.Debug("private_key_jwt "+event, attrs...)
+}
+
+func memoryTokenCategory(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	default:
+		return "unavailable"
+	}
+}
+
+func safeRequestID(value string) string {
+	if value != "" && len(value) <= 128 {
+		for _, r := range value {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == ':') {
+				value = ""
+				break
+			}
+		}
+		if value != "" {
+			return value
+		}
+	}
+	digest := sha256.Sum256([]byte(value))
+	return "sha256:" + hex.EncodeToString(digest[:8])
 }
 
 func memoryTokenError(err error) error {
