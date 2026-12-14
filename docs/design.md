@@ -22,25 +22,38 @@ The cache is in memory, bounded, and initialized empty on restart. A value is re
 
 ## Profile-registered `private_key_jwt`
 
-The optional controller discovers concrete Providers by workspace and exact
-`Provider.type`/`profileID` matching through the generated OpenShell v0.1.11
-client. Each `privateKeyJWT.profiles[]` entry is a complete independent contract:
-private-key source, token endpoint, client ID, audience, scopes, credential key,
-output reference, assertion TTL, token timeout, refresh-before interval, and
-source polling interval. No OAuth or Vault field falls back to Gateway or another
-profile. Runtime state is keyed by workspace, provider ID, and credential key,
-with a separate workspace/output-reference shared state for single-flight token
-minting; it is never stored. Profile
-annotations carry only the explicit registration and credential management
-contract; they never carry private-key or OAuth material.
+The optional controller discovers concrete Providers through the generated
+OpenShell v0.1.11 client. Deployment only sets `privateKeyJWT.enabled`; it does
+not enumerate `profileID`, workspaces, or `registrationID`. `Provider.type` is
+the imported custom profile ID. A credential is managed only when native
+`refresh.strategy` is `external` and profile annotation
+`openshell.ai/credential-bridge/v1/credentials.<name>.kind` is
+`private_jwt_refresh`. Unmarked credentials — ordinary static or `hcv:` values,
+other Gateway refresh strategies, or `external` without that kind — are left to
+Gateway. Each managed credential is an independent contract: its own client,
+private key, IdP, `access_token_ref`, and in-memory cache. No OAuth or Vault
+field falls back to Gateway or another credential.
 
-A profile explicitly selects `vault` or `files` for its private-key input and
-controls source reread cadence with `sourcePollInterval`; workspace polling is
-reserved for Gateway instance discovery. Vault mode uses the workspace-authorized
-SDK reader; files mode uses exact mounted-file root mappings for the private-key
-input and reopens the mapped file on every poll. `accessTokenRef` is a stable,
-driver-readable hcv binding and profiles may not share one reference. No Vault
-write allowlist is needed for privatejwt.
+Native profile fields supply `name`, `env_vars`, `refresh.token_url`,
+`refresh.scopes`, and `refresh.refresh_before`. `env_vars` aliases share one
+grant; `env_vars[0]` is the primary injection key. Bridge-only knobs
+(`private_key_ref`, `access_token_ref`, `client_id`, optional `audience`,
+`assertion_ttl`, `source`, `source_poll_interval`, `token_timeout`) live in
+profile `annotations` namespaced by `credentials.<name>`. The schema has no
+`credentials[].annotations` or `credentials[].parameters`. Annotations never
+carry PEM, token, or bearer material. `refresh.max_lifetime` is not the JWT
+assertion TTL.
+
+Runtime state is keyed by workspace, provider ID, and credential name, with a
+separate workspace/output-reference shared state for single-flight token
+minting; it is never stored. A credential may select `vault` or `files` for its
+private-key input and controls source reread cadence with
+`source_poll_interval`; workspace polling is reserved for Gateway instance
+discovery. Vault mode uses the workspace-authorized SDK reader; files mode uses
+exact mounted-file root mappings for the private-key input and reopens the
+mapped file on every poll. `access_token_ref` is a stable, driver-readable hcv
+binding and managed credentials may not share one reference. No Vault write
+allowlist is needed for privatejwt.
 
 For each exchange the Bridge reads and internally fingerprints the authorized
 input, signs a fresh RS256 RFC 7523 assertion, and installs the resulting token
