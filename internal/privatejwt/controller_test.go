@@ -378,7 +378,7 @@ func TestControllerControlPlaneFailuresIncrementErrorMetric(t *testing.T) {
 			logger := slog.New(slog.NewJSONHandler(logs, nil))
 			obs := observe.New(nil)
 			gatewayFake := &fakeControllerGateway{listErr: status.Error(tc.code, "gateway-secret-canary")}
-			controller, err := NewControllerWithGateway([]Registration{testRegistration("vault")}, gatewayFake, time.Minute, &fakeControllerReader{}, logger, obs, tokenregistry.New())
+			controller, err := NewControllerWithGateway(gatewayFake, time.Minute, &fakeControllerReader{}, "vault", logger, obs, tokenregistry.New())
 			if err != nil {
 				t.Fatal(err)
 			}
