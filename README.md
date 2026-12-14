@@ -94,13 +94,13 @@ group. In same-CA mode, the Secret must also provide `ca.crt`; the chart mounts 
 read-only at `/run/secrets/gateway` without `subPath`. If the Gateway server uses a
 different trust CA, configure `gatewayClient.serverCA.existingSecret` or
 `existingConfigMap` instead; that separate source supplies `ca.crt`, so the client
-Secret needs only the certificate and key. Bridge loads that client certificate
-and does not require a specific subject OU. Whether the identity can call Gateway
-workspace APIs is decided by the live Gateway authentication configuration, not by
-Bridge. You may set `gatewayClient.existingSecret` to the default
-`openshell-client-tls` Secret, but an ordinary Helm client certificate is not
-guaranteed to be authorized. If Gateway operator authentication is enabled, the
-Gateway server still requires `OU=operator`.
+Secret needs only the certificate and key. Bridge loads those files with the
+standard TLS library and does not apply extra OU, CN, EKU, or file-mode admission
+checks. You may set `gatewayClient.existingSecret: openshell-client-tls` to reuse
+the ordinary Gateway client Secret. Whether that identity can call workspace APIs
+is still decided by the live Gateway authentication configuration; an ordinary
+user certificate is not guaranteed to be authorized. If Gateway operator
+authentication is enabled, the Gateway server still requires `OU=operator`.
 
 The reusable ProviderProfile opts in through non-secret management annotations under
 `openshell.ai/credential-bridge/v1/`: `registration_id` and the unique static

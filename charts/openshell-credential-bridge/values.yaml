@@ -72,7 +72,8 @@ gatewayClient:
   # -- Local Gateway sidecar HTTPS authority.
   target: https://127.0.0.1:8080
   # -- Existing Secret containing the Gateway client certificate and key.
-  # -- Bridge does not require a specific subject OU; Gateway decides authorization.
+  # -- May be set to openshell-client-tls. Bridge uses standard TLS loading and
+  # -- does not apply extra OU/CN/EKU or file-mode admission; Gateway decides API access.
   # -- Keys default to the Kubernetes TLS convention below.
   existingSecret: ""
   certKey: tls.crt

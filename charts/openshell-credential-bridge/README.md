@@ -24,10 +24,11 @@ unmodified OpenShell v0.1.11 Gateway chart.
   `tls.key` keys (or configure key overrides). In same-CA mode, it must also
   contain `ca.crt`; when `gatewayClient.serverCA` points to a Secret or ConfigMap,
   that separate source supplies `ca.crt` and the client Secret needs only the
-  certificate and key. Bridge loads the selected certificate and does not require
-  a specific subject OU. Gateway authentication decides whether the identity can
-  call workspace APIs. You may explicitly select the default `openshell-client-tls`
-  Secret, but an ordinary Helm client certificate is not guaranteed to be
+  certificate and key. Bridge loads those files with the standard TLS library and
+  does not apply extra OU, CN, EKU, or file-mode admission checks. You may set
+  `gatewayClient.existingSecret: openshell-client-tls` to reuse the ordinary
+  Gateway client Secret. Gateway authentication still decides whether the identity
+  can call workspace APIs; an ordinary user certificate is not guaranteed to be
   authorized. If Gateway operator authentication is enabled, the Gateway server
   still requires `OU=operator`. Set `gateway.fsGroup` so the nonroot Bridge can
   read the `0440` Secret mount. Use `gatewayClient.serverCA` for a distinct

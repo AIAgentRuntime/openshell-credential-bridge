@@ -18,7 +18,7 @@ not an announcement of a published release.
 
 ### Changed
 
-- Gateway client mTLS no longer treats subject `OU=operator` as a local Bridge admission check. Bridge loads the configured client certificate, keeps TLS validation, and never sends a bearer token; Gateway authentication still decides workspace access. Operator `OU=operator` remains a Gateway-side identity example when operator authentication is enabled.
+- Gateway client mTLS loads certificates with `tls.LoadX509KeyPair` and `x509.CertPool.AppendCertsFromPEM`. Bridge no longer applies local OU, CN, EKU, file-permission, or size admission checks. Server CA/SAN verification, TLS 1.2, handshake cert reload, sanitized errors, and no Authorization header remain. Gateway still decides whether a reused `openshell-client-tls` identity is authorized.
 
 ### Security
 

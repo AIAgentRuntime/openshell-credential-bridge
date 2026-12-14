@@ -35,15 +35,23 @@ func TestDialRejectsInsecureTarget(t *testing.T) {
 	}
 }
 
-func TestLoadRootsRejectsPrivateKeyMaterial(t *testing.T) {
+func TestLoadRootsRejectsNonCertificatePEM(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(path, []byte("-----BEGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeTLSFileMode(t, path, []byte("-----BEGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----\n"), 0644)
 	_, err := loadRoots(path)
-	if err == nil || err.Error() != "gateway CA file must not contain private keys" {
+	if err == nil || err.Error() != "gateway CA file contains no certificates" {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestLoadRootsAcceptsCertificateAndIgnoresExtraPEM(t *testing.T) {
+	t.Parallel()
+	caPEM, _ := issueCertificate(t, nil, nil, "test-ca", nil, nil, nil)
+	path := filepath.Join(t.TempDir(), "ca.crt")
+	writeTLSFileMode(t, path, append(append([]byte{}, caPEM...), []byte("-----BEGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----\n")...), 0644)
+	if _, err := loadRoots(path); err != nil {
+		t.Fatalf("loadRoots() = %v", err)
 	}
 }
 
@@ -74,17 +82,16 @@ func TestLoadClientCertificateAcceptsAnySubjectOU(t *testing.T) {
 	}
 }
 
-func TestLoadClientCertificateRequiresClientAuthUsage(t *testing.T) {
+func TestLoadClientCertificateAcceptsMissingEKU(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	certPEM, keyPEM := issueCertificate(t, nil, nil, "bridge", []string{"operator"}, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
-	certPath := filepath.Join(dir, "client.crt")
-	keyPath := filepath.Join(dir, "client.key")
-	writeTLSFile(t, certPath, certPEM)
-	writeTLSFile(t, keyPath, keyPEM)
-	_, err := loadClientCertificate(certPath, keyPath)
-	if err == nil || err.Error() != "gateway client certificate must allow client authentication" {
-		t.Fatalf("error = %v", err)
+	certPEM, keyPEM := issueCertificate(t, nil, nil, "bridge", nil, nil, nil)
+	certPath := filepath.Join(dir, "tls.crt")
+	keyPath := filepath.Join(dir, "tls.key")
+	writeTLSFileMode(t, certPath, certPEM, 0644)
+	writeTLSFileMode(t, keyPath, keyPEM, 0644)
+	if _, err := loadClientCertificate(certPath, keyPath); err != nil {
+		t.Fatalf("loadClientCertificate() = %v", err)
 	}
 }
 
@@ -163,6 +170,51 @@ func TestDialRejectsWrongServerName(t *testing.T) {
 	}
 }
 
+func TestDialAcceptsStandardSecretFilenamesWithoutEKU(t *testing.T) {
+	t.Parallel()
+	env := newMTLSEnvWithClientUsages(t, []string{"openshell-user"}, nil)
+	dir := t.TempDir()
+	certPEM, err := os.ReadFile(env.clientCert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := os.ReadFile(env.clientKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM, err := os.ReadFile(env.caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(dir, "tls.crt")
+	keyPath := filepath.Join(dir, "tls.key")
+	caPath := filepath.Join(dir, "ca.crt")
+	writeTLSFileMode(t, certPath, certPEM, 0644)
+	writeTLSFileMode(t, keyPath, keyPEM, 0644)
+	writeTLSFileMode(t, caPath, caPEM, 0644)
+	client := env.mustDial(t, certPath, keyPath, caPath, env.serverName)
+	defer client.Close()
+	if _, _, err := client.ListProviders(context.Background(), ""); err != nil {
+		t.Fatalf("ListProviders() = %v", err)
+	}
+}
+
+func TestDialRejectsUntrustedClientCertificate(t *testing.T) {
+	t.Parallel()
+	env := newMTLSEnv(t, []string{"openshell-user"})
+	otherCA, otherKey := issueCertificate(t, nil, nil, "other-ca", nil, nil, nil)
+	otherCACert, otherCAKey := parseCertificateAndKey(t, otherCA, otherKey)
+	certPEM, keyPEM := issueCertificate(t, otherCACert, otherCAKey, "bridge", nil, nil, nil)
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "tls.crt")
+	keyPath := filepath.Join(dir, "tls.key")
+	writeTLSFileMode(t, certPath, certPEM, 0644)
+	writeTLSFileMode(t, keyPath, keyPEM, 0644)
+	if _, err := env.dial(t, certPath, keyPath, env.caFile, env.serverName); err == nil {
+		t.Fatal("expected untrusted client certificate to fail")
+	}
+}
+
 type mtlsEnv struct {
 	fake       *fakeOpenShell
 	caFile     string
@@ -175,12 +227,16 @@ type mtlsEnv struct {
 }
 
 func newMTLSEnv(t *testing.T, clientOU []string) *mtlsEnv {
+	return newMTLSEnvWithClientUsages(t, clientOU, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+}
+
+func newMTLSEnvWithClientUsages(t *testing.T, clientOU []string, clientUsages []x509.ExtKeyUsage) *mtlsEnv {
 	t.Helper()
 	dir := t.TempDir()
 	caPEM, caKeyPEM := issueCertificate(t, nil, nil, "test-ca", nil, nil, nil)
 	caCert, caKey := parseCertificateAndKey(t, caPEM, caKeyPEM)
 	serverPEM, serverKeyPEM := issueCertificate(t, caCert, caKey, "openshell-gateway", nil, []string{"openshell-gateway"}, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
-	clientPEM, clientKeyPEM := issueCertificate(t, caCert, caKey, "bridge", clientOU, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	clientPEM, clientKeyPEM := issueCertificate(t, caCert, caKey, "bridge", clientOU, nil, clientUsages)
 
 	caFile := filepath.Join(dir, "ca.crt")
 	serverCert := filepath.Join(dir, "server.crt")
@@ -252,8 +308,12 @@ func (env *mtlsEnv) mustDial(t *testing.T, certFile, keyFile, caFile, serverName
 }
 
 func writeTLSFile(t *testing.T, path string, data []byte) {
+	writeTLSFileMode(t, path, data, 0600)
+}
+
+func writeTLSFileMode(t *testing.T, path string, data []byte, mode os.FileMode) {
 	t.Helper()
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := os.WriteFile(path, data, mode); err != nil {
 		t.Fatal(err)
 	}
 }

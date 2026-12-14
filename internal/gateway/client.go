@@ -6,10 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"strings"
@@ -25,8 +23,7 @@ import (
 )
 
 const (
-	maxTLSFileBytes = 1 << 20
-	listPageSize    = 100
+	listPageSize = 100
 	// DeliveryGenerationConfig is controller-owned non-secret Provider config.
 	// Its random value forces a fresh provider mutation without changing the
 	// user-visible credential reference or depending on secret-derived hashes.
@@ -72,9 +69,10 @@ type Client struct {
 }
 
 // Dial opens a TLS-only Gateway connection with the configured client
-// certificate. The certificate is loaded for every new TLS handshake so an
-// atomic Secret replacement is picked up after the connection is rebuilt.
-// Subject OU is not interpreted as a local authorization decision.
+// certificate. Certificates are loaded with the standard library and re-read
+// on every new TLS handshake so an atomic Secret replacement is picked up
+// after the connection is rebuilt. Subject OU, CN, and EKU are not local
+// authorization decisions.
 func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	u, err := url.Parse(cfg.Target)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
@@ -384,78 +382,23 @@ func sanitizeRPCError(err error, message string) error {
 }
 
 func loadClientCertificate(certPath, keyPath string) (tls.Certificate, error) {
-	certPEM, err := readTLSFile(certPath, "client certificate")
-	if err != nil {
-		return tls.Certificate{}, err
+	if certPath == "" || keyPath == "" {
+		return tls.Certificate{}, errors.New("gateway client certificate and key files are required")
 	}
-	keyPEM, err := readTLSFile(keyPath, "client key")
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	certificate, err := tls.X509KeyPair(certPEM, keyPEM)
+	certificate, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
 		return tls.Certificate{}, errors.New("invalid gateway client certificate or key")
 	}
-	if len(certificate.Certificate) == 0 {
-		return tls.Certificate{}, errors.New("gateway client certificate is empty")
-	}
-	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
-	if err != nil {
-		return tls.Certificate{}, errors.New("invalid gateway client certificate")
-	}
-	if !hasClientAuthUsage(leaf) {
-		return tls.Certificate{}, errors.New("gateway client certificate must allow client authentication")
-	}
-	certificate.Leaf = leaf
 	return certificate, nil
 }
 
-func hasClientAuthUsage(cert *x509.Certificate) bool {
-	if len(cert.ExtKeyUsage) == 0 {
-		return false
-	}
-	for _, usage := range cert.ExtKeyUsage {
-		if usage == x509.ExtKeyUsageClientAuth || usage == x509.ExtKeyUsageAny {
-			return true
-		}
-	}
-	return false
-}
-
-func readTLSFile(path, description string) ([]byte, error) {
-	if path == "" {
-		return nil, fmt.Errorf("gateway %s file is required", description)
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("cannot open gateway %s file", description)
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxTLSFileBytes || info.Mode().Perm()&0o022 != 0 {
-		return nil, fmt.Errorf("invalid gateway %s file", description)
-	}
-	data, err := io.ReadAll(io.LimitReader(file, maxTLSFileBytes+1))
-	if err != nil || len(data) == 0 || len(data) > maxTLSFileBytes {
-		return nil, fmt.Errorf("invalid gateway %s file", description)
-	}
-	return data, nil
-}
-
 func loadRoots(path string) (*x509.CertPool, error) {
-	data, err := readTLSFile(path, "CA")
-	if err != nil {
-		return nil, err
+	if path == "" {
+		return nil, errors.New("gateway CA file is required")
 	}
-	for rest := data; len(rest) > 0; {
-		block, next := pem.Decode(rest)
-		if block == nil {
-			break
-		}
-		if strings.Contains(block.Type, "PRIVATE KEY") {
-			return nil, errors.New("gateway CA file must not contain private keys")
-		}
-		rest = next
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errors.New("cannot read gateway CA file")
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(data) {
