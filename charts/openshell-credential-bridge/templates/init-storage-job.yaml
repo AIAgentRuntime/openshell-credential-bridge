@@ -12,7 +12,12 @@ spec:
       automountServiceAccountToken: false
       restartPolicy: Never
       securityContext:
-        fsGroup: {{ .Values.gateway.fsGroup | default 1000 }}
+        # Same group as the sidecar: it must be able to open what this Job wrote.
+        {{- with .Values.gateway.fsGroup }}
+        fsGroup: {{ . }}
+        {{- else }}
+        fsGroup: 65532
+        {{- end }}
       containers:
         - name: init-storage
           image: {{ include "bridge.image" . | quote }}

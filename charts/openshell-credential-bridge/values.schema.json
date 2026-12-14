@@ -162,6 +162,34 @@
         }
       }
     },
+    "tenant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mappings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["namespace"],
+            "properties": {
+              "namespace": { "type": "string", "minLength": 1 },
+              "role": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "admin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["existingSecret", "tokenKey", "address"],
+          "properties": {
+            "existingSecret": { "type": "string" },
+            "tokenKey": { "type": "string", "minLength": 1 },
+            "address": { "type": "string", "pattern": "^[0-9.]+:[0-9]+$" }
+          }
+        }
+      }
+    },
     "render": {
       "type": "object",
       "properties": { "gatewayPatch": { "type": "boolean" } }
