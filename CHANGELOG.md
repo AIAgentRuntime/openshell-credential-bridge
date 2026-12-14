@@ -12,6 +12,10 @@ not an announcement of a published release.
 - Optional PostgreSQL ObjectStore backend with explicit initialization and Secret-file DSN configuration; SQLite remains the default and no data migration is performed.
 - Gateway-discovered `private_key_jwt` profiles with explicit Vault or mounted-file private-key sources, owner-bound in-memory token registration, RS256 exchange, stable hcv credential bindings, CAS generation publication, random non-secret delivery generations, no-receipt pending retry, and secret-safe lifecycle telemetry.
 
+### Changed
+
+- Gateway client mTLS no longer treats subject `OU=operator` as a local Bridge admission check. Bridge loads the configured client certificate, keeps TLS validation, and never sends a bearer token; Gateway authentication still decides workspace access. Operator `OU=operator` remains a Gateway-side identity example when operator authentication is enabled.
+
 ### Security
 
 - `private_key_jwt` never sends raw access tokens to Gateway or `StoreCredential`; source-change fingerprints are internal only, delivery generations are random and value-independent, and minted tokens remain in the owner/profile-bound process-memory registry. `storage.allowManaged` remains an independent legacy-storage setting; privatejwt does not require Vault write permissions or modify KV history.

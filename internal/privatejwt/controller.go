@@ -203,7 +203,7 @@ func NewControllerWithRegistry(registrations []Registration, workspaces []Worksp
 	}, nil
 }
 
-// NewControllerWithGateway wires the production sidecar mode: one operator-mTLS
+// NewControllerWithGateway wires the production sidecar mode: one client-mTLS
 // Gateway client performs all-workspaces discovery, while named workspace
 // operations are selected from each discovered Provider instance.
 func NewControllerWithGateway(registrations []Registration, client Gateway, providerPollInterval time.Duration, reader Reader, logger *slog.Logger, observer *observe.Observer, tokens *tokenregistry.Registry) (*Controller, error) {

@@ -41,9 +41,9 @@ var (
 	ErrRefreshOwned = errors.New("gateway credential is already refresh-owned")
 )
 
-// Config is the local Gateway operator-mTLS configuration. Bearer
-// authentication is intentionally not supported: OpenShell rejects an
-// Authorization header when an operator certificate is presented.
+// Config is the local Gateway client-mTLS configuration. Bearer
+// authentication is intentionally not supported: the client never sends an
+// Authorization header.
 type Config struct {
 	Target         string
 	CAFile         string
@@ -71,9 +71,10 @@ type Client struct {
 	timeout time.Duration
 }
 
-// Dial opens a TLS-only Gateway connection with a dedicated OU=operator client
-// certificate. The client certificate is loaded for every new TLS handshake so
-// an atomic Secret replacement is picked up after the connection is rebuilt.
+// Dial opens a TLS-only Gateway connection with the configured client
+// certificate. The certificate is loaded for every new TLS handshake so an
+// atomic Secret replacement is picked up after the connection is rebuilt.
+// Subject OU is not interpreted as a local authorization decision.
 func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	u, err := url.Parse(cfg.Target)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
@@ -91,7 +92,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	certificate, err := loadOperatorCertificate(cfg.ClientCertFile, cfg.ClientKeyFile)
+	certificate, err := loadClientCertificate(cfg.ClientCertFile, cfg.ClientKeyFile)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +102,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		ServerName:   cfg.ServerName,
 		Certificates: []tls.Certificate{certificate},
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-			cert, err := loadOperatorCertificate(cfg.ClientCertFile, cfg.ClientKeyFile)
+			cert, err := loadClientCertificate(cfg.ClientCertFile, cfg.ClientKeyFile)
 			if err != nil {
 				return nil, err
 			}
@@ -117,14 +118,14 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		grpc.WithBlock(),
 	)
 	if err != nil {
-		return nil, errors.New("cannot connect to Gateway with operator mTLS")
+		return nil, errors.New("cannot connect to Gateway with client mTLS")
 	}
 	return &Client{conn: conn, api: openshell.NewOpenShellClient(conn), timeout: cfg.Timeout}, nil
 }
 
 // NewClientFromConn adapts a generated client connection for deterministic
 // tests. It has no authentication metadata and therefore exercises the same
-// operator-mTLS RPC contract at the application boundary.
+// client-mTLS RPC contract at the application boundary.
 func NewClientFromConn(conn grpc.ClientConnInterface) (*Client, error) {
 	return NewClientFromConnWithTimeout(conn, 5*time.Second)
 }
@@ -382,7 +383,7 @@ func sanitizeRPCError(err error, message string) error {
 	return status.Error(code, message)
 }
 
-func loadOperatorCertificate(certPath, keyPath string) (tls.Certificate, error) {
+func loadClientCertificate(certPath, keyPath string) (tls.Certificate, error) {
 	certPEM, err := readTLSFile(certPath, "client certificate")
 	if err != nil {
 		return tls.Certificate{}, err
@@ -401,9 +402,6 @@ func loadOperatorCertificate(certPath, keyPath string) (tls.Certificate, error) 
 	leaf, err := x509.ParseCertificate(certificate.Certificate[0])
 	if err != nil {
 		return tls.Certificate{}, errors.New("invalid gateway client certificate")
-	}
-	if len(leaf.Subject.OrganizationalUnit) != 1 || leaf.Subject.OrganizationalUnit[0] != "operator" {
-		return tls.Certificate{}, errors.New("gateway client certificate must have exact OU=operator")
 	}
 	if !hasClientAuthUsage(leaf) {
 		return tls.Certificate{}, errors.New("gateway client certificate must allow client authentication")

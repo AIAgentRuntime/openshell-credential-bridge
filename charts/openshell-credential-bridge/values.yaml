@@ -71,7 +71,8 @@ cache:
 gatewayClient:
   # -- Local Gateway sidecar HTTPS authority.
   target: https://127.0.0.1:8080
-  # -- Existing Secret containing a dedicated OU=operator client certificate.
+  # -- Existing Secret containing the Gateway client certificate and key.
+  # -- Bridge does not require a specific subject OU; Gateway decides authorization.
   # -- Keys default to the Kubernetes TLS convention below.
   existingSecret: ""
   certKey: tls.crt

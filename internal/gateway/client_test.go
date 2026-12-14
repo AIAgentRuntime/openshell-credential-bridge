@@ -183,13 +183,13 @@ func TestClientListProvidersUsesAllWorkspacesAndNoAuthorization(t *testing.T) {
 		t.Fatalf("ListProviders scope = %#v, want all_workspaces", fake.listRequests)
 	}
 	if len(fake.authValues) != 0 {
-		t.Fatalf("operator mTLS client sent Authorization metadata: %v", fake.authValues)
+		t.Fatalf("client mTLS sent Authorization metadata: %v", fake.authValues)
 	}
 }
 
 func TestClientListProvidersFailsClosedOnPermissionDenied(t *testing.T) {
 	fake := baseFake()
-	fake.listError = status.Error(codes.PermissionDenied, "operator lacks workspace access")
+	fake.listError = status.Error(codes.PermissionDenied, "caller lacks workspace access")
 	client, cleanup := startFakeGateway(t, fake)
 	defer cleanup()
 	_, _, err := client.ListProviders(context.Background(), "")
@@ -253,7 +253,7 @@ func TestClientPublishUsesAuthBindingCASAndExpiry(t *testing.T) {
 		t.Fatal("credential expiry was not sent")
 	}
 	if len(fake.authValues) != 0 {
-		t.Fatalf("operator mTLS client sent Authorization metadata: %v", fake.authValues)
+		t.Fatalf("client mTLS sent Authorization metadata: %v", fake.authValues)
 	}
 }
 

@@ -34,7 +34,7 @@ type Config struct {
 
 // GatewayClientConfig describes the one-to-one local Gateway control-plane
 // connection. It contains no workspace or provider inventory and never stores
-// a bearer token; operator mTLS is the only supported authentication mode.
+// a bearer token; client mTLS is the only supported authentication mode.
 type GatewayClientConfig struct {
 	Target         string        `yaml:"target"`
 	CAFile         string        `yaml:"caFile"`
