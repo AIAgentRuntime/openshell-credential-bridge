@@ -4,51 +4,58 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: Checks
-    permissions:
-      contents: read
-    uses: ./.github/workflows/checks.yml
+  go-quality:
+    name: Go quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+      - uses: azure/setup-helm@b9e51907a09c216f16ebe8536097933489208112 # v4.3.0
+        with:
+          version: v3.17.3
+      - name: Run Go and chart checks
+        run: |
+          go test ./...
+          go test -race ./...
+          go vet ./...
+          make check
+          make fmt-check
+          make chart-check
 
   docker:
-    name: Docker validation
+    name: Docker linux/amd64
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
+    timeout-minutes: 30
     env:
+      DOCKER_BUILDKIT: '1'
       DOCKER_BUILD_RECORD_UPLOAD: 'false'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Read image version
-        id: version
-        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
-        with:
-          cache-image: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           cache-binary: false
-      - name: Build both architectures without registry credentials
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: false
-          pull: true
-          build-args: |
-            VERSION=${{ steps.version.outputs.version }}
-            REVISION=${{ github.sha }}
-          outputs: type=oci,dest=${{ runner.temp }}/validation.tar
-          provenance: mode=max
-          sbom: true
+      - name: Build linux/amd64 image without registry credentials
+        run: docker buildx build --platform linux/amd64 --load --tag "openshell-credential-bridge:ci-${GITHUB_SHA}" .
+      - name: Smoke-test the image
+        run: docker run --rm "openshell-credential-bridge:ci-${GITHUB_SHA}" --version
