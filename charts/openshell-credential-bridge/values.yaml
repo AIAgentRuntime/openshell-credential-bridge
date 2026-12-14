@@ -24,13 +24,14 @@ vault:
   # -- Vault Enterprise namespace. Empty for Community Edition.
   namespace: ""
   # -- Driver-readable Vault KV v2 mounts (including multi-segment mounts) and
-  # logical paths. private_key_jwt output refs must be listed here as well as in
-  # writeAllowedPrefixes; files mode additionally requires an exact file mapping.
+  # logical paths. private_key_jwt input and stable output bindings must be listed
+  # here; files mode additionally requires exact private-key file mappings.
   # "" or "*" allows every path on that exact mount; trailing "/" allows a
   # directory; otherwise matches an exact path. Partial globs are unsupported.
   # Quote "" and "*" in YAML. No matches by default (empty allowedPrefixes).
   allowedPrefixes: []
-  # -- Explicit KV v2 write paths for private_key_jwt output fields only.
+  # -- Legacy KV v2 write paths. Retained for compatibility; private_key_jwt
+  # uses an in-memory token registry and does not write access tokens to Vault.
   writeAllowedPrefixes: []
   auth:
     # -- Kubernetes auth mount path.

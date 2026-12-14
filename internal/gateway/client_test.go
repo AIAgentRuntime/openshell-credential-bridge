@@ -88,6 +88,12 @@ func (f *fakeOpenShell) UpdateProvider(ctx context.Context, req *openshell.Updat
 	}
 	updated := proto.Clone(req.GetProvider()).(*datamodel.Provider)
 	updated.Type = f.provider.Type
+	if updated.Credentials == nil {
+		updated.Credentials = proto.Clone(f.provider).(*datamodel.Provider).Credentials
+	}
+	if updated.CredentialHandles == nil {
+		updated.CredentialHandles = proto.Clone(f.provider).(*datamodel.Provider).CredentialHandles
+	}
 	f.provider = updated
 	if !f.sameReferenceNoop {
 		f.provider.Metadata.ResourceVersion++
@@ -190,7 +196,7 @@ func TestClientPublishUsesAuthBindingCASAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	expiresAt := time.Now().Add(time.Hour)
-	if err := client.PublishReference(context.Background(), fakeTarget(), "hcv:secret/data/service/token#access_token", expiresAt); err != nil {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), expiresAt); err != nil {
 		t.Fatal(err)
 	}
 
@@ -203,8 +209,8 @@ func TestClientPublishUsesAuthBindingCASAndExpiry(t *testing.T) {
 	if req.GetRequestId() == "" || req.GetProvider().GetMetadata().GetResourceVersion() != 7 {
 		t.Fatalf("request identity/version = %q/%d", req.GetRequestId(), req.GetProvider().GetMetadata().GetResourceVersion())
 	}
-	if req.GetProvider().GetCredentials()["ACCESS_TOKEN"] != "hcv:secret/data/service/token#access_token" {
-		t.Fatal("output reference was not sent on the bound credential key")
+	if len(req.GetProvider().GetCredentials()) != 0 {
+		t.Fatal("credential values were sent during generation-only publication")
 	}
 	if req.GetCredentialExpirationTimes()["ACCESS_TOKEN"] == nil {
 		t.Fatal("credential expiry was not sent")
@@ -216,11 +222,11 @@ func TestClientPublishUsesAuthBindingCASAndExpiry(t *testing.T) {
 	}
 }
 
-func TestClientSameReferenceProducesMutationAndDeliveryReceipt(t *testing.T) {
+func TestClientGenerationProducesMutationAndDeliveryReceipt(t *testing.T) {
 	fake := baseFake()
 	client, cleanup := startFakeGateway(t, fake)
 	defer cleanup()
-	if err := client.PublishReference(context.Background(), fakeTarget(), "hcv:secret/data/service/token#access_token", time.Now().Add(time.Hour)); err != nil {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
@@ -230,21 +236,20 @@ func TestClientSameReferenceProducesMutationAndDeliveryReceipt(t *testing.T) {
 	}
 }
 
-func TestClientSameReferenceUsesFreshControllerDeliveryGeneration(t *testing.T) {
+func TestClientGenerationUsesFreshControllerDeliveryGeneration(t *testing.T) {
 	fake := baseFake()
 	client, cleanup := startFakeGateway(t, fake)
 	defer cleanup()
-	reference := "hcv:secret/data/service/token#access_token"
-	if err := client.PublishReference(context.Background(), fakeTarget(), reference, time.Now().Add(time.Hour)); err != nil {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.PublishReference(context.Background(), fakeTarget(), reference, time.Now().Add(time.Hour)); err != nil {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.updates) != 2 || fake.updates[0].GetProvider().GetCredentials()["ACCESS_TOKEN"] != reference || fake.updates[1].GetProvider().GetCredentials()["ACCESS_TOKEN"] != reference {
-		t.Fatalf("same-reference credential updates were not preserved")
+	if len(fake.updates) != 2 || len(fake.updates[0].GetProvider().GetCredentials()) != 0 || len(fake.updates[1].GetProvider().GetCredentials()) != 0 {
+		t.Fatalf("credential values were sent during generation-only updates")
 	}
 	first := fake.updates[0].GetProvider().GetConfig()[DeliveryGenerationConfig]
 	second := fake.updates[1].GetProvider().GetConfig()[DeliveryGenerationConfig]
@@ -261,11 +266,10 @@ func TestClientTransientNoDeliveryBecomesRetryable(t *testing.T) {
 	fake.noDeliveryOnce = true
 	client, cleanup := startFakeGateway(t, fake)
 	defer cleanup()
-	reference := "hcv:secret/data/service/token#access_token"
-	if err := client.PublishReference(context.Background(), fakeTarget(), reference, time.Now().Add(time.Hour)); !errors.Is(err, ErrNoDelivery) {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), time.Now().Add(time.Hour)); !errors.Is(err, ErrNoDelivery) {
 		t.Fatalf("error = %v, want no-delivery error", err)
 	}
-	if err := client.PublishReference(context.Background(), fakeTarget(), reference, time.Now().Add(time.Hour)); err != nil {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -275,7 +279,7 @@ func TestClientRejectsOccupiedControllerGenerationKey(t *testing.T) {
 	fake.provider.Config = map[string]string{DeliveryGenerationConfig: "user-owned"}
 	client, cleanup := startFakeGateway(t, fake)
 	defer cleanup()
-	if err := client.PublishReference(context.Background(), fakeTarget(), "hcv:secret/data/service/token#access_token", time.Now().Add(time.Hour)); !errors.Is(err, ErrBinding) {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), time.Now().Add(time.Hour)); !errors.Is(err, ErrBinding) {
 		t.Fatalf("error = %v, want binding error", err)
 	}
 }
@@ -286,7 +290,7 @@ func TestClientPublishTransportReplayReusesRequestID(t *testing.T) {
 	client, cleanup := startFakeGateway(t, fake)
 	defer cleanup()
 
-	if err := client.PublishReference(context.Background(), fakeTarget(), "hcv:secret/data/service/token#access_token", time.Now().Add(time.Hour)); err != nil {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
@@ -302,7 +306,7 @@ func TestClientPublishCASConflictGetsFreshRequestID(t *testing.T) {
 	client, cleanup := startFakeGateway(t, fake)
 	defer cleanup()
 
-	if err := client.PublishReference(context.Background(), fakeTarget(), "hcv:secret/data/service/token#access_token", time.Now().Add(time.Hour)); err != nil {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
@@ -317,7 +321,7 @@ func TestClientRejectsSameReferenceNoop(t *testing.T) {
 	fake.sameReferenceNoop = true
 	client, cleanup := startFakeGateway(t, fake)
 	defer cleanup()
-	if err := client.PublishReference(context.Background(), fakeTarget(), "hcv:secret/data/service/token#access_token", time.Now().Add(time.Hour)); !errors.Is(err, ErrUncertain) {
+	if err := client.PublishGeneration(context.Background(), fakeTarget(), time.Now().Add(time.Hour)); !errors.Is(err, ErrUncertain) {
 		t.Fatalf("error = %v, want uncertain same-reference publication", err)
 	}
 }

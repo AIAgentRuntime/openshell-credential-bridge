@@ -4,11 +4,8 @@ vault:
   allowedPrefixes:
     - mount: secret
       prefix: tenant-a/ # includes private_key_jwt input and output refs
-  # private_key_jwt output fields require read access above plus a separate
-  # explicit write allowlist.
-  # writeAllowedPrefixes:
-  #   - mount: secret
-  #     prefix: tokens/
+  # private_key_jwt input and stable output bindings require read access above.
+  # No Vault write allowlist is required for privatejwt.
   auth:
     method: kubernetes
     mount: kubernetes
@@ -56,9 +53,9 @@ cache:
 #         target: https://openshell-gateway.example.com:443
 #         bearerTokenFile: /run/secrets/gateway/team-a
 #         timeout: 5s
-# For source: files, set reader.backend: files and map both privateKeyRef and
-# accessTokenRef exactly. An Agent/CSI renderer must refresh the output file after
-# Bridge writes the Vault field; there is no implicit Vault resolver fallback:
+# For source: files, set reader.backend: files and map privateKeyRef exactly.
+# An accessTokenRef mapping is optional fallback configuration; privatejwt does not
+# write the output field and there is no implicit Vault resolver fallback:
 # reader:
 #   backend: files
 #   files:
@@ -68,7 +65,7 @@ cache:
 #       - {mount: secret, path: tokens/service, key: access_token, file: /run/credential-sources/service-token}
 storage:
   backend: sqlite
-  allowManaged: false # Must remain false for reference-only private_key_jwt publication.
+  allowManaged: true # Legacy managed credentials may coexist with privatejwt.
   sqlite:
     path: /data/credentials.db
   encryption:

@@ -10,11 +10,11 @@ not an announcement of a published release.
 
 - Optional mounted-file credential Reader with CSI and Vault Agent examples, preserving the existing `hcv:` reference contract.
 - Optional PostgreSQL ObjectStore backend with explicit initialization and Secret-file DSN configuration; SQLite remains the default and no data migration is performed.
-- Gateway-discovered `private_key_jwt` profile registration with explicit Vault or mounted-file private-key sources, in-memory reconciliation, RS256 exchange, dedicated Vault KV v2 output references, CAS publication, random non-secret delivery generations, no-receipt pending retry, and secret-safe lifecycle telemetry.
+- Gateway-discovered `private_key_jwt` profiles with explicit Vault or mounted-file private-key sources, owner-bound in-memory token registration, RS256 exchange, stable hcv credential bindings, CAS generation publication, random non-secret delivery generations, no-receipt pending retry, and secret-safe lifecycle telemetry.
 
 ### Security
 
-- `private_key_jwt` never sends raw access tokens to Gateway or `StoreCredential`; source-change fingerprints are internal only, delivery generations are random and value-independent, `storage.allowManaged` must remain false, and Vault output paths require an explicit write allowlist. KV history retention remains an operator-controlled policy.
+- `private_key_jwt` never sends raw access tokens to Gateway or `StoreCredential`; source-change fingerprints are internal only, delivery generations are random and value-independent, and minted tokens remain in the owner/profile-bound process-memory registry. `storage.allowManaged` remains an independent legacy-storage setting; privatejwt does not require Vault write permissions or modify KV history.
 
 ## [0.3.3]
 

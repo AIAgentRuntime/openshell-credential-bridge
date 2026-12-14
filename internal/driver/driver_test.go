@@ -5,6 +5,8 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tokenregistry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -166,6 +169,74 @@ func TestReferenceLifecycle(t *testing.T) {
 	overwrite.ProviderId = "other"
 	if _, err := d.StoreCredential(t.Context(), overwrite); status.Code(err) != codes.PermissionDenied {
 		t.Fatal("foreign existing handle accepted")
+	}
+}
+
+func TestMemoryTokenBindingResolvesWithoutBackendAndSingleflight(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int32
+	r, err := cache.New(readerFunc(func(context.Context, string, string) (map[string]any, error) {
+		reads.Add(1)
+		return map[string]any{"pat": "ordinary"}, nil
+	}), "", cache.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := testDriver(t, r, true)
+	registry := tokenregistry.New()
+	d.options.MemoryTokens = registry
+	request := stored(t, d, "TOKEN", "hcv:secret/data/team/a#pat")
+	var refreshes atomic.Int32
+	if err := registry.Register(tokenregistry.Owner{Workspace: "tenant", ProviderID: "uuid", Provider: "provider", CredentialKey: "TOKEN"}, "profile", "hcv:secret/data/team/a#pat", func(context.Context) (tokenregistry.Value, error) {
+		refreshes.Add(1)
+		time.Sleep(10 * time.Millisecond)
+		return tokenregistry.Value{Token: "memory-token", ExpiresAt: time.Now().Add(time.Minute)}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			response, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{request}})
+			if err != nil || response.Credentials[0].Value != "memory-token" {
+				t.Errorf("resolve = %#v, err=%v", response, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := refreshes.Load(); got != 1 {
+		t.Fatalf("refreshes = %d, want singleflight 1", got)
+	}
+	if got := reads.Load(); got != 0 {
+		t.Fatalf("backend reads = %d, want 0 for matching memory binding", got)
+	}
+	legacy, err := d.StoreCredential(t.Context(), &pb.StoreCredentialRequest{Workspace: "tenant", ProviderId: "uuid", Provider: "provider", CredentialKey: "LEGACY", Value: "legacy-secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyRequest := &pb.ResolveCredentialRequest{RequestId: "LEGACY", Workspace: "tenant", ProviderId: "uuid", Provider: "provider", CredentialKey: "LEGACY", Handle: legacy.Handle}
+	var response *pb.ResolveCredentialsResponse
+	response, err = d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{request, legacyRequest}})
+	if err != nil || response.Credentials[0].Value != "memory-token" || response.Credentials[1].Value != "legacy-secret" {
+		t.Fatalf("memory/legacy coexistence = %#v, err=%v", response, err)
+	}
+	registry.Clear()
+	response, err = d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{request}})
+	if err != nil || response.Credentials[0].Value != "memory-token" {
+		t.Fatalf("expired-memory refresh = %#v, err=%v", response, err)
+	}
+	if got := refreshes.Load(); got != 2 {
+		t.Fatalf("refreshes after clear = %d, want 2", got)
+	}
+	other := stored(t, d, "OTHER", "hcv:secret/data/team/a#pat")
+	response, err = d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{other}})
+	if err != nil || response.Credentials[0].Value != "ordinary" {
+		t.Fatalf("unmatched hcv = %#v, err=%v", response, err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("backend reads after unmatched hcv = %d, want 1", got)
 	}
 }
 

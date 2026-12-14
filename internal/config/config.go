@@ -293,17 +293,8 @@ func (c Config) validatePrivateKeyJWTBoundary() error {
 		}
 		return nil
 	}
-	if err := c.Vault.Validate(); err != nil {
-		return fmt.Errorf("privateKeyJWT Vault output configuration: %w", err)
-	}
-	if c.Storage.AllowManaged {
-		return errors.New("storage.allowManaged must remain false when privateKeyJWT is configured")
-	}
 	if c.PrivateKeyJWT.GatewayCredentialDriver != "credential-bridge" || !c.PrivateKeyJWT.GatewayCredentialRuntime {
 		return errors.New("privateKeyJWT requires gatewayCredentialDriver=credential-bridge and gatewayCredentialRuntime=true")
-	}
-	if len(c.Vault.WriteAllowedPrefixes) == 0 {
-		return errors.New("vault.writeAllowedPrefixes is required when privateKeyJWT is configured")
 	}
 	outputReferences := make(map[string]string, len(c.PrivateKeyJWT.Profiles))
 	for i, registration := range c.PrivateKeyJWT.Profiles {
@@ -330,9 +321,6 @@ func (c Config) validatePrivateKeyJWTBoundary() error {
 			return fmt.Errorf("privateKeyJWT.profiles[%d].accessTokenRef is shared across profiles", i)
 		}
 		outputReferences[referenceIdentity(accessToken)] = registration.ProfileID
-		if _, err := hcv.AuthorizeReference(registration.AccessTokenRef, "", c.Vault.WriteAllowedPrefixes, nil); err != nil {
-			return fmt.Errorf("privateKeyJWT.profiles[%d].accessTokenRef is not write-allowed", i)
-		}
 		if privateKey.Mount == accessToken.Mount && privateKey.Path == accessToken.Path && privateKey.Key == accessToken.Key {
 			return fmt.Errorf("privateKeyJWT.profiles[%d] input and output references must differ", i)
 		}

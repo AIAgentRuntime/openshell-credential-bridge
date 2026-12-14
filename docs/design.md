@@ -36,42 +36,38 @@ contract; they never carry private-key or OAuth material.
 
 A profile explicitly selects `vault` or `files` for its private-key input and
 controls source reread cadence with `sourcePollInterval`; workspace polling is
-reserved for Gateway instance discovery. Vault
-mode uses the workspace-authorized SDK reader; files mode uses exact mounted-file
-root mappings for both input and output and reopens the mapped files on every poll. The output is a separate `hcv:` reference covered by both the driver read
-allowlist and `vault.writeAllowedPrefixes`; a CSI/Vault-Agent mechanism must
-reflect the written output field into the mapped file. There is no implicit Vault
-fallback from files mode, and profiles may not share an output reference.
+reserved for Gateway instance discovery. Vault mode uses the workspace-authorized
+SDK reader; files mode uses exact mounted-file root mappings for the private-key
+input and reopens the mapped file on every poll. `accessTokenRef` is a stable,
+driver-readable hcv binding and profiles may not share one reference. No Vault
+write allowlist is needed for privatejwt.
 
 For each exchange the Bridge reads and internally fingerprints the authorized
-input, signs a fresh RS256 RFC 7523 assertion, patches only the output KV v2
-field, and then performs CAS `UpdateProvider` with the fixed output reference
-plus a random, non-secret controller-owned delivery-generation nonce in a
-reserved Provider config key. Providers matching one profile share an in-memory
-output state: one exchange/write supplies the token digest and expiry to each
-consumer, while each consumer still performs its own Gateway CAS/delivery
-publication. The source fingerprint and delivery nonce are separate: value-derived digests never enter logs, metrics, Gateway fields,
-references, or persistence. Raw access tokens, PEMs, assertions and Gateway
-bearer values never enter Gateway or Bridge credential storage. A Vault write
-failure prevents Gateway publication. A missing Gateway delivery receipt keeps
-the last-good publication and retries the pending update with bounded backoff
-and jitter; persistent no-receipt states do not terminate the controller and
-shutdown cancels them. Output state is pruned when the last matching Provider is
-deleted and rebuilt after restart. Gateway API/audit records may expose the opaque nonce.
+input, signs a fresh RS256 RFC 7523 assertion, and installs the resulting token
+in an owner/profile-bound in-memory registry. It then performs CAS
+`UpdateProvider` with only expiry and a random, non-secret controller-owned
+delivery-generation nonce in a reserved Provider config key. Providers matching
+one profile share single-flight token state, while each consumer still performs
+its own Gateway CAS/delivery publication. The source fingerprint and delivery
+nonce are separate: value-derived digests never enter logs, metrics, Gateway
+fields, references, or persistence. Raw access tokens, PEMs, assertions and
+Gateway bearer values never enter Gateway or Bridge credential storage. A missing
+Gateway delivery receipt keeps the last-good publication and retries the pending
+update with bounded backoff and jitter; persistent no-receipt states do not
+terminate the controller and shutdown cancels them. Registry state is pruned
+when the last matching Provider is deleted and rebuilt after restart through a
+fresh exchange. Gateway API/audit records may expose the opaque nonce.
 
 This mode requires the external `credential-bridge` UDS driver,
-`gatewayCredentialRuntime: true`, and `storage.allowManaged: false`. OpenShell
-v0.1.11 does not expose a capability query, so the prerequisite is an explicit
-operator declaration. Vault KV history is not destroyed automatically; operators
-set KV `max_versions`/retention and perform any historical destruction explicitly.
+`gatewayCredentialRuntime: true`, and an existing provider-owned hcv binding for
+each `accessTokenRef`. OpenShell v0.1.11 does not expose a capability query, so
+the prerequisite is an explicit operator declaration. `storage.allowManaged` is
+independent: legacy managed credentials may remain enabled, while privatejwt
+tokens stay out of managed storage.
 
 ## Mounted-file boundary
 
-An explicit file Reader can replace direct Vault reads without changing `hcv:` references, handles, ownership checks, allowlist authorization, or RPC status mapping. Deployment configuration maps each exact mount/path/key identity to one file below one of several configured read-only roots. The Reader retains paths only, resolves symlinks inside the root, and opens the resolved regular file for every request. It preserves file bytes as the string value, does not use the Vault value cache, and observes CSI or renderer atomic rotation on the next resolve. Missing, empty, unmapped, non-regular, and root-escaping targets fail closed. When private_key_jwt uses files mode, both the
-private-key input and Vault-backed output must be mapped; the output mapping must
-be supplied by a mechanism that reflects Vault writes before Gateway delivery
-resolves it. File mode creates no Vault client and needs no Vault authentication
-configuration.
+An explicit file Reader can replace direct Vault reads without changing `hcv:` references, handles, ownership checks, allowlist authorization, or RPC status mapping. Deployment configuration maps each exact mount/path/key identity to one file below one of several configured read-only roots. The Reader retains paths only, resolves symlinks inside the root, and opens the resolved regular file for every request. It preserves file bytes as the string value, does not use the Vault value cache, and observes CSI or renderer atomic rotation on the next resolve. Missing, empty, unmapped, non-regular, and root-escaping targets fail closed. When private_key_jwt uses files mode, the private-key input must be mapped; the stable output binding may retain a mapping only as an ordinary hcv fallback. File mode creates no Vault client and needs no Vault authentication configuration.
 
 ## Durable storage
 
