@@ -315,7 +315,7 @@ func (c *Controller) reconcileAllWorkspaces(ctx context.Context) error {
 	providers, err := c.listProviders(ctx, c.gateway)
 	if err != nil {
 		c.event("reconcile_all_failed", "", "", "", "", "", err, time.Since(start))
-		c.record("privatejwt_reconcile", controlPlaneResult(err), time.Since(start))
+		c.record("privatejwt_reconcile", "error", time.Since(start))
 		return err
 	}
 	byWorkspace := make(map[string][]*datamodel.Provider)
@@ -837,17 +837,6 @@ func jitterRetry(base time.Duration) time.Duration {
 		return base
 	}
 	return base - spread + time.Duration(rand.Int64N(int64(2*spread+1)))
-}
-
-func controlPlaneResult(err error) string {
-	switch status.Code(err) {
-	case codes.PermissionDenied, codes.Unauthenticated:
-		return "authorization"
-	case codes.Unavailable, codes.DeadlineExceeded, codes.Canceled:
-		return "unavailable"
-	default:
-		return "error"
-	}
 }
 
 func errorCategory(err error) string {

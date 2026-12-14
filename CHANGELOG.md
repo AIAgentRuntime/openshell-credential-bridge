@@ -16,6 +16,7 @@ not an announcement of a published release.
 
 - Helm now exposes and renders `privateKeyJWT.providerPollInterval` (default `60s`) as the global Gateway provider-discovery interval. It remains distinct from token TTL and per-profile `sourcePollInterval`; duration range checks stay in Go configuration validation.
 - Bridge no longer blocks Unix-socket startup on a live Gateway control-plane connection. After valid local config and TLS files load, the credential-driver UDS and probes become ready while Gateway dial/discovery retries in the background with bounded backoff.
+- private_key_jwt control-plane ListProviders failures record the existing `error` metric outcome and keep detailed gRPC categories in sanitized logs, so Unavailable and authorization failures still increment the reconcile error counter.
 
 ### Changed
 

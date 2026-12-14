@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -320,6 +322,49 @@ func TestControllerRecoversWhenGatewayBecomesAvailable(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("controller did not discover providers after Gateway became available")
+}
+
+func TestControllerControlPlaneFailuresIncrementErrorMetric(t *testing.T) {
+	cases := []struct {
+		name     string
+		code     codes.Code
+		category string
+	}{
+		{name: "unavailable", code: codes.Unavailable, category: "Unavailable"},
+		{name: "deadline", code: codes.DeadlineExceeded, category: "DeadlineExceeded"},
+		{name: "permission", code: codes.PermissionDenied, category: "PermissionDenied"},
+		{name: "unauthenticated", code: codes.Unauthenticated, category: "Unauthenticated"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := new(bytes.Buffer)
+			logger := slog.New(slog.NewJSONHandler(logs, nil))
+			obs := observe.New(nil)
+			gatewayFake := &fakeControllerGateway{listErr: status.Error(tc.code, "gateway-secret-canary")}
+			controller, err := NewControllerWithGateway([]Registration{testRegistration("vault")}, gatewayFake, time.Minute, &fakeControllerReader{}, logger, obs, tokenregistry.New())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := controller.reconcileAllWorkspaces(context.Background()); err == nil {
+				t.Fatal("expected control-plane failure")
+			}
+			rec := httptest.NewRecorder()
+			obs.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			metrics := rec.Body.String()
+			if !strings.Contains(metrics, `openshell_hcv_operations_total{operation="privatejwt_reconcile",result="error"} 1`) {
+				t.Fatalf("error metric missing:\n%s", metrics)
+			}
+			if strings.Contains(metrics, "authorization") || strings.Contains(metrics, "unavailable") {
+				t.Fatalf("unexpected metric labels:\n%s", metrics)
+			}
+			if !strings.Contains(logs.String(), `"error_category":"`+tc.category+`"`) {
+				t.Fatalf("log category %q missing: %s", tc.category, logs.String())
+			}
+			if strings.Contains(logs.String(), "gateway-secret-canary") {
+				t.Fatal("upstream error body leaked into logs")
+			}
+		})
+	}
 }
 
 func TestNewControllerAppliesRefreshBeforeDefault(t *testing.T) {
