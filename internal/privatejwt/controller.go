@@ -96,6 +96,13 @@ func identityKey(workspace string, contract Contract, registration Registration)
 	return outputKey{workspace: workspace, profileID: contract.ProfileID, fingerprint: contract.Fingerprint, reference: registration.AccessTokenRef}
 }
 
+func bindingChanged(current, next instance) bool {
+	return current.contract.Fingerprint != next.contract.Fingerprint ||
+		current.registration.AccessTokenRef != next.registration.AccessTokenRef ||
+		current.contract.CredentialKey != next.contract.CredentialKey ||
+		current.contract.CredentialName != next.contract.CredentialName
+}
+
 func (c *Controller) registerBindings(key instanceKey, inst instance) error {
 	refresh := func(ctx context.Context) (tokenregistry.Value, error) {
 		return c.ensureToken(ctx, key, false)
@@ -383,7 +390,6 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 	lock.Lock()
 	defer lock.Unlock()
 	start := c.now()
-	seen := make(map[instanceKey]struct{})
 	contracts := make(map[string][]Contract)
 	registrationContracts := make(map[registrationKey]string)
 	conflicts := make(map[registrationKey]bool)
@@ -430,23 +436,29 @@ func (c *Controller) reconcileWorkspaceProviders(ctx context.Context, workspace 
 				continue
 			}
 			key := instanceKey{workspace: workspace.Name, providerID: metadata.GetId(), credentialKey: contract.CredentialName}
-			seen[key] = struct{}{}
 			pending = append(pending, pendingInstance{key: key, inst: instance{workspace: workspace, target: gateway.Target{
 				Workspace: workspace.Name, ProviderID: metadata.GetId(), ProviderName: metadata.GetName(),
 				ProviderType: provider.GetType(), CredentialKey: contract.CredentialKey,
 			}, contract: contract, registration: registration}})
 		}
 	}
+	desired := make(map[instanceKey]instance, len(pending))
+	for _, item := range pending {
+		desired[item.key] = item.inst
+	}
 	c.stateMu.Lock()
 	removed := 0
 	for key, current := range c.instances {
-		if key.workspace == workspace.Name {
-			if _, ok := seen[key]; !ok {
-				c.unregisterBindings(key, *current)
-				delete(c.instances, key)
-				removed++
-				c.event("instance_removed", key.workspace, key.providerID, current.target.ProviderName, key.credentialKey, current.contract.ProfileID, nil, 0)
-			}
+		if key.workspace != workspace.Name {
+			continue
+		}
+		next, ok := desired[key]
+		if !ok || bindingChanged(*current, next) {
+			c.unregisterBindings(key, *current)
+			delete(c.sharedOutputs, identityKey(key.workspace, current.contract, current.registration))
+			delete(c.instances, key)
+			removed++
+			c.event("instance_removed", key.workspace, key.providerID, current.target.ProviderName, key.credentialKey, current.contract.ProfileID, nil, 0)
 		}
 	}
 	c.stateMu.Unlock()
@@ -532,25 +544,8 @@ func (c *Controller) reconcileInstance(ctx context.Context, key instanceKey, dis
 		c.instances[key] = current
 		c.event("instance_discovered", key.workspace, key.providerID, key.providerID, key.credentialKey, discovered.contract.ProfileID, nil, 0)
 	} else {
-		oldIdentity := identityKey(key.workspace, current.contract, current.registration)
-		changed := current.contract.Fingerprint != discovered.contract.Fingerprint || current.registration.AccessTokenRef != discovered.registration.AccessTokenRef || current.contract.ProfileID != discovered.contract.ProfileID || current.contract.CredentialName != discovered.contract.CredentialName
-		if changed {
-			c.unregisterBindings(key, *current)
-			delete(c.sharedOutputs, oldIdentity)
-			current.sourceDigest = ""
-			current.tokenDigest = ""
-			current.publishedTokenDigest = ""
-			current.expiresAt = time.Time{}
-			current.publishedExpiresAt = time.Time{}
-			current.sourceCheckedAt = time.Time{}
-			current.pendingPublish = false
-			current.retryAt = time.Time{}
-			current.retryInterval = 0
-		}
 		current.workspace = discovered.workspace
 		current.target = discovered.target
-		current.contract = discovered.contract
-		current.registration = discovered.registration
 	}
 	copy := *current
 	c.stateMu.Unlock()

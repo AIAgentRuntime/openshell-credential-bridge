@@ -849,6 +849,32 @@ func TestControllerCredentialArrayReorderDoesNotSwapTokens(t *testing.T) {
 	}
 }
 
+func TestControllerSwappedEnvAndRefsKeepRegistryBindings(t *testing.T) {
+	profile := testTwoCredentialProfile()
+	gatewayFake := &fakeControllerGateway{
+		providers: []*datamodel.Provider{testProviderType("p1", "one", "billing-oidc")},
+		profiles:  map[string]*openshell.ProviderProfile{"billing-oidc": profile},
+	}
+	controller, err := NewController(nil, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, &fakeControllerReader{values: []string{"key-a", "key-b", "key-c", "key-d"}}, &fakeControllerWriter{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller.minterFactory = func(contract Contract) (Minter, error) {
+		return labeledMinter{label: contract.CredentialName}, nil
+	}
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	profile.Credentials[0].EnvVars, profile.Credentials[1].EnvVars = profile.Credentials[1].EnvVars, profile.Credentials[0].EnvVars
+	profile.Annotations[credentialAnnotation("api_token", "access_token_ref")] = "hcv:secret/data/tokens/billing#access_token"
+	profile.Annotations[credentialAnnotation("billing_token", "access_token_ref")] = "hcv:secret/data/tokens/api#access_token"
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if got := registeredToken(t, controller, "p1", "one", "BILLING_TOKEN", "hcv:secret/data/tokens/billing#access_token"); !strings.Contains(got, "api_token") {
+		t.Fatalf("billing env after swap = %q, want api_token grant", got)
+	}
+	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens/api#access_token"); !strings.Contains(got, "billing_token") {
+		t.Fatalf("access env after swap = %q, want billing_token grant", got)
+	}
+}
+
 func TestControllerCredentialRenameKeepsRegistryBinding(t *testing.T) {
 	profile := testProfile()
 	gatewayFake := &fakeControllerGateway{
