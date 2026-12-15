@@ -445,22 +445,6 @@ func (c PrivateKeyJWTConfig) Validate() error {
 	return nil
 }
 
-func validHTTPSURL(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
-		u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
-		strings.ContainsAny(raw, "\r\n\t ") {
-		return false
-	}
-	if port := u.Port(); port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return false
-		}
-	}
-	return true
-}
-
 func (g GatewayClientConfig) Validate() error {
 	u, err := url.Parse(g.Target)
 	if err != nil || u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
