@@ -8,8 +8,26 @@ not an announcement of a published release.
 
 ### Added
 
+- Per-credential `insecure_skip_verify` annotation for private_key_jwt token-endpoint HTTP clients only. Default `false`; invalid booleans are rejected. Gateway mTLS and Vault TLS are unchanged.
 - Optional mounted-file credential Reader with CSI and Vault Agent examples, preserving the existing `hcv:` reference contract.
 - Optional PostgreSQL ObjectStore backend with explicit initialization and Secret-file DSN configuration; SQLite remains the default and no data migration is performed.
+- Gateway-discovered `private_key_jwt` profiles with explicit Vault or mounted-file private-key sources, owner-bound in-memory token registration, RS256 exchange, stable hcv credential bindings, CAS generation publication, random non-secret delivery generations, no-receipt pending retry, and secret-safe lifecycle telemetry.
+
+### Fixed
+
+- Helm now exposes and renders `privateKeyJWT.providerPollInterval` (default `60s`) as the global Gateway provider-discovery interval. It remains distinct from token TTL and per-profile `sourcePollInterval`; duration range checks stay in Go configuration validation.
+- Bridge no longer blocks Unix-socket startup on a live Gateway control-plane connection. After valid local config and TLS files load, the credential-driver UDS and probes become ready while Gateway dial/discovery retries in the background with bounded backoff.
+- private_key_jwt control-plane ListProviders failures record the existing `error` metric outcome and keep detailed gRPC categories in sanitized logs, so Unavailable and authorization failures still increment the reconcile error counter.
+
+### Changed
+
+- private_key_jwt lifecycle logs now expose redacted controller/profile/source, token-exchange, refresh, memory-resolution, and Gateway generation-publication outcomes at operational levels. HTTP failures retain only TLS/timeout/network/status/invalid-response categories and status codes; Gateway acceptance is explicitly not Supervisor application. PEMs, tokens, JWTs, Bearer values, complete references, forms, URLs with query/userinfo, and upstream bodies remain excluded.
+- Gateway client mTLS loads certificates with `tls.LoadX509KeyPair` and `x509.CertPool.AppendCertsFromPEM`. Bridge no longer applies local OU, CN, EKU, file-permission, or size admission checks. Server CA/SAN verification, TLS 1.2, handshake cert reload, sanitized errors, and no Authorization header remain. Gateway still decides whether a reused `openshell-client-tls` identity is authorized.
+- private_key_jwt is enabled with `privateKeyJWT.enabled` and reads refresh contracts from ProviderProfile annotations (`kind=private_jwt_refresh`). Deployment no longer enumerates `profiles[]`.
+
+### Security
+
+- `private_key_jwt` never sends raw access tokens to Gateway or `StoreCredential`; source-change fingerprints are internal only, delivery generations are random and value-independent, and minted tokens remain in the owner/profile-bound process-memory registry. `storage.allowManaged` remains an independent legacy-storage setting; privatejwt does not require Vault write permissions or modify KV history.
 
 ## [0.3.3]
 

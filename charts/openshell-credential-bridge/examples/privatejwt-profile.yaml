@@ -1,0 +1,83 @@
+# Illustrative OpenShell v0.1.11 custom ProviderProfile for Bridge private_key_jwt.
+#
+# Import with the standard custom-profile CLI (create-only; update needs resource_version):
+#   openshell profile lint -f charts/openshell-credential-bridge/examples/privatejwt-profile.yaml
+#   openshell profile import -f charts/openshell-credential-bridge/examples/privatejwt-profile.yaml
+#
+# Native credential fields (do not copy into annotations):
+#   name, env_vars, refresh.strategy, refresh.token_url, refresh.scopes, refresh.refresh_before
+# YAML strategy "external" is proto EXTERNAL. env_vars aliases share one grant; env_vars[0]
+# is the primary injection key. credential.name namespaces Bridge annotations.
+# Do not use refresh.max_lifetime as the JWT assertion TTL.
+#
+# Bridge-only parameters live in profile annotations:
+#   openshell.ai/credential-bridge/v1/credentials.<name>.kind
+#   ...private_key_ref, access_token_ref, client_id
+#   optional: audience (default token_url), assertion_ttl (default 120s),
+#             source (vault|files), source_poll_interval, token_timeout,
+#             insecure_skip_verify (boolean, default false; MITM-risky TLS skip for this credential's token HTTP client only)
+# Opt-in requires refresh.strategy=external AND credentials.<name>.kind=private_jwt_refresh.
+# There is no profile-wide kind. Unknown annotations are ignored.
+# static_pat has no Bridge annotations, so Bridge does not manage it.
+# Gateway-owned strategies (oauth2_*, github_app_installation, …) are also left alone.
+#
+# Values here are non-secret: hcv locators and client IDs only. No PEM, token, or bearer.
+
+id: billing-oidc
+display_name: Billing OIDC
+description: Mixed Bridge-managed private_key_jwt credentials and an unmanaged static PAT
+category: data
+credentials:
+  - name: api_token
+    description: Service access token minted by Bridge via RFC 7523 private_key_jwt
+    env_vars: [ACCESS_TOKEN, API_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    refresh:
+      strategy: external
+      token_url: https://idp-a.example.com/oauth/token
+      scopes: [service.read]
+      refresh_before: 60s
+  - name: billing_token
+    description: Billing access token from a separate IdP, client, and private key
+    env_vars: [BILLING_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    refresh:
+      strategy: external
+      token_url: https://idp-b.example.com/token
+      scopes: [billing.read]
+      refresh_before: 60s
+  - name: static_pat
+    description: Ordinary static PAT; Bridge does not manage this credential
+    env_vars: [STATIC_PAT]
+    required: false
+    auth_style: bearer
+    header_name: authorization
+annotations:
+  openshell.ai/credential-bridge/v1/credentials.api_token.kind: private_jwt_refresh
+  openshell.ai/credential-bridge/v1/credentials.api_token.private_key_ref: hcv:secret/data/keys/api#private_key
+  openshell.ai/credential-bridge/v1/credentials.api_token.access_token_ref: hcv:secret/data/tokens/api#access_token
+  openshell.ai/credential-bridge/v1/credentials.api_token.client_id: api-client
+  openshell.ai/credential-bridge/v1/credentials.billing_token.kind: private_jwt_refresh
+  openshell.ai/credential-bridge/v1/credentials.billing_token.private_key_ref: hcv:secret/data/keys/billing#private_key
+  openshell.ai/credential-bridge/v1/credentials.billing_token.access_token_ref: hcv:secret/data/tokens/billing#access_token
+  openshell.ai/credential-bridge/v1/credentials.billing_token.client_id: billing-client
+  openshell.ai/credential-bridge/v1/credentials.billing_token.audience: https://idp-b.example.com/token
+  openshell.ai/credential-bridge/v1/credentials.billing_token.assertion_ttl: 120s
+  openshell.ai/credential-bridge/v1/credentials.billing_token.source: vault
+  openshell.ai/credential-bridge/v1/credentials.billing_token.source_poll_interval: 60s
+  openshell.ai/credential-bridge/v1/credentials.billing_token.token_timeout: 5s
+endpoints:
+  - host: api.example.com
+    port: 443
+    protocol: rest
+    access: read-only
+    enforcement: enforce
+  - host: billing.example.com
+    port: 443
+    protocol: rest
+    access: read-only
+    enforcement: enforce

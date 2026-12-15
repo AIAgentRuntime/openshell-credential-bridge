@@ -23,11 +23,16 @@ vault:
   address: ""
   # -- Vault Enterprise namespace. Empty for Community Edition.
   namespace: ""
-  # -- Allowed Vault KV v2 mounts (including multi-segment mounts) and logical
-  # paths: "" or "*" allows every path on that exact mount; trailing "/" allows
-  # a directory; otherwise matches an exact path. Partial globs are unsupported.
+  # -- Driver-readable Vault KV v2 mounts (including multi-segment mounts) and
+  # logical paths. private_key_jwt input and stable output bindings must be listed
+  # here; files mode additionally requires exact private-key file mappings.
+  # "" or "*" allows every path on that exact mount; trailing "/" allows a
+  # directory; otherwise matches an exact path. Partial globs are unsupported.
   # Quote "" and "*" in YAML. No matches by default (empty allowedPrefixes).
   allowedPrefixes: []
+  # -- Legacy KV v2 write paths. Retained for compatibility; private_key_jwt
+  # uses an in-memory token registry and does not write access tokens to Vault.
+  writeAllowedPrefixes: []
   auth:
     # -- Kubernetes auth mount path.
     mount: kubernetes
@@ -62,6 +67,41 @@ cache:
   # -- 0s disables caching. Expired values are never served.
   ttl: 60s
   maxEntries: 256
+
+gatewayClient:
+  # -- Local Gateway sidecar HTTPS authority.
+  target: https://127.0.0.1:8080
+  # -- Existing Secret containing the Gateway client certificate and key.
+  # -- May be set to openshell-client-tls. Bridge uses standard TLS loading and
+  # -- does not apply extra OU/CN/EKU or file-mode admission; Gateway decides API access.
+  # -- Keys default to the Kubernetes TLS convention below.
+  existingSecret: ""
+  certKey: tls.crt
+  keyKey: tls.key
+  caKey: ca.crt
+  # -- Read-only Secret mount path inside the Bridge sidecar.
+  mountPath: /run/secrets/gateway
+  # -- Optional independent Gateway server trust CA. If empty, caKey from the
+  # -- client Secret is used only in the explicitly documented same-CA mode.
+  serverCA:
+    existingSecret: ""
+    existingConfigMap: ""
+    key: ca.crt
+  # -- Gateway TLS server name.
+  serverName: openshell-gateway
+  # -- Per-RPC timeout and initial connection timeout.
+  timeout: 5s
+
+privateKeyJWT:
+  # -- Enable Gateway-discovered private_key_jwt refresh. Parameters come from
+  # -- ProviderProfile annotations, not a deployment profile whitelist.
+  enabled: false
+  # -- Set only when the Gateway uses the external credential-bridge UDS driver.
+  gatewayCredentialDriver: ""
+  # -- Explicit deployment declaration; v0.1.11 has no capability query.
+  gatewayCredentialRuntime: false
+  # -- Global ListProviders discovery interval across all workspaces.
+  providerPollInterval: 60s
 
 storage:
   # -- sqlite (default) or postgres. Switching backend does not migrate data.
@@ -119,7 +159,8 @@ gateway:
   containerName: openshell-gateway
   # -- fsGroup for the patched Gateway Pod. Unset means 65532, the sidecar's
   # group: the bridge's Secret and ConfigMap volumes are only readable by gid 65532,
-  # so the Gateway container joins that group instead.
+  # so the Gateway container joins that group instead. Set it when privatejwt
+  # uses an existing Gateway TLS Secret so the nonroot Bridge UID can read 0440 files.
   # Set it only to run the whole Pod as a different group, and change the sidecar
   # with it (templates/_helpers.tpl, bridge.securityContext).
   fsGroup: null

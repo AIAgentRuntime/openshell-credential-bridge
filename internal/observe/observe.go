@@ -12,7 +12,7 @@ import (
 )
 
 var (
-	operations = [...]string{"vault_request", "auth", "renew", "resolve"}
+	operations = [...]string{"vault_request", "auth", "renew", "resolve", "privatejwt_reconcile", "privatejwt_exchange", "privatejwt_vault_write", "privatejwt_gateway_publish"}
 	results    = [...]string{"success", "error"}
 	cacheKinds = [...]string{"hit", "miss", "eviction"}
 	buckets    = [...]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60}

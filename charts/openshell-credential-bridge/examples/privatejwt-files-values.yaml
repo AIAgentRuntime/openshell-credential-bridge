@@ -1,0 +1,52 @@
+# The private-key file is refreshed by the mounted-file producer. The output
+# mapping is retained only as a driver-readable fallback for the stable hcv
+# binding; privatejwt itself never writes the output field.
+reader:
+  backend: files
+  files:
+    mountRoots:
+      - /var/run/credential-files/privatejwt
+    mappings:
+      - mount: secret
+        path: keys/service
+        key: private_key
+        file: /var/run/credential-files/privatejwt/private-key
+      - mount: secret
+        path: tokens/service
+        key: access_token
+        file: /var/run/credential-files/privatejwt/access-token
+    volumes: []
+    volumeMounts: []
+    initContainers: []
+
+vault:
+  allowedPrefixes:
+    - mount: secret
+      prefix: keys/
+    - mount: secret
+      prefix: tokens/
+  auth:
+    role: credential-bridge
+
+storage:
+  # Legacy managed credentials may coexist; privatejwt tokens stay in memory.
+  allowManaged: true
+  encryption:
+    existingSecret: privatejwt-bridge-kek
+
+gateway:
+  # Secret volume files use 0440 and this fsGroup for the nonroot Bridge sidecar.
+  fsGroup: 65532
+
+gatewayClient:
+  target: https://openshell-gateway.example.com:443
+  existingSecret: openshell-credential-bridge-operator-tls
+  # Same-CA mode: client Secret ca.crt must also trust the Gateway server.
+  serverCA: {}
+  serverName: openshell-gateway
+  timeout: 5s
+
+privateKeyJWT:
+  enabled: true
+  gatewayCredentialDriver: credential-bridge
+  gatewayCredentialRuntime: true

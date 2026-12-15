@@ -30,6 +30,21 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "required": ["privateKeyJWT"],
+        "properties": { "privateKeyJWT": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } }
+      },
+      "then": {
+        "properties": {
+          "gatewayClient": {
+            "required": ["existingSecret"],
+            "properties": { "existingSecret": { "type": "string", "minLength": 1 } }
+          },
+          "gateway": { "required": ["fsGroup"] }
+        }
+      }
     }
   ],
   "properties": {
@@ -94,6 +109,18 @@
             }
           }
         },
+        "writeAllowedPrefixes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mount", "prefix"],
+            "properties": {
+              "mount": { "type": "string", "minLength": 1 },
+              "prefix": { "type": "string" }
+            }
+          }
+        },
         "auth": {
           "type": "object",
           "additionalProperties": false,
@@ -109,6 +136,48 @@
           }
         },
         "failFast": { "type": "boolean" }
+      }
+    },
+    "gatewayClient": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": { "type": "string", "minLength": 1 },
+        "existingSecret": { "type": "string" },
+        "certKey": { "type": "string", "minLength": 1 },
+        "keyKey": { "type": "string", "minLength": 1 },
+        "caKey": { "type": "string", "minLength": 1 },
+        "mountPath": { "type": "string", "pattern": "^/" },
+        "serverName": { "type": "string", "minLength": 1 },
+        "timeout": { "type": "string" },
+        "serverCA": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "existingSecret": { "type": "string" },
+            "existingConfigMap": { "type": "string" },
+            "key": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workloadName": { "type": "string", "minLength": 1 },
+        "containerName": { "type": "string", "minLength": 1 },
+        "fsGroup": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "privateKeyJWT": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "gatewayCredentialDriver": { "type": "string" },
+        "gatewayCredentialRuntime": { "type": "boolean" },
+        "providerPollInterval": { "type": "string" }
       }
     },
     "cache": {

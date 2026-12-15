@@ -93,6 +93,7 @@ func TestLoadRejectsInvalidDocuments(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ name, text string }{
 		{"unknown root", minimal + "token: accidental-secret\n"},
+		{"removed privatejwt workspaces", minimal + "privateKeyJWT:\n  workspaces: []\n"},
 		{"unknown nested", minimal + "  tls:\n    skipVerify: true\n"},
 		{"unknown auth", "vault:\n  address: https://vault.example.com\n  auth:\n    role: tenant\n    token: accidental-secret\n"},
 		{"second document", minimal + "---\ncache:\n  ttl: 0s\n"},

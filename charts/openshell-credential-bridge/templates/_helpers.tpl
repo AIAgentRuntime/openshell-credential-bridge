@@ -78,6 +78,10 @@ reader:
 vault:
   allowedPrefixes:
     {{- toYaml .Values.vault.allowedPrefixes | nindent 4 }}
+  {{- with .Values.vault.writeAllowedPrefixes }}
+  writeAllowedPrefixes:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   {{- if eq $readerBackend "vault" }}
   address: {{ required "vault.address is required for reader.backend=vault" .Values.vault.address | quote }}
   namespace: {{ .Values.vault.namespace | quote }}
@@ -117,6 +121,31 @@ server:
 cache:
   ttl: {{ .Values.cache.ttl | quote }}
   maxEntries: {{ .Values.cache.maxEntries }}
+{{- if .Values.privateKeyJWT.enabled }}
+{{- if not .Values.gatewayClient.existingSecret }}
+{{- fail "gatewayClient.existingSecret is required when privateKeyJWT.enabled is true" }}
+{{- end }}
+{{- if not .Values.gateway.fsGroup }}
+{{- fail "gateway.fsGroup is required with gatewayClient.existingSecret so the nonroot Bridge can read 0440 TLS files" }}
+{{- end }}
+{{- if and .Values.gatewayClient.serverCA.existingSecret .Values.gatewayClient.serverCA.existingConfigMap }}
+{{- fail "gatewayClient.serverCA.existingSecret and existingConfigMap are mutually exclusive" }}
+{{- end }}
+{{- $gatewayMount := trimSuffix "/" .Values.gatewayClient.mountPath }}
+{{- $serverCAMount := "/run/secrets/gateway-server-ca" }}
+gateway:
+  target: {{ .Values.gatewayClient.target | quote }}
+  caFile: {{ if or .Values.gatewayClient.serverCA.existingSecret .Values.gatewayClient.serverCA.existingConfigMap }}{{ printf "%s/ca.crt" $serverCAMount | quote }}{{ else }}{{ printf "%s/ca.crt" $gatewayMount | quote }}{{ end }}
+  clientCertFile: {{ printf "%s/tls.crt" $gatewayMount | quote }}
+  clientKeyFile: {{ printf "%s/tls.key" $gatewayMount | quote }}
+  serverName: {{ .Values.gatewayClient.serverName | quote }}
+  timeout: {{ .Values.gatewayClient.timeout | quote }}
+privateKeyJWT:
+  enabled: true
+  gatewayCredentialDriver: {{ .Values.privateKeyJWT.gatewayCredentialDriver | quote }}
+  gatewayCredentialRuntime: {{ .Values.privateKeyJWT.gatewayCredentialRuntime }}
+  providerPollInterval: {{ .Values.privateKeyJWT.providerPollInterval | quote }}
+{{- end }}
 storage:
   # The store is the source of truth for the Identity Manager across restarts
   # (docs/identity-manager-design.md), so files mode keeps the configured

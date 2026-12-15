@@ -1,4 +1,4 @@
-// Package vault implements a read-only KV v2 reader using the official Vault SDK.
+// Package vault implements a bounded KV v2 reader and dedicated field writer using the official Vault SDK.
 package vault
 
 import (
@@ -202,6 +202,52 @@ func (c *Client) Read(ctx context.Context, mount, path string) (data map[string]
 		return nil, diagnosticFailure(ctx, api.ErrSecretNotFound, "read", false)
 	}
 	return secret.Data, nil
+}
+
+// WriteField additively updates exactly one KV v2 field. Callers must enforce
+// the write allowlist before reaching this boundary; this method never logs
+// the locator, field, or value.
+func (c *Client) WriteField(ctx context.Context, mount, path, key, value string) (err error) {
+	if !safeReadPath(mount) || !safeReadPath(path) || !safeReadPath(key) || value == "" {
+		return backend.ErrInvalidData
+	}
+	callerCtx := ctx
+	authorizationDenied := false
+	ctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
+	ctx = operationContext(ctx, "write")
+	start := time.Now()
+	defer cancel()
+	defer func() {
+		if callerErr := callerCtx.Err(); callerErr != nil {
+			err = callerErr
+		} else if authorizationDenied && err != nil &&
+			!errors.Is(err, backend.ErrTLS) && !errors.Is(err, backend.ErrInvalidData) {
+			err = diagnosticCause(err, backend.ErrForbidden)
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			err = diagnosticCause(err, backend.ErrTransient)
+		}
+		c.logOperation(ctx, "write", start, err)
+	}()
+	state, err := c.maintain(ctx, callerCtx, nil, false)
+	if err != nil {
+		return err
+	}
+	_, err = state.sdk.KVv2(mount).Patch(ctx, path, map[string]interface{}{key: value})
+	authorizationDenied = invalidToken(err) || genericForbidden(err)
+	if invalidToken(err) || genericForbidden(err) {
+		state, err = c.maintain(ctx, callerCtx, state, false)
+		if err != nil {
+			return err
+		}
+		_, err = state.sdk.KVv2(mount).Patch(ctx, path, map[string]interface{}{key: value})
+	}
+	if invalidToken(err) {
+		c.reject(state)
+	}
+	if err != nil {
+		return diagnosticFailure(ctx, err, "write", false)
+	}
+	return nil
 }
 
 // authenticate is also used by callers that do not impose a separate total

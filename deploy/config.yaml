@@ -3,7 +3,9 @@ vault:
   namespace: "" # Enterprise: engineering/team-a
   allowedPrefixes:
     - mount: secret
-      prefix: tenant-a/
+      prefix: tenant-a/ # includes private_key_jwt input and output refs
+  # private_key_jwt input and stable output bindings require read access above.
+  # No Vault write allowlist is required for privatejwt.
   auth:
     method: kubernetes
     mount: kubernetes
@@ -25,9 +27,46 @@ server:
 cache:
   ttl: 60s
   maxEntries: 256
+# Optional private_key_jwt. Each profile is a complete independent parameter set.
+# privateKeyJWT:
+#   gatewayCredentialDriver: credential-bridge
+#   gatewayCredentialRuntime: true
+#   profiles:
+#     - profileID: service-profile
+#       registrationID: service-auth
+#       source: vault
+#       privateKeyRef: hcv:secret/data/keys/service#private_key
+#       tokenEndpoint: https://issuer.example.com/token
+#       clientID: service-client
+#       audience: https://issuer.example.com/token
+#       scopes: [service.read]
+#       credentialKey: ACCESS_TOKEN
+#       accessTokenRef: hcv:secret/data/tokens/service#access_token
+#       assertionTTL: 120s
+#       refreshBefore: 60s
+#       sourcePollInterval: 60s
+#       tokenTimeout: 5s
+# gateway:
+#   target: https://127.0.0.1:8080
+#   # The Helm chart renders these paths from gatewayClient.existingSecret.
+#   caFile: /run/secrets/gateway/ca.crt
+#   clientCertFile: /run/secrets/gateway/tls.crt
+#   clientKeyFile: /run/secrets/gateway/tls.key
+#   serverName: openshell-gateway
+#   timeout: 5s
+# For source: files, set reader.backend: files and map privateKeyRef exactly.
+# An accessTokenRef mapping is optional fallback configuration; privatejwt does not
+# write the output field and there is no implicit Vault resolver fallback:
+# reader:
+#   backend: files
+#   files:
+#     mountRoots: [/run/credential-sources]
+#     mappings:
+#       - {mount: secret, path: keys/service, key: private_key, file: /run/credential-sources/service-key}
+#       - {mount: secret, path: tokens/service, key: access_token, file: /run/credential-sources/service-token}
 storage:
   backend: sqlite
-  allowManaged: true # Explicit opt-in for Gateway-generated credentials.
+  allowManaged: true # Legacy managed credentials may coexist with privatejwt.
   sqlite:
     path: /data/credentials.db
   encryption:

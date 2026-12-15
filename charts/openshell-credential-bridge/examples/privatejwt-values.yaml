@@ -1,0 +1,30 @@
+vault:
+  address: https://vault.example.com:8200
+  allowedPrefixes:
+    - mount: secret
+      prefix: keys/
+  auth:
+    role: credential-bridge
+
+storage:
+  # Legacy managed credentials may coexist; privatejwt tokens stay in memory.
+  allowManaged: true
+  encryption:
+    existingSecret: privatejwt-bridge-kek
+
+gateway:
+  # Secret volume files use 0440 and this fsGroup for the nonroot Bridge sidecar.
+  fsGroup: 65532
+
+gatewayClient:
+  target: https://openshell-gateway.example.com:443
+  existingSecret: openshell-credential-bridge-operator-tls
+  # Same-CA mode: client Secret ca.crt must also trust the Gateway server.
+  serverCA: {}
+  serverName: openshell-gateway
+  timeout: 5s
+
+privateKeyJWT:
+  enabled: true
+  gatewayCredentialDriver: credential-bridge
+  gatewayCredentialRuntime: true

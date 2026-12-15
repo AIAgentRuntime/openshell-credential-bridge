@@ -3,6 +3,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -21,11 +22,35 @@ import (
 
 // Config contains only deployment configuration, never Vault credentials.
 type Config struct {
-	Reader  Reader  `yaml:"reader"`
-	Vault   Vault   `yaml:"vault"`
-	Server  Server  `yaml:"server"`
-	Cache   Cache   `yaml:"cache"`
-	Storage Storage `yaml:"storage"`
+	Reader        Reader              `yaml:"reader"`
+	Vault         Vault               `yaml:"vault"`
+	Server        Server              `yaml:"server"`
+	Cache         Cache               `yaml:"cache"`
+	Storage       Storage             `yaml:"storage"`
+	Gateway       GatewayClientConfig `yaml:"gateway"`
+	PrivateKeyJWT PrivateKeyJWTConfig `yaml:"privateKeyJWT"`
+}
+
+// GatewayClientConfig describes the one-to-one local Gateway control-plane
+// connection. It contains no workspace or provider inventory and never stores
+// a bearer token; client mTLS is the only supported authentication mode.
+type GatewayClientConfig struct {
+	Target         string        `yaml:"target"`
+	CAFile         string        `yaml:"caFile"`
+	ClientCertFile string        `yaml:"clientCertFile"`
+	ClientKeyFile  string        `yaml:"clientKeyFile"`
+	ServerName     string        `yaml:"serverName"`
+	Timeout        time.Duration `yaml:"timeout"`
+}
+
+// PrivateKeyJWTConfig enables Gateway-discovered private_key_jwt refresh.
+// Refresh parameters come from dynamic ProviderProfile annotations, not a
+// deployment profile whitelist.
+type PrivateKeyJWTConfig struct {
+	Enabled                  bool          `yaml:"enabled"`
+	ProviderPollInterval     time.Duration `yaml:"providerPollInterval"`
+	GatewayCredentialDriver  string        `yaml:"gatewayCredentialDriver"`
+	GatewayCredentialRuntime bool          `yaml:"gatewayCredentialRuntime"`
 }
 
 type Reader struct {
@@ -46,14 +71,15 @@ type FileMapping struct {
 }
 
 type Vault struct {
-	Address         string           `yaml:"address"`
-	Namespace       string           `yaml:"namespace"`
-	AllowedPrefixes []backend.Prefix `yaml:"allowedPrefixes"`
-	Auth            Auth             `yaml:"auth"`
-	TLS             TLS              `yaml:"tls"`
-	Timeout         time.Duration    `yaml:"timeout"`
-	FailFast        bool             `yaml:"failFast"`
-	Retry           Retry            `yaml:"retry"`
+	Address              string           `yaml:"address"`
+	Namespace            string           `yaml:"namespace"`
+	AllowedPrefixes      []backend.Prefix `yaml:"allowedPrefixes"`
+	WriteAllowedPrefixes []backend.Prefix `yaml:"writeAllowedPrefixes"`
+	Auth                 Auth             `yaml:"auth"`
+	TLS                  TLS              `yaml:"tls"`
+	Timeout              time.Duration    `yaml:"timeout"`
+	FailFast             bool             `yaml:"failFast"`
+	Retry                Retry            `yaml:"retry"`
 }
 
 // Retry bounds the shared authentication backoff, including jitter.
@@ -132,6 +158,8 @@ func defaults() Config {
 			Backend: "sqlite", SQLite: SQLite{Path: "/data/credentials.db"},
 			Encryption: Encryption{KEKFile: "/etc/credentials/kek", KEKID: "v1"},
 		},
+		Gateway:       GatewayClientConfig{Target: "https://127.0.0.1:8080", Timeout: 5 * time.Second},
+		PrivateKeyJWT: PrivateKeyJWTConfig{ProviderPollInterval: defaultPrivateJWTProviderPoll},
 	}
 }
 
@@ -153,6 +181,7 @@ func Load(path string) (Config, error) {
 	if err := document.Content[0].Decode(&cfg); err != nil {
 		return Config{}, errors.New("invalid configuration document")
 	}
+	cfg.PrivateKeyJWT.applyDefaults()
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("configuration must contain exactly one document")
@@ -234,6 +263,22 @@ func (c Config) Validate() error {
 	}
 	if id := c.Storage.Encryption.KEKID; len(id) > 64 || !safePath(id) || strings.Contains(id, "/") {
 		return errors.New("storage.encryption.kekId must be a nonempty key identifier")
+	}
+	if err := c.PrivateKeyJWT.Validate(); err != nil {
+		return err
+	}
+	return c.validatePrivateKeyJWTBoundary()
+}
+
+func (c Config) validatePrivateKeyJWTBoundary() error {
+	if !c.PrivateKeyJWT.Enabled {
+		return nil
+	}
+	if c.PrivateKeyJWT.GatewayCredentialDriver != "credential-bridge" || !c.PrivateKeyJWT.GatewayCredentialRuntime {
+		return errors.New("privateKeyJWT.enabled requires gatewayCredentialDriver=credential-bridge and gatewayCredentialRuntime=true")
+	}
+	if err := c.Gateway.Validate(); err != nil {
+		return fmt.Errorf("gateway: %w", err)
 	}
 	return nil
 }
@@ -338,6 +383,9 @@ func (v Vault) Validate() error {
 	if err := validateAllowedPrefixes(v.AllowedPrefixes); err != nil {
 		return err
 	}
+	if err := validateAllowedPrefixes(v.WriteAllowedPrefixes); err != nil {
+		return err
+	}
 	if v.Timeout <= 0 {
 		return errors.New("vault.timeout must be positive")
 	}
@@ -372,6 +420,61 @@ func (v Vault) Validate() error {
 	}
 	if v.TLS.CAFile != "" && !absoluteFile(v.TLS.CAFile) {
 		return errors.New("vault.tls.caFile must be an absolute file path")
+	}
+	return nil
+}
+
+const (
+	defaultPrivateJWTProviderPoll      = 60 * time.Second
+	defaultPrivateKeyJWTGatewayTimeout = 5 * time.Second
+)
+
+func (c *PrivateKeyJWTConfig) applyDefaults() {
+	if c.ProviderPollInterval == 0 {
+		c.ProviderPollInterval = defaultPrivateJWTProviderPoll
+	}
+}
+
+func (c PrivateKeyJWTConfig) Validate() error {
+	if !c.Enabled {
+		return nil
+	}
+	if c.ProviderPollInterval < time.Second || c.ProviderPollInterval > 24*time.Hour {
+		return errors.New("privateKeyJWT.providerPollInterval must be between 1s and 24h")
+	}
+	return nil
+}
+
+func (g GatewayClientConfig) Validate() error {
+	u, err := url.Parse(g.Target)
+	if err != nil || u == nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.Path != "" && u.Path != "/" || u.RawPath != "" || u.RawQuery != "" ||
+		u.ForceQuery || u.Fragment != "" || strings.ContainsAny(g.Target, "\r\n\t ") ||
+		!validHost(u.Hostname()) {
+		return errors.New("target must be an https authority URL without credentials, path, query, fragment or whitespace")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return errors.New("target has an invalid port")
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return errors.New("target has an invalid port")
+	}
+	if !absoluteFile(g.CAFile) {
+		return errors.New("caFile must be an absolute file path")
+	}
+	if !absoluteFile(g.ClientCertFile) || !absoluteFile(g.ClientKeyFile) {
+		return errors.New("clientCertFile and clientKeyFile must be absolute file paths")
+	}
+	if g.ClientCertFile == g.ClientKeyFile || g.ClientCertFile == g.CAFile || g.ClientKeyFile == g.CAFile {
+		return errors.New("gateway TLS certificate, key and CA files must be distinct")
+	}
+	if !validHost(g.ServerName) {
+		return errors.New("serverName is required and invalid")
+	}
+	if g.Timeout < 100*time.Millisecond || g.Timeout > 30*time.Second {
+		return errors.New("timeout must be between 100ms and 30s")
 	}
 	return nil
 }
