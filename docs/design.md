@@ -78,6 +78,34 @@ the prerequisite is an explicit operator declaration. `storage.allowManaged` is
 independent: legacy managed credentials may remain enabled, while privatejwt
 tokens stay out of managed storage.
 
+## Tenant identity resolution
+
+A workspace onboarded through `PUT /api/v1/tenants` resolves its `hcv:` references
+under that tenant's own Identity Manager persona (its Vault role and optional
+foreign service-account JWT), not under `vault.auth.role` or a
+`vault.auth.roles` mapping. The lookup is performed per resolve, so onboarding
+or removing a tenant takes effect without rebuilding the driver. Tenant-prefix
+confinement and the process-wide allowlist still apply before the identity is
+consulted. If an onboarded tenant's identity is unavailable, the workspace
+fails closed: it resolves under no identity instead of inheriting
+`vault.auth.role` or a `vault.auth.roles` mapping.
+
+## Vault inject (provider refresh)
+
+`vaultInject.enabled` lets a tenant mapping entry name one or more Gateway provider
+credentials (`mapping[].inject`: provider name and credential key). The mapping's
+existing rotation loop reads the Vault field; when the value changes (and once on
+first observation after onboarding or restart), Bridge calls Gateway
+`UpdateProvider` with only the entry's derived `hcv:<mount>/data/<logical>#<key>`
+reference over the client-mTLS Gateway connection, after dropping that reference
+from the workspace's read cache. Gateway re-stores the reference through the
+credential driver, advances the provider revision and re-delivers the credential
+to attached sandboxes; with `stable_placeholder: true` the sandbox placeholder is
+unchanged and the next resolution reads the new Vault value. No resolved value is
+sent to Gateway. A failed push is retried on the next mapping rotation tick.
+Targets require the Gateway client configuration (`gateway.*`) and
+`reader.backend: vault`; the tenant namespace is the workspace.
+
 ## Mounted-file boundary
 
 An explicit file Reader can replace direct Vault reads without changing `hcv:` references, handles, ownership checks, allowlist authorization, or RPC status mapping. Deployment configuration maps each exact mount/path/key identity to one file below one of several configured read-only roots. The Reader retains paths only, resolves symlinks inside the root, and opens the resolved regular file for every request. It preserves file bytes as the string value, does not use the Vault value cache, and observes CSI or renderer atomic rotation on the next resolve. Missing, empty, unmapped, non-regular, and root-escaping targets fail closed. When private_key_jwt uses files mode, the private-key input must be mapped; the stable output binding may retain a mapping only as an ordinary hcv fallback. File mode creates no Vault client and needs no Vault authentication configuration.

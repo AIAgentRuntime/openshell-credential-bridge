@@ -1,12 +1,15 @@
 package identity
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/vault"
@@ -107,5 +110,55 @@ func TestEnsureEnforcesLimitAndValidation(t *testing.T) {
 	}
 	if _, err := m.Ensure(t.Context(), Spec{ID: "", Address: "https://v", Mount: "k", Role: "r"}); !errors.Is(err, ErrSpec) {
 		t.Fatalf("want ErrSpec, got %v", err)
+	}
+}
+
+type countingReader struct {
+	mu    sync.Mutex
+	value string
+	calls int
+}
+
+func (r *countingReader) Read(context.Context, string, string) (map[string]any, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	return map[string]any{"k": r.value}, nil
+}
+
+func TestIdentityResolveForgetsCachedValue(t *testing.T) {
+	reader := &countingReader{value: "v1"}
+	resolver, err := cache.New(reader, "", cache.Options{TTL: time.Minute, MaxEntries: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := &Identity{spec: Spec{ID: "ns:tenant-a"}, resolver: resolver}
+	ref := backend.Reference{Mount: "secret", Path: "app/db", Key: "k"}
+	resolve := func() string {
+		t.Helper()
+		values, err := id.Resolve(t.Context(), []backend.Reference{ref})
+		if err != nil || len(values) != 1 {
+			t.Fatalf("Resolve = %v, %v", values, err)
+		}
+		return values[0]
+	}
+	if got := resolve(); got != "v1" {
+		t.Fatalf("first Resolve = %q, want v1", got)
+	}
+	reader.mu.Lock()
+	reader.value = "v2"
+	reader.mu.Unlock()
+	if got := resolve(); got != "v1" {
+		t.Fatalf("cached Resolve = %q, want v1 before Forget", got)
+	}
+	id.Forget(ref)
+	if got := resolve(); got != "v2" {
+		t.Fatalf("Resolve after Forget = %q, want v2", got)
+	}
+	reader.mu.Lock()
+	calls := reader.calls
+	reader.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("reader calls = %d, want 2", calls)
 	}
 }

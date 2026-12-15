@@ -5,7 +5,7 @@
 
 **中文**: [README.zh-CN.md](README.zh-CN.md) · **English**: README.en.md · **目录 / Contents**:
 [前提](#prerequisites) · [安装](#install-on-kubernetes) · [用法](#usage) ·
-[两条链路](#the-two-credential-flows) · [配置](#configuration-reference) ·
+[三条链路](#the-three-credential-flows) · [配置](#configuration-reference) ·
 [本地开发](#local-development) · [故障排查](#troubleshooting)
 
 The OpenShell Credential Bridge is an external credential driver for
@@ -43,7 +43,7 @@ Three things you configure decide who may read what:
 | --- | --- |
 | Try it on my machine, no cluster | [Local development](#local-development) |
 | Install it into a real Gateway | [Install on Kubernetes](#install-on-kubernetes) |
-| Understand the two credential flows | [How the two paths relate](#the-two-credential-flows) |
+| Understand the three credential flows | [How the paths relate](#the-three-credential-flows) |
 | Read every setting | [Configuration reference](#configuration-reference) |
 | Recover from a broken install | [Troubleshooting](#troubleshooting) |
 
@@ -68,6 +68,12 @@ You need all six before you install:
 6. **One storage backend**: `sqlite` (default; a tenant-specific PVC), `postgres` (a DSN file
    mounted from a Secret) or `memory` (nothing on disk, state lost on restart). One active
    Gateway replica, no autoscaling.
+
+For Bridge-managed `private_key_jwt` or `vaultInject` you additionally need a
+client-mTLS Secret (`gatewayClient.existingSecret`) the Gateway accepts as an
+authorized identity and `gateway.fsGroup` so the nonroot Bridge can read it. See
+[Bridge-managed private_key_jwt](#bridge-managed-private_key_jwt) and
+[Tenant mappings](#tenant-mappings-runtime-api).
 
 ## Install on Kubernetes
 
@@ -262,6 +268,8 @@ Create the roles and policies in Vault first; each role binds the same ServiceAc
 carries only its own policy. Each mapped role gets its own token, renewal and cache, so one
 workspace never receives another's cached value. A complete values file is
 [`examples/workspace-identities-values.yaml`](charts/openshell-credential-bridge/examples/workspace-identities-values.yaml).
+The same per-workspace boundary can come from [onboarding the namespace through the tenant
+API](#tenant-mappings-runtime-api) instead: that gives the workspace its own identity too.
 
 One tenant can own several runtime namespaces (`t-x-1-rt1`, `t-x-1-rt2`, …) with secrets under
 one tenant prefix. Set the ceiling at tenant granularity (`prefix: "t-itamid-os-1/"`); onboarding
@@ -307,15 +315,98 @@ curl -s http://127.0.0.1:9092/api/v1/values -H "Authorization: Bearer $(cat admi
 
 `path` is a full KV v2 path and must include the `data/` route; `rotation` is a Go duration
 string. Values are fetched per mapping, kept only in memory, and refreshed on each entry's
-`rotation`; a failed read keeps the last good value. The tenant set is persisted in the
+`rotation`; a failed read keeps the last good value. A mapping entry may also carry
+`"inject"` for the vault-inject flow: with `vaultInject.enabled: true`, when the mapped value
+changes the Bridge calls Gateway `UpdateProvider` with the entry's derived
+`hcv:<mount>/data/<logical>#<key>` reference on each listed `{"provider": "...",
+"credential": "..."}` target (workspace = the tenant namespace). It pushes once on first
+observation (including after a Bridge restart), again on every change, and retries a failed
+push on the next `rotation` tick. The Gateway re-stores the reference and resolves it fresh
+(its cache entry for that reference is dropped before the push); use `stable_placeholder: true`
+on the credential so running sandboxes keep the same placeholder. The tenant set is persisted in the
 credential store (object type `bridge.tenant-mapping`, service-account tokens encrypted with
 the KEK) and reloaded at startup — `memory` does not survive a restart. A
 workspace becomes *constrained* once its namespace appears here: it may then resolve only the
 tenant prefixes derived from its own mappings, even if the global allowlist and the Vault policy
-would both have allowed it. `PUT` replaces the whole set, so a restart re-reads what the API last
-wrote and overwrites `tenant.mappings` from values.
+would both have allowed it. `hcv:` references also start resolving under **that tenant's own**
+Vault identity, so its policy — not `vault.auth.role` — is what authorizes the read; the lookup is
+per call, so onboarding needs no restart and removing the tenant falls back to the default role.
+`PUT` replaces the whole set, so a restart re-reads what the API last wrote.
 
 A worked local test with observed output is [`docs/tenant-api-testing.md`](docs/tenant-api-testing.md).
+
+### Bridge-managed `private_key_jwt`
+
+Optional. With `privateKeyJWT.enabled: true` the Bridge discovers ProviderProfiles through the
+Gateway API (client mTLS over `gateway.*`) and mints short-lived OAuth access tokens for
+credentials that opt in. It is a reference-only flow: a raw access token is never sent to the
+Gateway or written to credential storage. Minted tokens stay in an owner-bound in-memory
+registry and reach the Gateway only as expiry plus a random, non-secret delivery-generation
+nonce on the Provider record.
+
+A credential is managed only when **both** hold:
+
+- the profile's native `credentials[].refresh.strategy` is `external` (proto `EXTERNAL`), and
+- the profile annotation `openshell.ai/credential-bridge/v1/credentials.<name>.kind` is
+  `private_jwt_refresh`.
+
+Ordinary static or `hcv:` credentials, unmarked `external` entries and Gateway-owned refresh
+strategies (`oauth2_*`, `github_app_installation`, …) are left to the Gateway. Each managed
+credential is an independent contract with its own client, private key, IdP, assertion and
+cache. There is no deployment profile whitelist; `providerPollInterval` (default `60s`) is the
+global Gateway `ListProviders` discovery interval.
+
+Native profile fields carry the grant and are not copied into annotations: `name` (Bridge
+identity and annotation namespace), `env_vars` (aliases share one grant; `env_vars[0]` is the
+primary injection key), `refresh.token_url`, `refresh.scopes` and `refresh.refresh_before`.
+`refresh.max_lifetime` is not the JWT assertion TTL. Bridge-only knobs live in profile
+`annotations` under `openshell.ai/credential-bridge/v1/credentials.<name>.`: `kind`,
+`private_key_ref`, `access_token_ref`, `client_id`, and optional `audience` (defaults to
+`refresh.token_url`), `assertion_ttl` (default `120s`), `source` (`vault` or `files`),
+`source_poll_interval`, `token_timeout`, and `insecure_skip_verify` (boolean, default `false` —
+only that credential's OAuth token HTTP client skips TLS verification; Gateway mTLS and Vault
+TLS are unchanged). Unknown annotations are ignored, and annotations never carry PEM, token or
+bearer material. A complete example is
+[`examples/privatejwt-profile.yaml`](charts/openshell-credential-bridge/examples/privatejwt-profile.yaml).
+
+The private key is read through the configured reader: `vault` mode uses the workspace's
+authorized Vault identity through `vault.allowedPrefixes` (which must cover the key path and
+the stable `access_token_ref` binding); `files` mode needs an exact mapping for the private-key
+input and reopens the file on every poll. For each exchange Bridge signs a fresh RS256 RFC 7523
+assertion, exchanges it at the credential's token endpoint, installs the token in the in-memory
+registry, then publishes expiry and a delivery-generation nonce with CAS `UpdateProvider`.
+Missing Gateway receipts stay pending and retry with bounded backoff. On a memory miss or after
+a restart the registry refreshes synchronously; when no binding is registered, normal `hcv:`
+resolution remains the fallback.
+
+```yaml
+vault:
+  allowedPrefixes:
+    - {mount: secret, prefix: keys/}
+    - {mount: secret, prefix: tokens/}   # stable output binding must be readable
+gateway:
+  target: https://openshell-gateway.example.com:443
+  caFile: /run/secrets/gateway/ca.crt
+  clientCertFile: /run/secrets/gateway/tls.crt
+  clientKeyFile: /run/secrets/gateway/tls.key
+  serverName: openshell-gateway
+  timeout: 5s
+privateKeyJWT:
+  enabled: true
+  gatewayCredentialDriver: credential-bridge
+  gatewayCredentialRuntime: true
+```
+
+`gateway.*` is a client-mTLS connection to the Gateway control API; Bridge sends no bearer
+token. Bridge does not require a certificate OU — the Gateway decides whether that identity may
+call workspace APIs (operator auth still requires `OU=operator`). In Helm, set
+`gatewayClient.existingSecret` and `gateway.fsGroup`; `gatewayClient.serverCA` selects a
+separate server-trust Secret or ConfigMap when the chains differ. `storage.allowManaged` is
+independent: legacy managed credentials may stay enabled while privatejwt tokens never enter
+managed storage. This mode requires the external `credential-bridge` UDS driver and
+`gatewayCredentialRuntime: true`; OpenShell v0.1.11 has no capability query to verify that, so
+it is an explicit deployment prerequisite. No Vault write allowlist is needed; Vault KV history
+is never modified.
 
 ### Diagnose Vault failures
 
@@ -340,20 +431,25 @@ it is mounted at `/etc/openshell/credential-bridge.yaml`. **The parser rejects u
 
 | Setting | What to configure |
 | --- | --- |
-| `reader.backend`, `reader.files` | `vault` (default) or `files`: exact one-field-per-file mappings below configured mount roots. File mode reopens each file on every resolve, disables the cache, and returns bytes unchanged — a trailing newline is significant. |
+| `reader.backend`, `reader.files` | `vault` (default) or `files`: exact one-field-per-file mappings below configured mount roots. File mode reopens each file on every resolve, disables the cache, and returns bytes unchanged — a trailing newline is significant. `reader.files.mountRoots` lists the absolute trust roots; `reader.files.mappings` is a list of `{mount, path, key, file}` with one file below a root per field. |
 | `vault.address`, `vault.namespace` | Vault HTTPS URL and optional Enterprise namespace; required only in direct Vault mode. An API path prefix goes in the URL (`https://vault:8200/lob`); the client adds `/v1` itself. |
 | `vault.allowedPrefixes` | Allowed `{mount, prefix}` pairs. `""`/`"*"` = every path on that exact mount; trailing `/` = a directory; otherwise one exact logical path. Prefixes omit the `data/` route. An empty list denies all references. |
 | `vault.auth`, `vault.tls` | Kubernetes auth mount, role and projected JWT path; optional CA file, otherwise system roots. |
 | `vault.auth.roles` | Maps a workspace to its own Vault role. A workspace absent from the map uses `vault.auth.role`. |
+| `vault.writeAllowedPrefixes` | Legacy Vault write-path allowlist kept for compatibility; `private_key_jwt` no longer writes access tokens to Vault and does not need it. |
+| `vault.timeout`, `vault.retry` | Per-request Vault timeout (default `5s`) and shared auth-retry backoff (`initialInterval` 1s, `maxInterval` 60s, `multiplier` 2, `jitter` 0.2). |
 | `vault.failFast` | `false` by default: serve the socket without Vault and retry authentication in the background. `true`: require Vault authentication before exposing the socket. |
 | `cache.ttl`, `cache.maxEntries` | Bounded in-memory cache of Vault reads. `ttl: 0s` disables it; expired entries are never served. |
 | `storage.backend` | `sqlite` (default), `postgres`, or `memory`. Switching backends does **not** migrate existing records. |
 | `storage.sqlite.path`, `storage.postgres.dsnFile` | SQLite PVC file, or a PostgreSQL DSN read from a Secret-mounted file (nonempty, ≤16 KiB, no surrounding whitespace). |
-| `storage.allowManaged` | `false` by default. Set `true` to persist ordinary Gateway writes, including sandbox SSH host keys and OAuth refresh material. |
+| `storage.allowManaged` | `false` by default. Set `true` to persist ordinary Gateway writes, including sandbox SSH host keys and OAuth refresh material. Independent of `private_key_jwt`, whose tokens stay in memory. |
 | `storage.encryption.kekFile`, `kekId` | Read-only file with exactly 32 raw bytes (no newline, hex or base64) and its stable key ID. |
 | `server.socketPath`, `server.metricsAddress` | Private Unix socket and optional HTTP `/metrics` listener. The examples bind metrics to `127.0.0.1:9091` to avoid the Gateway's port. |
 | `server.adminAddress`, `server.adminTokenFile` | Optional tenant-mapping management API and its bearer token file. An empty address disables the API. |
 | `server.logLevel` | `debug`, `info` (default), `warn`, `error`. |
+| `gateway.target`, `gateway.caFile`, `gateway.clientCertFile`, `gateway.clientKeyFile`, `gateway.serverName`, `gateway.timeout` | Client-mTLS connection to the Gateway control API for `private_key_jwt` and `vaultInject`. `target` is an `https://` authority with no path, query, fragment or credentials; the cert/key/CA are absolute file paths; `timeout` is 100ms–30s (default `5s`). Bridge sends no bearer token; the Gateway decides whether the client identity is authorized. The Helm chart renders these from `gatewayClient.*`. |
+| `privateKeyJWT.enabled`, `privateKeyJWT.providerPollInterval`, `privateKeyJWT.gatewayCredentialDriver`, `privateKeyJWT.gatewayCredentialRuntime` | Enable the discovered `private_key_jwt` controller. Discovery interval defaults to `60s` (1s–24h). When enabled, `gatewayCredentialDriver` must be `credential-bridge` and `gatewayCredentialRuntime` must be `true`. Contracts come from ProviderProfile annotations, not deployment configuration. |
+| `vaultInject.enabled` | Push mapped Vault value changes into Gateway provider credentials through the Gateway control API (`gateway.*` client mTLS must be configured). Targets are the optional `inject` lists on tenant mapping entries; requires `reader.backend: vault`. One initial push per target happens at onboarding/startup, then only on change; a failed push retries on the next mapping `rotation`. |
 
 The Vault role needs KV v2 `read` on the selected data paths plus normal token maintenance; it
 needs no list, write or watch. Submit business credentials as references. With managed writes
@@ -361,9 +457,9 @@ enabled the Bridge cannot tell whether an ordinary string was originally read fr
 protect the Pod, restrict `exec`/debug access, and back up the database and its KEK separately.
 See [Design](docs/design.md) and [Security](SECURITY.md).
 
-## The two credential flows
+## The three credential flows
 
-The Bridge serves two independent flows. They share the Vault client machinery, but not the
+The Bridge serves three independent flows. They share the Vault client machinery, but not the
 request path:
 
 ```
@@ -373,20 +469,34 @@ request path:
           -> vault.allowedPrefixes check -> resolve under the workspace's role
                -> value returned to the sandbox (in-memory cache only)
 
-2. Tenant mappings  (runtime configuration push, API model)
+2. Tenant mappings  (runtime configuration push, API model — plus optional vault inject)
    PUT /api/v1/tenants  (server.adminAddress)
      -> per-tenant Vault client (own role and optional token from the request body)
           -> NO allowedPrefixes check -> Vault role policies enforce isolation
                -> values held in memory, refreshed on each mapping's rotation
+                    -> mapping.inject target + vaultInject.enabled: on change,
+                       UpdateProvider(hcv: reference) over client mTLS so the
+                       Gateway re-resolves and delivers the new value
+
+3. private_key_jwt  (Gateway-managed external token minting, Bridge -> Gateway API)
+   privateKeyJWT.enabled -> ListProviders over client mTLS (gateway.*)
+     -> credential opted in by refresh.strategy=external + kind=private_jwt_refresh
+          -> private key read as the workspace's Vault identity (or an exact file mapping)
+               -> sign RS256 assertion, exchange at the IdP, hold the token in memory
+                    -> CAS UpdateProvider with expiry and a non-secret delivery generation
 ```
 
-- `vault.allowedPrefixes` guards **only** flow 1. It is a coarse, process-wide pre-filter on
-  Gateway resolve requests; it does not apply to tenant-mapping reads, whose isolation comes
-  entirely from each tenant role's Vault policy.
+- `vault.allowedPrefixes` guards flow 1 and the Vault-mode reads of flow 3 (private key and
+  stable output binding). It is a coarse, process-wide pre-filter; it does not apply to
+  tenant-mapping reads, whose isolation comes entirely from each tenant role's Vault policy.
 - Flow 1 answers "what credential does this sandbox need?"; flow 2 answers "keep these
-  per-tenant values fresh in the Bridge's memory."
-- Removing `allowedPrefixes` (or setting it to `*`) weakens flow 1 only; the tenant API keeps
-  working unchanged, and vice versa.
+  per-tenant values fresh in the Bridge's memory."; flow 3 mints short-lived access tokens
+  for Gateway-managed `external` credentials and publishes only their expiry and a non-secret
+  generation nonce, never the token itself.
+- Removing `allowedPrefixes` (or setting it to `*`) weakens flows 1 and 3 only; the tenant API
+  keeps working unchanged, and vice versa.
+- Flow 3 writes nothing to Vault or credentialed storage: `vault.writeAllowedPrefixes` is not
+  needed and Vault KV history is not modified.
 - A workspace becomes *constrained* once its namespace appears in `PUT /api/v1/tenants`: it may
   then resolve only references under the tenant prefixes derived from its own mappings (the first
   path segment of each mapped logical path, e.g.

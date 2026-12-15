@@ -92,6 +92,13 @@ gatewayClient:
   # -- Per-RPC timeout and initial connection timeout.
   timeout: 5s
 
+vaultInject:
+  # -- Push mapped Vault value changes into Gateway provider credentials through
+  # -- the Gateway control API. Requires gatewayClient.existingSecret and
+  # -- gateway.fsGroup. Targets are configured per tenant mapping entry in
+  # -- PUT /api/v1/tenants (mapping[].inject) and refreshed on its rotation.
+  enabled: false
+
 privateKeyJWT:
   # -- Enable Gateway-discovered private_key_jwt refresh. Parameters come from
   # -- ProviderProfile annotations, not a deployment profile whitelist.
@@ -165,20 +172,10 @@ gateway:
   # with it (templates/_helpers.tpl, bridge.securityContext).
   fsGroup: null
 
-# Identity Manager: the tenant mapping store the driver reads at startup.
-# The driver keeps it empty until the tenant management API onboarded a tenant,
-# so this is optional and only needed to pre-seed or to give the unmapped
-# workspace its own role and service account.
+# Identity Manager: the tenant management API is the only writer of the
+# persisted tenant set. It stays off until tenant.admin.existingSecret names
+# the bearer token Secret; onboard tenants with PUT /api/v1/tenants.
 tenant:
-  # -- Workspaces with no entry here and no declared vault.auth.roles role
-  # authenticate as vault.auth.role using the Gateway service account.
-  mappings: []
-  # - namespace: tenant-a
-  #   role: tenant-a-openshell      # defaults to namespace
-  #
-  # A tenant's own service-account JWT is not settable here: the driver reads it
-  # from the tenant mapping's `token` field, which only PUT /api/v1/tenants
-  # writes. Enable tenant.admin and onboard through the API instead.
   admin:
     # -- Existing Secret holding the bearer token the management API requires.
     # The driver refuses to start with adminAddress set and no token file, and

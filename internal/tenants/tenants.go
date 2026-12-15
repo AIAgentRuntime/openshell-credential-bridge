@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 )
@@ -23,14 +24,29 @@ const Type = "bridge.tenant-mapping"
 
 const configID = "all" // one row holds the whole JSON array
 
+// Inject names a Gateway provider credential to refresh when the mapped Vault
+// value changes: the Bridge re-submits the entry's hcv: reference through
+// UpdateProvider, so the Gateway re-resolves it and delivers the new value to
+// attached sandboxes. Workspace is the tenant namespace.
+type Inject struct {
+	Provider   string `json:"provider"`
+	Credential string `json:"credential"`
+}
+
 type Entry struct {
-	Key      string `json:"key"`
-	Path     string `json:"path"`     // full KV v2 path: /v1/<mount>/data/<logical>
-	Rotation string `json:"rotation"` // Go duration, e.g. "60s"
+	Key      string   `json:"key"`
+	Path     string   `json:"path"`     // full KV v2 path: /v1/<mount>/data/<logical>
+	Rotation string   `json:"rotation"` // Go duration, e.g. "60s"
+	Inject   []Inject `json:"inject,omitempty"`
 
 	rot     time.Duration
 	mount   string
 	logical string
+}
+
+// Reference is the hcv: reference for this entry's Vault field.
+func (e Entry) Reference() string {
+	return "hcv:" + e.mount + "/data/" + e.logical + "#" + e.Key
 }
 
 type Tenant struct {
@@ -68,6 +84,21 @@ func (e *Entry) parse() error {
 		return fmt.Errorf("%w: key is required", ErrInvalid)
 	}
 	e.mount, e.logical = mount, logical
+	seenInject := map[Inject]bool{}
+	for i, target := range e.Inject {
+		if strings.TrimSpace(target.Provider) == "" || strings.TrimSpace(target.Credential) == "" {
+			return fmt.Errorf("%w: inject %d requires provider and credential", ErrInvalid, i)
+		}
+		if seenInject[target] {
+			return fmt.Errorf("%w: duplicate inject %q %q", ErrInvalid, target.Provider, target.Credential)
+		}
+		seenInject[target] = true
+	}
+	if len(e.Inject) != 0 {
+		if _, err := hcv.ParseReference(e.Reference()); err != nil {
+			return fmt.Errorf("%w: mapping key %q cannot form an hcv reference for inject", ErrInvalid, e.Key)
+		}
+	}
 	return nil
 }
 
@@ -111,10 +142,39 @@ func validate(t *Tenant) error {
 }
 
 // Identity is the read surface of an onboarded tenant's Vault persona.
+// Resolver optionally exposes the persona's cached read path, so the driver can
+// resolve hcv: references under this tenant's own Vault identity and policy
+// instead of vault.auth.role. Nil, or an implementation without the method,
+// leaves the driver on its default resolver.
 type Identity interface {
 	ID() string
 	Read(ctx context.Context, mount, path string) (map[string]any, error)
 }
+
+// TenantResolver is the optional cached-read surface of an Identity: what the
+// Credential Driver needs from an onboarded tenant's persona to resolve
+// hcv: references under that tenant's own Vault identity.
+type TenantResolver interface {
+	Resolve(ctx context.Context, refs []backend.Reference) ([]string, error)
+	Forget(ref backend.Reference)
+}
+
+// The Identity Manager's concrete persona must satisfy TenantResolver; a
+// missing method would silently leave every onboarded workspace on the
+// default resolver.
+var _ TenantResolver = (*identity.Identity)(nil)
+
+// InjectRequest asks the Gateway to re-deliver one provider credential from
+// its hcv: reference after the referenced Vault value changed.
+type InjectRequest struct {
+	Workspace  string
+	Provider   string
+	Credential string
+	Reference  string
+}
+
+// Injector pushes one provider credential update to the Gateway.
+type Injector func(ctx context.Context, req InjectRequest) error
 
 // Ensurer is the identity-management surface the Secret Provider needs:
 // onboarding Ensures a per-tenant identity, offboarding Revokes it.
@@ -136,6 +196,7 @@ type Manager struct {
 	ids      Ensurer
 	baseSpec identity.Spec
 	sealer   Sealer
+	injector Injector
 
 	mu         sync.RWMutex
 	adminToken string // bearer token for the management API; empty rejects all
@@ -151,6 +212,14 @@ func New(store storage.ObjectStore, ids Ensurer, base identity.Spec) *Manager {
 
 // SetSealer installs KEK-backed encryption for the persisted config.
 func (m *Manager) SetSealer(s Sealer) { m.sealer = s }
+
+// SetInjector installs the Gateway push used by entries with an inject target.
+// Nil disables injection; Replace rejects inject targets while it is nil.
+func (m *Manager) SetInjector(fn Injector) {
+	m.mu.Lock()
+	m.injector = fn
+	m.mu.Unlock()
+}
 
 // SetAuthToken installs the bearer token the management API requires.
 func (m *Manager) SetAuthToken(token string) {
@@ -223,10 +292,18 @@ func (m *Manager) Replace(ctx context.Context, list []Tenant) error {
 			return fmt.Errorf("tenant %d (%s): %w", i, list[i].Namespace, err)
 		}
 	}
+	m.mu.RLock()
+	hasInjector := m.injector != nil
+	m.mu.RUnlock()
 	byName := map[string]Tenant{}
 	for _, t := range list {
 		if _, dup := byName[t.Namespace]; dup {
 			return fmt.Errorf("%w: duplicate namespace %q", ErrInvalid, t.Namespace)
+		}
+		for _, e := range t.Mapping {
+			if len(e.Inject) != 0 && !hasInjector {
+				return fmt.Errorf("%w: mapping %q uses inject but vaultInject.enabled is false", ErrInvalid, e.Key)
+			}
 		}
 		byName[t.Namespace] = t
 	}
@@ -275,12 +352,12 @@ func (m *Manager) restartRefreshLocked(ctx context.Context) {
 	if m.stop != nil {
 		m.stop()
 	}
-	// Revoke identities of tenants that are no longer configured.
+	// Release every live tenant identity before re-ensuring. A tenant may be
+	// removed, or its role/token may have changed; a changed Spec cannot reuse
+	// a live ID, and each Ensure below needs one fresh reference.
 	for ns, id := range m.idsLive {
-		if _, still := m.tenants[ns]; !still {
-			_ = m.ids.Revoke(id.ID())
-			delete(m.idsLive, ns)
-		}
+		_ = m.ids.Revoke(id.ID())
+		delete(m.idsLive, ns)
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	m.stop = cancel
@@ -300,7 +377,8 @@ func (m *Manager) restartRefreshLocked(ctx context.Context) {
 
 func (m *Manager) spawnRefresh(ctx context.Context, t Tenant, reader Identity, e Entry) {
 	go func() {
-		m.refreshOnce(ctx, t, reader, e)
+		pushed := map[Inject]string{} // last value delivered to each inject target
+		m.refreshOnce(ctx, t, reader, e, pushed)
 		tk := time.NewTicker(e.rot)
 		defer tk.Stop()
 		for {
@@ -308,13 +386,13 @@ func (m *Manager) spawnRefresh(ctx context.Context, t Tenant, reader Identity, e
 			case <-ctx.Done():
 				return
 			case <-tk.C:
-				m.refreshOnce(ctx, t, reader, e)
+				m.refreshOnce(ctx, t, reader, e, pushed)
 			}
 		}
 	}()
 }
 
-func (m *Manager) refreshOnce(ctx context.Context, t Tenant, reader Identity, e Entry) {
+func (m *Manager) refreshOnce(ctx context.Context, t Tenant, reader Identity, e Entry, pushed map[Inject]string) {
 	data, err := reader.Read(ctx, e.mount, e.logical)
 	if err != nil {
 		return // keep last good value; the ticker retries
@@ -324,11 +402,36 @@ func (m *Manager) refreshOnce(ctx context.Context, t Tenant, reader Identity, e 
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.values[t.Namespace] == nil {
 		m.values[t.Namespace] = map[string]any{}
 	}
 	m.values[t.Namespace][e.Key] = v
+	injector := m.injector
+	m.mu.Unlock()
+	if injector == nil || len(e.Inject) == 0 {
+		return
+	}
+	current := injectValue(v)
+	ref := e.Reference()
+	for _, target := range e.Inject {
+		if pushed[target] == current {
+			continue
+		}
+		if err := injector(ctx, InjectRequest{Workspace: t.Namespace, Provider: target.Provider, Credential: target.Credential, Reference: ref}); err != nil {
+			continue // retry on the next rotation tick
+		}
+		pushed[target] = current
+	}
+}
+
+func injectValue(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	if b, err := json.Marshal(v); err == nil {
+		return string(b)
+	}
+	return fmt.Sprint(v)
 }
 
 // Remove deletes one tenant: its config row, identity and cached values.
@@ -390,6 +493,36 @@ func (m *Manager) WorkspacePrefixes(workspace string) ([]backend.Prefix, bool) {
 		}
 	}
 	return out, true
+}
+
+// Resolver exposes an onboarded tenant's own cached Vault read path, so the
+// driver resolves that workspace's hcv: references under the tenant's Vault
+// identity and policy instead of vault.auth.role. It returns nil when the
+// tenant is not onboarded or its identity could not be created, leaving the
+// driver on its default resolver.
+func (m *Manager) Resolver(workspace string) TenantResolver {
+	m.mu.RLock()
+	id, ok := m.idsLive[workspace]
+	m.mu.RUnlock()
+	if !ok || id == nil {
+		return nil
+	}
+	tr, ok := id.(TenantResolver)
+	if !ok {
+		return nil
+	}
+	return tr
+}
+
+// ResolverFor picks the identity a workspace's hcv: references resolve under.
+// The tenant identity wins once its namespace is onboarded. Onboarded is true
+// for an API-managed workspace even when its identity is unavailable, so the
+// caller can fail closed instead of falling back to a config-declared role.
+func (m *Manager) ResolverFor(workspace string, fallback TenantResolver) (resolved TenantResolver, onboarded bool) {
+	if _, managed := m.WorkspacePrefixes(workspace); managed {
+		return m.Resolver(workspace), true
+	}
+	return fallback, false
 }
 
 // Values snapshots the in-memory secret values.

@@ -1,0 +1,43 @@
+# Push mapped Vault value changes into Gateway provider credentials.
+# Enable the tenant management API (tenant.admin) and configure targets in
+# PUT /api/v1/tenants, for example:
+#   {"namespace":"tenant-a","sa":"vault-sa","role":"tenant-a",
+#    "mapping":[{"key":"password","path":"/v1/secret/data/app/db","rotation":"10s",
+#                "inject":[{"provider":"app-provider","credential":"DB_PASSWORD"}]}]}
+vault:
+  address: https://vault.example.com:8200
+  allowedPrefixes:
+    - mount: secret
+      prefix: app/
+  auth:
+    role: credential-bridge
+    jwtAudience: vault
+  tls:
+    existingConfigMap: vault-ca
+    key: ca.crt
+
+storage:
+  allowManaged: true
+  encryption:
+    existingSecret: tenant-a-bridge-kek
+
+tenant:
+  admin:
+    existingSecret: bridge-admin
+    tokenKey: token
+    address: "127.0.0.1:9092"
+
+gateway:
+  # Secret volume files use 0440 and this fsGroup for the nonroot Bridge sidecar.
+  fsGroup: 65532
+
+gatewayClient:
+  # Client-mTLS identity authorized to call the Gateway provider API.
+  target: https://127.0.0.1:8080
+  existingSecret: openshell-client-tls
+  serverCA: {}
+  serverName: openshell-gateway
+  timeout: 5s
+
+vaultInject:
+  enabled: true

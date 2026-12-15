@@ -29,6 +29,7 @@ type Config struct {
 	Storage       Storage             `yaml:"storage"`
 	Gateway       GatewayClientConfig `yaml:"gateway"`
 	PrivateKeyJWT PrivateKeyJWTConfig `yaml:"privateKeyJWT"`
+	VaultInject   VaultInjectConfig   `yaml:"vaultInject"`
 }
 
 // GatewayClientConfig describes the one-to-one local Gateway control-plane
@@ -51,6 +52,12 @@ type PrivateKeyJWTConfig struct {
 	ProviderPollInterval     time.Duration `yaml:"providerPollInterval"`
 	GatewayCredentialDriver  string        `yaml:"gatewayCredentialDriver"`
 	GatewayCredentialRuntime bool          `yaml:"gatewayCredentialRuntime"`
+}
+
+// VaultInjectConfig enables pushing mapped Vault value changes into Gateway
+// provider credentials through the Gateway control API.
+type VaultInjectConfig struct {
+	Enabled bool `yaml:"enabled"`
 }
 
 type Reader struct {
@@ -267,14 +274,17 @@ func (c Config) Validate() error {
 	if err := c.PrivateKeyJWT.Validate(); err != nil {
 		return err
 	}
+	if c.VaultInject.Enabled && c.Reader.Backend != "vault" {
+		return errors.New("vaultInject.enabled requires reader.backend vault")
+	}
 	return c.validatePrivateKeyJWTBoundary()
 }
 
 func (c Config) validatePrivateKeyJWTBoundary() error {
-	if !c.PrivateKeyJWT.Enabled {
+	if !c.PrivateKeyJWT.Enabled && !c.VaultInject.Enabled {
 		return nil
 	}
-	if c.PrivateKeyJWT.GatewayCredentialDriver != "credential-bridge" || !c.PrivateKeyJWT.GatewayCredentialRuntime {
+	if c.PrivateKeyJWT.Enabled && (c.PrivateKeyJWT.GatewayCredentialDriver != "credential-bridge" || !c.PrivateKeyJWT.GatewayCredentialRuntime) {
 		return errors.New("privateKeyJWT.enabled requires gatewayCredentialDriver=credential-bridge and gatewayCredentialRuntime=true")
 	}
 	if err := c.Gateway.Validate(); err != nil {

@@ -60,6 +60,22 @@ chart-check:
 		*providerPollIntervall*) ;; \
 		*) echo 'schema rejection did not identify providerPollIntervall' >&2; printf '%s\n' "$$output" >&2; exit 1 ;; \
 	esac
+	@set +e; \
+	output=$$(helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set typoTopLevel=1 2>&1); \
+	status=$$?; \
+	if [ "$$status" -eq 0 ] || ! printf '%s\n' "$$output" | grep -q 'typoTopLevel'; then \
+		echo 'expected unknown top-level value typoTopLevel to be rejected' >&2; printf '%s\n' "$$output" >&2; exit 1; \
+	fi; \
+	output=$$(helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set tenant.mappings=[] 2>&1); \
+	status=$$?; \
+	if [ "$$status" -eq 0 ] || ! printf '%s\n' "$$output" | grep -q 'mappings'; then \
+		echo 'expected removed tenant.mappings to be rejected' >&2; printf '%s\n' "$$output" >&2; exit 1; \
+	fi
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/vault-inject-values.yaml --show-only templates/configmap.yaml | grep -q 'vaultInject:'
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/vault-inject-values.yaml --show-only templates/configmap.yaml | grep -q 'target: "https://127.0.0.1:8080"'
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/vault-inject-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml | grep -q 'mountPath: "/run/secrets/gateway"'
+	! helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml | grep -q 'credential-bridge-gateway-client-tls'
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/vault-inject-values.yaml --set gatewayClient.existingSecret= --show-only templates/configmap.yaml 2>&1 | grep -q 'gatewayClient.existingSecret'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-files-values.yaml --show-only templates/configmap.yaml | grep -q 'backend: files'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml | grep -q 'secretName: "openshell-credential-bridge-operator-tls"'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml | grep -q -- '--probe-socket'

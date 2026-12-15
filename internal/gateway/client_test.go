@@ -28,6 +28,7 @@ type fakeOpenShell struct {
 	provider          *datamodel.Provider
 	refreshOwned      bool
 	abortedOnce       bool
+	abortedRemaining  int
 	unavailableOnce   bool
 	blockList         bool
 	listError         error
@@ -89,6 +90,10 @@ func (f *fakeOpenShell) UpdateProvider(ctx context.Context, req *openshell.Updat
 	f.updates = append(f.updates, proto.Clone(req).(*openshell.UpdateProviderRequest))
 	if f.abortedOnce {
 		f.abortedOnce = false
+		return nil, status.Error(codes.Aborted, "resource version conflict")
+	}
+	if f.abortedRemaining > 0 {
+		f.abortedRemaining--
 		return nil, status.Error(codes.Aborted, "resource version conflict")
 	}
 	if f.unavailableOnce {
@@ -386,5 +391,61 @@ func TestClientPreflightRejectsBindingAndRefreshOwnership(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestPushCredentialReferenceSendsOnlyReferenceWithCASRetry(t *testing.T) {
+	fake := baseFake()
+	fake.abortedOnce = true
+	client, cleanup := startFakeGateway(t, fake)
+	defer cleanup()
+
+	const reference = "hcv:secret/data/app/db#password"
+	if err := client.PushCredentialReference(t.Context(), "isolated", "provider-name", "DB_PASSWORD", reference); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.updates) != 2 {
+		t.Fatalf("updates = %d, want 2 (one Aborted retry)", len(fake.updates))
+	}
+	req := fake.updates[1]
+	if got := req.GetProvider().GetCredentials()["DB_PASSWORD"]; got != reference {
+		t.Fatalf("credential = %q, want the hcv reference only", got)
+	}
+	if len(req.GetProvider().GetCredentials()) != 1 {
+		t.Fatalf("credentials = %v, want only the targeted key", req.GetProvider().GetCredentials())
+	}
+	if req.GetWorkspaceScope().GetWorkspace() != "isolated" {
+		t.Fatalf("workspace scope = %v", req.GetWorkspaceScope())
+	}
+	if req.GetRequestId() == "" {
+		t.Fatal("request_id is empty")
+	}
+	if len(fake.authValues) != 0 {
+		t.Fatalf("unexpected authorization metadata: %v", fake.authValues)
+	}
+}
+
+func TestPushCredentialReferenceRequiresFields(t *testing.T) {
+	client, cleanup := startFakeGateway(t, baseFake())
+	defer cleanup()
+	if err := client.PushCredentialReference(t.Context(), "", "provider-name", "KEY", "hcv:secret/data/app#k"); err == nil {
+		t.Fatal("empty workspace must be rejected")
+	}
+}
+
+func TestPushCredentialReferenceOutlastsConcurrentConflicts(t *testing.T) {
+	fake := baseFake()
+	fake.abortedRemaining = 7
+	client, cleanup := startFakeGateway(t, fake)
+	defer cleanup()
+	if err := client.PushCredentialReference(t.Context(), "isolated", "provider-name", "DB_PASSWORD", "hcv:secret/data/app/db#password"); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.updates) != 8 {
+		t.Fatalf("updates = %d, want 8", len(fake.updates))
 	}
 }

@@ -230,6 +230,65 @@ func (c *Client) RefreshOwned(ctx context.Context, workspace, providerName, cred
 	return response != nil && len(response.GetCredentials()) != 0, nil
 }
 
+// PushCredentialReference re-submits one credential's hcv: reference on the
+// named Provider so the Gateway re-stores the reference and delivers the
+// current Vault value to attached sandboxes. Only the reference crosses this
+// boundary, never a resolved value.
+func (c *Client) PushCredentialReference(ctx context.Context, workspace, providerName, credentialKey, reference string) error {
+	if strings.TrimSpace(workspace) == "" || strings.TrimSpace(providerName) == "" ||
+		strings.TrimSpace(credentialKey) == "" || strings.TrimSpace(reference) == "" {
+		return fmt.Errorf("%w: workspace, provider, credential and reference are required", ErrBinding)
+	}
+	const maxAttempts = 10
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * 5 * time.Millisecond):
+			}
+		}
+		provider, err := c.GetProvider(ctx, workspace, providerName)
+		if err != nil {
+			return err
+		}
+		if provider.GetMetadata() == nil {
+			return fmt.Errorf("%w: Gateway returned an incomplete provider", ErrBinding)
+		}
+		requestID, err := newRequestID()
+		if err != nil {
+			return errors.New("cannot allocate Gateway request ID")
+		}
+		req := &openshell.UpdateProviderRequest{
+			WorkspaceScope: namedWorkspaceScope(workspace),
+			Provider: &datamodel.Provider{
+				Metadata: &datamodel.ObjectMeta{
+					Name: providerName, Workspace: workspace,
+					ResourceVersion: provider.GetMetadata().GetResourceVersion(),
+				},
+				Type:             provider.GetType(),
+				ProfileWorkspace: provider.GetProfileWorkspace(),
+				Credentials:      map[string]string{credentialKey: reference},
+			},
+			RequestId: requestID,
+		}
+		rpcCtx, cancel := c.rpcContext(ctx)
+		response, err := c.api.UpdateProvider(rpcCtx, req)
+		cancel()
+		if err == nil {
+			if response == nil || response.GetProvider() == nil || response.GetProvider().GetMetadata() == nil {
+				return fmt.Errorf("%w: Gateway returned no provider after credential injection", ErrUncertain)
+			}
+			return nil
+		}
+		if status.Code(err) == codes.Aborted {
+			continue
+		}
+		return sanitizeRPCError(err, "Gateway provider credential injection failed")
+	}
+	return fmt.Errorf("%w: Gateway provider CAS conflicted repeatedly", ErrUncertain)
+}
+
 // Preflight re-reads and validates a discovered instance immediately before
 // publication. The credential key may be absent when a static optional
 // credential has not yet been published.

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
@@ -93,7 +94,17 @@ func (i *Identity) WriteField(ctx context.Context, mount, path, key, value strin
 }
 
 // Resolver exposes the identity's cached read path to the Credential Driver.
+// It satisfies tenants.TenantResolver, which is how an onboarded tenant's
+// persona reaches the driver's per-workspace resolution.
 func (i *Identity) Resolver() *cache.Resolver { return i.resolver }
+
+// Resolve and Forget forward to the identity's own cache so *Identity itself
+// satisfies tenants.TenantResolver.
+func (i *Identity) Resolve(ctx context.Context, refs []backend.Reference) ([]string, error) {
+	return i.resolver.Resolve(ctx, refs)
+}
+
+func (i *Identity) Forget(ref backend.Reference) { i.resolver.Forget(ref) }
 
 // Stats reports the identity's cache counters.
 func (i *Identity) Stats() cache.Stats { return i.resolver.Stats() }
