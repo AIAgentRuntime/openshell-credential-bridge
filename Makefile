@@ -48,7 +48,18 @@ chart-check:
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --show-only templates/configmap.yaml | grep -q 'providerPollInterval: "60s"'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --set privateKeyJWT.providerPollInterval=15s --show-only templates/configmap.yaml | grep -q 'providerPollInterval: "15s"'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --set privateKeyJWT.providerPollInterval=15 --show-only templates/configmap.yaml 2>&1 | grep -q 'providerPollInterval'
-	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --set privateKeyJWT.providerPollIntervall=15s --show-only templates/configmap.yaml 2>&1 | grep -q 'Additional property providerPollIntervall is not allowed'
+	@set +e; \
+	output=$$(helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --set privateKeyJWT.providerPollIntervall=15s --show-only templates/configmap.yaml 2>&1); \
+	status=$$?; \
+	if [ "$$status" -eq 0 ]; then \
+		echo 'expected unknown privateKeyJWT field to be rejected' >&2; \
+		printf '%s\n' "$$output" >&2; \
+		exit 1; \
+	fi; \
+	case "$$output" in \
+		*providerPollIntervall*) ;; \
+		*) echo 'schema rejection did not identify providerPollIntervall' >&2; printf '%s\n' "$$output" >&2; exit 1 ;; \
+	esac
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-files-values.yaml --show-only templates/configmap.yaml | grep -q 'backend: files'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml | grep -q 'secretName: "openshell-credential-bridge-operator-tls"'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml | grep -q -- '--probe-socket'
