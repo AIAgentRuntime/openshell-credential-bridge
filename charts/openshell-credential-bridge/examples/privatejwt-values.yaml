@@ -3,6 +3,8 @@ vault:
   allowedPrefixes:
     - mount: secret
       prefix: keys/
+    - mount: secret
+      prefix: tokens/     # stable access_token_ref bindings must be readable
   auth:
     role: credential-bridge
 

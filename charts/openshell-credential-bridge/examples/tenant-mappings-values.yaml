@@ -1,13 +1,8 @@
-# Pre-seed the Identity Manager instead of calling the tenant management API.
-#
-# PUT /api/v1/tenants replaces the whole set, so a restart re-reads what the
-# API last wrote and overwrites this block. Use it to onboard the first tenant
-# or to pin a mapping, not to run day-to-day tenant lifecycle.
-#
-# A tenant's own service-account JWT cannot be set here: the driver reads it
-# from the mapping's `token` field, which only the API writes. Without one the
-# tenant authenticates with the Gateway token under `role`, so the Vault role
-# must bind that service account.
+# Enable the tenant management API. Tenants are onboarded and persisted
+# through PUT /api/v1/tenants; the chart does not pre-seed them from values.
+# A tenant's own service-account JWT is supplied through that API's `token`
+# field; without one the tenant authenticates with the Gateway token under
+# its `role`, so the Vault role must bind that service account.
 vault:
   address: https://vault.example.com:8200
   allowedPrefixes:
@@ -18,11 +13,6 @@ vault:
     jwtAudience: vault
 
 tenant:
-  mappings:
-    - namespace: tenant-a
-      role: tenant-a-openshell
-    - namespace: tenant-b
-      role: tenant-b-openshell
   # The management API stays off unless a token Secret is named: the driver
   # refuses to start with adminAddress set and no token to read.
   admin:

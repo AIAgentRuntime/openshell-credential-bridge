@@ -1,6 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
+  "additionalProperties": false,
   "required": ["vault", "storage"],
   "allOf": [
     {
@@ -45,9 +46,26 @@
           "gateway": { "required": ["fsGroup"] }
         }
       }
+    },
+    {
+      "if": {
+        "required": ["vaultInject"],
+        "properties": { "vaultInject": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } }
+      },
+      "then": {
+        "properties": {
+          "gatewayClient": {
+            "required": ["existingSecret"],
+            "properties": { "existingSecret": { "type": "string", "minLength": 1 } }
+          },
+          "gateway": { "required": ["fsGroup"] }
+        }
+      }
     }
   ],
   "properties": {
+    "nameOverride": { "type": "string" },
+    "fullnameOverride": { "type": "string" },
     "reader": {
       "type": "object",
       "additionalProperties": false,
@@ -170,6 +188,13 @@
         "fsGroup": { "type": ["integer", "null"], "minimum": 1 }
       }
     },
+    "vaultInject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    },
     "privateKeyJWT": {
       "type": "object",
       "additionalProperties": false,
@@ -235,18 +260,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "mappings": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["namespace"],
-            "properties": {
-              "namespace": { "type": "string", "minLength": 1 },
-              "role": { "type": "string", "minLength": 1 }
-            }
-          }
-        },
         "admin": {
           "type": "object",
           "additionalProperties": false,

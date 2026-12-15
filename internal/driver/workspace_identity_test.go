@@ -40,7 +40,7 @@ func (r *identityResolver) Forget(ref backend.Reference) { r.forgot = append(r.f
 
 // identityDriver builds a driver whose default identity may read nothing, so a
 // read that succeeds must have gone through a mapped workspace identity.
-func identityDriver(t *testing.T, resolvers map[string]Resolver) *Driver {
+func identityDriver(t *testing.T, resolvers func(string) Resolver) *Driver {
 	t.Helper()
 	codec, err := crypto.New(make([]byte, 32), "exercise")
 	if err != nil {
@@ -82,7 +82,15 @@ func TestResolveUsesTheWorkspaceIdentity(t *testing.T) {
 	t.Parallel()
 	a := &identityResolver{name: "role-a", allowed: "team/a", value: "value-a"}
 	b := &identityResolver{name: "role-b", allowed: "team/b", value: "value-b"}
-	d := identityDriver(t, map[string]Resolver{"tenant-a": a, "tenant-b": b})
+	d := identityDriver(t, func(ws string) Resolver {
+		switch ws {
+		case "tenant-a":
+			return a
+		case "tenant-b":
+			return b
+		}
+		return nil
+	})
 
 	reqA := storeFor(t, d, "tenant-a", "KEY_A", "hcv:secret/data/team/a#pat")
 	reqB := storeFor(t, d, "tenant-b", "KEY_B", "hcv:secret/data/team/b#pat")
@@ -107,7 +115,15 @@ func TestIdentityCannotBorrowAnotherWorkspaceAuthorization(t *testing.T) {
 	t.Parallel()
 	a := &identityResolver{name: "role-a", allowed: "team/a", value: "value-a"}
 	b := &identityResolver{name: "role-b", allowed: "team/b", value: "value-b"}
-	d := identityDriver(t, map[string]Resolver{"tenant-a": a, "tenant-b": b})
+	d := identityDriver(t, func(ws string) Resolver {
+		switch ws {
+		case "tenant-a":
+			return a
+		case "tenant-b":
+			return b
+		}
+		return nil
+	})
 
 	// tenant-b holds a reference to tenant-a's path. The allowlist permits the
 	// path, so only the identity boundary can stop this.
@@ -138,7 +154,12 @@ func TestUnmappedWorkspaceUsesTheDefaultIdentity(t *testing.T) {
 	fallback := &identityResolver{name: "default", allowed: "team/a", value: "default-value"}
 	d := New(fallback, db, codec, Options{
 		AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}},
-		Resolvers:       map[string]Resolver{"tenant-a": &identityResolver{allowed: "team/other"}},
+		Resolvers: func(ws string) Resolver {
+			if ws == "tenant-a" {
+				return &identityResolver{allowed: "team/other"}
+			}
+			return nil
+		},
 	})
 	req := storeFor(t, d, "unmapped", "KEY", "hcv:secret/data/team/a#pat")
 	resp, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{
@@ -168,7 +189,12 @@ func TestDeleteForgetsInTheOwningIdentityCache(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	d := New(fallback, db, codec, Options{
 		AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}},
-		Resolvers:       map[string]Resolver{"tenant-a": a},
+		Resolvers: func(ws string) Resolver {
+			if ws == "tenant-a" {
+				return a
+			}
+			return nil
+		},
 	})
 	req := storeFor(t, d, "tenant-a", "KEY", "hcv:secret/data/team/a#pat")
 	if _, err := d.DeleteCredential(t.Context(), &pb.DeleteCredentialRequest{
@@ -200,7 +226,15 @@ func TestSeparateCachesPerWorkspace(t *testing.T) {
 		}
 		return r
 	}
-	d := identityDriver(t, map[string]Resolver{"tenant-a": makeCache(), "tenant-b": makeCache()})
+	d := identityDriver(t, func(ws string) Resolver {
+		switch ws {
+		case "tenant-a":
+			return makeCache()
+		case "tenant-b":
+			return makeCache()
+		}
+		return nil
+	})
 	reqA := storeFor(t, d, "tenant-a", "KEY", "hcv:secret/data/team/a#pat")
 	reqB := storeFor(t, d, "tenant-b", "KEY", "hcv:secret/data/team/a#pat")
 	reqB.RequestId = "KEY_B" // request_id must be unique within a batch

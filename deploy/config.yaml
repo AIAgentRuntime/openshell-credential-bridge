@@ -27,36 +27,36 @@ server:
 cache:
   ttl: 60s
   maxEntries: 256
-# Optional private_key_jwt. Each profile is a complete independent parameter set.
+# Optional vault inject: push mapped Vault value changes into Gateway provider
+# credentials. Targets are optional `inject` lists on tenant mapping entries
+# (PUT /api/v1/tenants); it uses the gateway.* client mTLS settings below and
+# requires reader.backend: vault.
+# vaultInject:
+#   enabled: true
+#
+# Optional private_key_jwt controller. With enabled: true the Bridge discovers
+# Gateway ProviderProfiles over client mTLS and mints tokens for credentials
+# with native refresh.strategy=external and profile annotation
+# openshell.ai/credential-bridge/v1/credentials.<name>.kind=private_jwt_refresh.
+# Contract fields live in profile annotations, not here. Both credential flags
+# are required when enabled; providerPollInterval defaults to 60s (1s..24h).
 # privateKeyJWT:
+#   enabled: true
 #   gatewayCredentialDriver: credential-bridge
 #   gatewayCredentialRuntime: true
-#   profiles:
-#     - profileID: service-profile
-#       registrationID: service-auth
-#       source: vault
-#       privateKeyRef: hcv:secret/data/keys/service#private_key
-#       tokenEndpoint: https://issuer.example.com/token
-#       clientID: service-client
-#       audience: https://issuer.example.com/token
-#       scopes: [service.read]
-#       credentialKey: ACCESS_TOKEN
-#       accessTokenRef: hcv:secret/data/tokens/service#access_token
-#       assertionTTL: 120s
-#       refreshBefore: 60s
-#       sourcePollInterval: 60s
-#       tokenTimeout: 5s
+#   providerPollInterval: 60s
 # gateway:
-#   target: https://127.0.0.1:8080
+#   target: https://openshell-gateway.example.com:443
 #   # The Helm chart renders these paths from gatewayClient.existingSecret.
 #   caFile: /run/secrets/gateway/ca.crt
 #   clientCertFile: /run/secrets/gateway/tls.crt
 #   clientKeyFile: /run/secrets/gateway/tls.key
 #   serverName: openshell-gateway
 #   timeout: 5s
-# For source: files, set reader.backend: files and map privateKeyRef exactly.
-# An accessTokenRef mapping is optional fallback configuration; privatejwt does not
-# write the output field and there is no implicit Vault resolver fallback:
+# For source: files, set reader.backend: files and map the private_key_ref
+# input exactly. An access_token_ref mapping is optional fallback configuration;
+# privatejwt does not write the output field and there is no implicit Vault
+# resolver fallback:
 # reader:
 #   backend: files
 #   files:

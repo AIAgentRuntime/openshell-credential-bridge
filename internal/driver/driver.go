@@ -40,8 +40,12 @@ type Options struct {
 	AllowedPrefixes []backend.Prefix
 	AllowManaged    bool
 	// Resolvers gives a workspace its own Vault identity and cache. A workspace
-	// absent from the map uses the default resolver passed to New.
-	Resolvers map[string]Resolver
+	// it does not recognize uses the default resolver passed to New.
+	//
+	// Optional and consulted per call, so a late registrant (an API-onboarded
+	// tenant) takes effect without rebuilding the driver. The lookup must be
+	// safe for concurrent use; returning nil means "use the default".
+	Resolvers func(workspace string) Resolver
 	// WorkspacePrefixes narrows reference authorization per workspace, e.g.
 	// to the prefixes derived from that workspace's onboarded tenant
 	// mappings. When it returns false the workspace is unconstrained beyond
@@ -67,8 +71,10 @@ func New(resolver Resolver, store storage.ObjectStore, codec *crypto.Codec, opti
 // resolverFor selects the identity a workspace resolves under. Each identity
 // owns a separate cache, so one workspace never reads another's cached value.
 func (d *Driver) resolverFor(workspace string) Resolver {
-	if r := d.options.Resolvers[workspace]; r != nil {
-		return r
+	if d.options.Resolvers != nil {
+		if r := d.options.Resolvers(workspace); r != nil {
+			return r
+		}
 	}
 	return d.resolver
 }

@@ -5,7 +5,7 @@
 
 **中文**: README.zh-CN.md · **English**: [README.en.md](README.en.md) · **目录 / Contents**:
 [前提](#安装前提) · [安装](#在-kubernetes-上安装) · [用法](#用法) ·
-[两条链路](#两条凭证链路) · [配置](#配置参考) · [本地开发](#本地开发) ·
+[三条链路](#三条凭证链路) · [配置](#配置参考) · [本地开发](#本地开发) ·
 [故障排查](#故障排查)
 
 OpenShell Credential Bridge 是 [OpenShell v0.1.11](https://github.com/ai-openshell/openshell/tree/v0.1.11)
@@ -41,7 +41,8 @@ openshell provider create --name ado-user1 --type azure-devops \
 | --- | --- |
 | 先在本机跑起来，不碰集群 | [本地开发](#本地开发) |
 | 装进真实的 Gateway | [在 Kubernetes 上安装](#在-kubernetes-上安装) |
-| 弄清两条凭证链路的关系 | [两条链路的关系](#两条凭证链路) |
+| 用 Bridge 管理的 `private_key_jwt` | [Bridge-managed private_key_jwt](#bridge-managed-private_key_jwt) |
+| 弄清三条凭证链路的关系 | [三条链路的关系](#三条凭证链路) |
 | 查某个配置项 | [配置参考](#配置参考) |
 | 装坏了要恢复 | [故障排查](#故障排查) |
 
@@ -65,6 +66,10 @@ openshell provider create --name ado-user1 --type azure-devops \
    不需要 list、write、watch。
 6. **一个存储后端**：`sqlite`（默认，需要一块租户独占的 PVC）、`postgres`（从 Secret 挂载
    DSN 文件）或 `memory`（磁盘上什么都不留，重启即丢）。Gateway 只用一个活跃副本，关掉自动扩缩容。
+
+如果要启用 Bridge 管理的 `private_key_jwt` 或 `vaultInject`，还需要一个 Gateway 认可的客户端
+mTLS Secret（`gatewayClient.existingSecret`）以及 `gateway.fsGroup`，让非 root 的 Bridge 能读它。
+见 [Bridge-managed private_key_jwt](#bridge-managed-private_key_jwt) 和 [租户映射](#租户映射运行时-api)。
 
 ## 在 Kubernetes 上安装
 
@@ -253,6 +258,8 @@ vault:
 每个被映射的 role 有自己独立的 token、续期和缓存，所以一个 workspace 永远拿不到另一个的缓存值。
 完整的 values 文件见
 [`examples/workspace-identities-values.yaml`](charts/openshell-credential-bridge/examples/workspace-identities-values.yaml)。
+同样的每 workspace 边界也可以不走配置，而是在[租户映射](#租户映射运行时-api)里接入这个
+namespace —— 那样同样会给它一个独立身份。
 
 一个租户可能有多个 runtime namespace（`t-x-1-rt1`、`t-x-1-rt2`……），密钥都放在同一个租户前缀下。
 把上限设在租户粒度（`prefix: "t-itamid-os-1/"`），再通过 API 接入具体 runtime 时还会**继续收窄**，
@@ -296,14 +303,85 @@ curl -s http://127.0.0.1:9092/api/v1/values -H "Authorization: Bearer $(cat admi
 ```
 
 `path` 是完整的 KV v2 路径，必须包含 `data/` 这一段；`rotation` 是 Go duration 字符串。值按
-mapping 逐条读取，只留在内存里，按各自的 `rotation` 刷新；某条读失败就继续用上一个好值。
+mapping 逐条读取，只留在内存里，按各自的 `rotation` 刷新；某条读失败就继续用上一个好值。mapping
+条目还可以带 `"inject"` 启用 vault inject 链路：打开 `vaultInject.enabled: true` 后，当该字段的
+Vault 值发生变化，Bridge 会用该条目推导出的 `hcv:<mount>/data/<logical>#<key>` 引用，对列出的每个
+`{"provider": "...", "credential": "..."}` 目标调用 Gateway 的 `UpdateProvider`（workspace 就是该租户
+的 namespace）。首次观察到值（包括 Bridge 重启后）会推一次，之后只在值变化时推，推送失败就在下一条
+`rotation` 重试。Gateway 会重新保存该引用并重新解析（推送前 Bridge 会清掉该引用的缓存）；凭据所在
+profile 需要设 `stable_placeholder: true`，这样运行中的沙箱里占位符保持不变。
 租户集合会持久化在凭证 store 里（对象类型 `bridge.tenant-mapping`，SA token 用 KEK 加密），
 启动时重新加载 —— `memory` 后端活不过重启。namespace 一旦出现在这里，该 workspace 就变成
 *受约束的*：之后只能解析自己 mapping 推导出的租户前缀，即使全局白名单和 Vault policy 都允许，
-Bridge 也会拒。`PUT` 是整体替换，所以重启会重新读 API 最后一次写入的内容，并覆盖 values 里的
-`tenant.mappings`。
+Bridge 也会拒。`hcv:` 引用同时也改用**该租户自己的** Vault 身份去解析，也就是说授权它的是这条
+租户的 policy，不再是 `vault.auth.role`；这个查找是每次调用时做的，所以接入不需要重启，删掉租户
+就退回默认 role。`PUT` 是整体替换，所以重启会重新读 API 最后一次写入的内容。
 
 一份带实际输出的本地测试记录在 [`docs/tenant-api-testing.md`](docs/tenant-api-testing.md)。
+
+### Bridge-managed `private_key_jwt`
+
+可选。打开 `privateKeyJWT.enabled: true` 后，Bridge 通过 Gateway API（`gateway.*` 的客户端
+mTLS）发现 ProviderProfile，并为显式选中的凭据签发短时 OAuth access token。这条链路只传引用：
+原始 access token 不会发给 Gateway，也不会写进凭据存储；签出的 token 只留在按 owner 绑定的
+进程内存注册表里，发给 Gateway 的只有过期时间和 Provider 记录上一个随机、非密钥的
+delivery-generation nonce。
+
+只有同时满足两条的凭据才归 Bridge 管：
+
+- profile 原生字段 `credentials[].refresh.strategy` 是 `external`（proto 里是 `EXTERNAL`），且
+- profile 注解 `openshell.ai/credential-bridge/v1/credentials.<name>.kind` 等于
+  `private_jwt_refresh`。
+
+普通的静态或 `hcv:` 凭据、没标记的 `external` 条目，以及 Gateway 自己管理的刷新策略
+（`oauth2_*`、`github_app_installation` 等）都不动。每个被管理的凭据是一份独立契约：自己的
+client、私钥、IdP、断言和缓存。没有部署层的 profile 白名单；`providerPollInterval`（默认
+`60s`）是全局的 Gateway `ListProviders` 发现间隔。
+
+授权参数放 profile 原生字段，不要复制进注解：`name`（Bridge 身份与注解命名空间）、
+`env_vars`（别名共享一次授权，`env_vars[0]` 是主注入 key）、`refresh.token_url`、
+`refresh.scopes`、`refresh.refresh_before`。`refresh.max_lifetime` 不是 JWT 断言的 TTL。
+Bridge 自己用的参数放在 `openshell.ai/credential-bridge/v1/credentials.<name>.` 前缀的
+profile `annotations` 里：`kind`、`private_key_ref`、`access_token_ref`、`client_id`，以及可选的
+`audience`（默认 `refresh.token_url`）、`assertion_ttl`（默认 `120s`）、`source`（`vault` 或
+`files`）、`source_poll_interval`、`token_timeout`、`insecure_skip_verify`（布尔，默认
+`false` —— 只对这一个凭据的 OAuth token HTTP 客户端跳过 TLS 校验，Gateway mTLS 和 Vault TLS
+不变）。未知注解会被忽略；注解里绝不能放 PEM、token 或 bearer。完整示例见
+[`examples/privatejwt-profile.yaml`](charts/openshell-credential-bridge/examples/privatejwt-profile.yaml)。
+
+私钥走当前配置的 reader：`vault` 模式用该 workspace 被授权的 Vault 身份、经过
+`vault.allowedPrefixes`（要覆盖私钥路径和稳定的 `access_token_ref` 绑定）；`files` 模式要求
+给私钥输入配精确的 mapping，每次轮询重开文件。每次交换 Bridge 用 RS256 签一份新的 RFC 7523
+断言，在凭据的 token endpoint 换取 token，装进内存注册表，然后用 CAS `UpdateProvider` 把过期
+时间和 delivery-generation nonce 写到 Provider 上。没拿到 Gateway 回执的发布保持 pending，按
+有上限的退避重试。内存未命中或重启后注册表同步刷新；没有绑定登记时，退回普通 `hcv:` 解析。
+
+```yaml
+vault:
+  allowedPrefixes:
+    - {mount: secret, prefix: keys/}
+    - {mount: secret, prefix: tokens/}   # 稳定的输出绑定必须可读
+gateway:
+  target: https://openshell-gateway.example.com:443
+  caFile: /run/secrets/gateway/ca.crt
+  clientCertFile: /run/secrets/gateway/tls.crt
+  clientKeyFile: /run/secrets/gateway/tls.key
+  serverName: openshell-gateway
+  timeout: 5s
+privateKeyJWT:
+  enabled: true
+  gatewayCredentialDriver: credential-bridge
+  gatewayCredentialRuntime: true
+```
+
+`gateway.*` 是到 Gateway 控制面的客户端 mTLS 连接，Bridge 不发 bearer token。Bridge 不检查
+证书 OU —— 由 Gateway 决定这个身份能否调用 workspace API（开了 operator 认证时仍然要求
+`OU=operator`）。Helm 里设 `gatewayClient.existingSecret` 和 `gateway.fsGroup`；两条链的 CA
+不同时用 `gatewayClient.serverCA` 另配服务端信任。`storage.allowManaged` 是独立的：老的托管
+凭据可以继续开，privatejwt 的 token 不会进托管存储。这条链路需要外部
+`credential-bridge` UDS 驱动和 `gatewayCredentialRuntime: true`；OpenShell v0.1.11 没有能力
+查询接口，所以这是部署前提，Bridge 无法自动检测。不需要 Vault 写白名单，也不改 Vault KV
+历史。
 
 ### 排查 Vault 故障
 
@@ -327,29 +405,34 @@ Bridge 也会拒。`PUT` 是整体替换，所以重启会重新读 API 最后�
 
 | 配置项 | 说明 |
 | --- | --- |
-| `reader.backend`、`reader.files` | `vault`（默认）或 `files`：从配置好的挂载根目录下，按「一个字段一个文件」精确映射。file 模式每次解析都重开文件、不使用缓存、原样返回字节 —— 结尾换行算内容。 |
+| `reader.backend`、`reader.files` | `vault`（默认）或 `files`：从配置好的挂载根目录下，按「一个字段一个文件」精确映射。file 模式每次解析都重开文件、不使用缓存、原样返回字节 —— 结尾换行算内容。`reader.files.mountRoots` 是绝对路径的信任根目录列表；`reader.files.mappings` 是 `{mount, path, key, file}` 列表，每个字段对应某个根目录下的一个文件。 |
 | `vault.address`、`vault.namespace` | Vault 的 HTTPS 地址和可选的企业 namespace；只在直连 Vault 模式下必填。API 路径前缀写进 URL（`https://vault:8200/lob`），客户端自己会加 `/v1`。 |
 | `vault.allowedPrefixes` | 允许的 `{mount, prefix}` 组合。`""`/`"*"` = 该 mount 上全部路径；结尾 `/` = 一个目录；否则精确匹配一个逻辑路径。前缀不含 `data/` 段。空列表拒绝所有引用。 |
 | `vault.auth`、`vault.tls` | Kubernetes auth 的 mount、role、投影 JWT 路径；可选 CA 文件，不填就用系统根证书。 |
 | `vault.auth.roles` | 把 workspace 映射到它自己的 Vault role。不在表里的 workspace 用 `vault.auth.role`。 |
+| `vault.writeAllowedPrefixes` | 为兼容保留的旧 Vault 写路径白名单；`private_key_jwt` 不再把 access token 写进 Vault，也不需要它。 |
+| `vault.timeout`、`vault.retry` | Vault 单次请求超时（默认 `5s`）和共享的认证退避参数（`initialInterval` 1s、`maxInterval` 60s、`multiplier` 2、`jitter` 0.2）。 |
 | `vault.failFast` | 默认 `false`：不依赖 Vault 就先提供 socket，后台重试认证。`true`：认证不过就不暴露 socket。 |
 | `cache.ttl`、`cache.maxEntries` | Vault 读取结果的有上限内存缓存。`ttl: 0s` 关闭缓存；过期条目永不返回。 |
 | `storage.backend` | `sqlite`（默认）、`postgres` 或 `memory`。切换后端**不会**迁移已有记录。 |
 | `storage.sqlite.path`、`storage.postgres.dsnFile` | SQLite 的 PVC 文件；或从 Secret 挂载文件读出的 PostgreSQL DSN（非空、≤16 KiB、首尾无空白）。 |
-| `storage.allowManaged` | 默认 `false`。设为 `true` 才会持久化 Gateway 的普通写入，包括沙箱 SSH host key 和 OAuth refresh 材料。 |
+| `storage.allowManaged` | 默认 `false`。设为 `true` 才会持久化 Gateway 的普通写入，包括沙箱 SSH host key 和 OAuth refresh 材料。与 `private_key_jwt` 无关，后者的 token 只留在内存里。 |
 | `storage.encryption.kekFile`、`kekId` | 只读文件，正好 32 个原始字节（无换行、非 hex、非 base64），以及它稳定的 key ID。 |
 | `server.socketPath`、`server.metricsAddress` | 私有 Unix socket 和可选的 HTTP `/metrics` 监听。示例把 metrics 绑在 `127.0.0.1:9091`，避开 Gateway 的端口。 |
 | `server.adminAddress`、`server.adminTokenFile` | 可选的租户映射管理 API 及其 bearer token 文件。地址留空即关闭该 API。 |
 | `server.logLevel` | `debug`、`info`（默认）、`warn`、`error`。 |
+| `gateway.target`、`gateway.caFile`、`gateway.clientCertFile`、`gateway.clientKeyFile`、`gateway.serverName`、`gateway.timeout` | `private_key_jwt` 和 `vaultInject` 用的 Gateway 控制面客户端 mTLS 连接。`target` 必须是不带路径、查询、fragment 和凭据的 `https://` 地址；证书/私钥/CA 是绝对文件路径；`timeout` 取 100ms–30s（默认 `5s`）。Bridge 不发 bearer token，由 Gateway 决定这个客户端身份是否被授权。Helm 从 `gatewayClient.*` 渲染这些字段。 |
+| `privateKeyJWT.enabled`、`privateKeyJWT.providerPollInterval`、`privateKeyJWT.gatewayCredentialDriver`、`privateKeyJWT.gatewayCredentialRuntime` | 启用 `private_key_jwt` 发现控制器。发现间隔默认 `60s`（1s–24h）。启用时 `gatewayCredentialDriver` 必须是 `credential-bridge`，且 `gatewayCredentialRuntime` 必须为 `true`。契约来自 ProviderProfile 注解，不来自部署配置。 |
+| `vaultInject.enabled` | 通过 Gateway 控制面 API 把映射的 Vault 值变化推成 Gateway provider 凭据更新（必须配好 `gateway.*` 客户端 mTLS）。目标写在租户 mapping 条目可选的 `inject` 列表里；要求 `reader.backend: vault`。每个目标在接入或启动时先推一次，之后只在值变化时推；失败在下一条 mapping `rotation` 重试。 |
 
 Vault role 只需要在指定 data 路径上的 KV v2 `read`，加上正常的 token 维护权限；不需要 list、
 write、watch。业务凭证请一律以引用形式提交。开启托管写入后，Bridge 无法分辨一个普通字符串是否
 最初来自 Vault，所以要保护好 Pod、限制 `exec`/debug 权限，并分别备份数据库和 KEK。
 另见 [设计文档](docs/design.md) 和 [安全说明](SECURITY.md)。
 
-## 两条凭证链路
+## 三条凭证链路
 
-Bridge 提供两条互不相干的链路，它们共用 Vault 客户端机制，但请求路径不同：
+Bridge 提供三条互不相干的链路，它们共用 Vault 客户端机制，但请求路径不同：
 
 ```
 1. hcv: 引用   （沙箱凭证，拉取模型）
@@ -358,17 +441,30 @@ Bridge 提供两条互不相干的链路，它们共用 Vault 客户端机制，
           -> 检查 vault.allowedPrefixes -> 用该 workspace 的 role 去解析
                -> 值返回给沙箱（只进内存缓存）
 
-2. 租户映射    （运行时配置推送，API 模型）
+2. 租户映射    （运行时配置推送，API 模型 —— 以及可选的 vault inject）
    PUT /api/v1/tenants  （server.adminAddress）
      -> 每个租户自己的 Vault 客户端（用请求体里给的 role 和可选 token）
           -> 不查 allowedPrefixes -> 靠 Vault role 的 policy 做隔离
                -> 值留在内存里，按每条 mapping 的 rotation 刷新
+                    -> mapping.inject 目标 + vaultInject.enabled：值变化时经客户端
+                       mTLS 调 UpdateProvider(hcv: 引用)，让 Gateway 重新解析并下发新值
+
+3. private_key_jwt  （Gateway 托管的外部 token 铸造，Bridge -> Gateway API）
+   privateKeyJWT.enabled -> 经客户端 mTLS（gateway.*）调 ListProviders
+     -> 凭据用 refresh.strategy=external + kind=private_jwt_refresh 显式选中
+          -> 用 workspace 的 Vault 身份（或精确文件映射）读私钥
+               -> 签 RS256 断言，去 IdP 换 token，token 留在内存
+                    -> CAS UpdateProvider 写入过期时间和非密钥的 delivery generation
 ```
 
-- `vault.allowedPrefixes` **只**管链路 1。它是 Gateway 解析请求上的一道粗粒度、进程级的预过滤，
-  对租户映射的读取完全不生效 —— 后者的隔离完全来自每个租户 role 自己的 Vault policy。
-- 链路 1 回答的是「这个沙箱需要什么凭证」；链路 2 回答的是「把这些租户的值在 Bridge 内存里保持新鲜」。
-- 删掉 `allowedPrefixes`（或设成 `*`）只会削弱链路 1；租户 API 照旧可用，反之亦然。
+- `vault.allowedPrefixes` 管链路 1，以及链路 3 里走 Vault 的读取（私钥和稳定输出绑定）。它是
+  粗粒度、进程级的预过滤，对租户映射的读取完全不生效 —— 后者的隔离完全来自每个租户 role 自己的
+  Vault policy。
+- 链路 1 回答「这个沙箱需要什么凭证」；链路 2 回答「把这些租户的值在 Bridge 内存里保持新鲜」；
+  链路 3 为 Gateway 管理的 `external` 凭据铸造短时 access token，只发布过期时间和随机 generation
+  nonce，不发布 token 本身。
+- 删掉 `allowedPrefixes`（或设成 `*`）只会削弱链路 1 和 3；租户 API 照旧可用，反之亦然。
+- 链路 3 不写 Vault 也不写托管存储：不需要 `vault.writeAllowedPrefixes`，也不改 Vault KV 历史。
 - namespace 一旦出现在 `PUT /api/v1/tenants` 里，该 workspace 就变成*受约束的*：之后只能解析
   自己 mapping 推导出的租户前缀（每条已映射逻辑路径的第一段，例如
   `t-itamid-os-1/secret/svc.admin.x` -> `t-itamid-os-1/`）。前缀之外的引用会被 Bridge 拒掉，

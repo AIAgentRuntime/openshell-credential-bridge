@@ -121,9 +121,9 @@ server:
 cache:
   ttl: {{ .Values.cache.ttl | quote }}
   maxEntries: {{ .Values.cache.maxEntries }}
-{{- if .Values.privateKeyJWT.enabled }}
+{{- if or .Values.privateKeyJWT.enabled .Values.vaultInject.enabled }}
 {{- if not .Values.gatewayClient.existingSecret }}
-{{- fail "gatewayClient.existingSecret is required when privateKeyJWT.enabled is true" }}
+{{- fail "gatewayClient.existingSecret is required when privateKeyJWT.enabled or vaultInject.enabled is true" }}
 {{- end }}
 {{- if not .Values.gateway.fsGroup }}
 {{- fail "gateway.fsGroup is required with gatewayClient.existingSecret so the nonroot Bridge can read 0440 TLS files" }}
@@ -140,11 +140,17 @@ gateway:
   clientKeyFile: {{ printf "%s/tls.key" $gatewayMount | quote }}
   serverName: {{ .Values.gatewayClient.serverName | quote }}
   timeout: {{ .Values.gatewayClient.timeout | quote }}
+{{- if .Values.privateKeyJWT.enabled }}
 privateKeyJWT:
   enabled: true
   gatewayCredentialDriver: {{ .Values.privateKeyJWT.gatewayCredentialDriver | quote }}
   gatewayCredentialRuntime: {{ .Values.privateKeyJWT.gatewayCredentialRuntime }}
   providerPollInterval: {{ .Values.privateKeyJWT.providerPollInterval | quote }}
+{{- end }}
+{{- if .Values.vaultInject.enabled }}
+vaultInject:
+  enabled: true
+{{- end }}
 {{- end }}
 storage:
   # The store is the source of truth for the Identity Manager across restarts
