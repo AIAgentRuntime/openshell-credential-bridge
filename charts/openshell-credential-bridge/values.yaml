@@ -92,6 +92,13 @@ gatewayClient:
   # -- Per-RPC timeout and initial connection timeout.
   timeout: 5s
 
+vaultInject:
+  # -- Push mapped Vault value changes into Gateway provider credentials through
+  # -- the Gateway control API. Requires gatewayClient.existingSecret and
+  # -- gateway.fsGroup. Targets are configured per tenant mapping entry in
+  # -- PUT /api/v1/tenants (mapping[].inject) and refreshed on its rotation.
+  enabled: false
+
 privateKeyJWT:
   # -- Enable Gateway-discovered private_key_jwt refresh. Parameters come from
   # -- ProviderProfile annotations, not a deployment profile whitelist.

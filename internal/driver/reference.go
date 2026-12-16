@@ -31,7 +31,7 @@ func (d *Driver) authorizedReference(value, workspace string) (backend.Reference
 	if err != nil {
 		return backend.Reference{}, err
 	}
-	if workspace == "" || d.options.Resolvers[workspace] == nil || !d.options.AuthorizeField(workspace, ref) {
+	if d.options.Resolvers == nil || workspace == "" || d.options.Resolvers(workspace) == nil || !d.options.AuthorizeField(workspace, ref) {
 		return backend.Reference{}, status.Error(codes.PermissionDenied, "workspace or credential is not authorized")
 	}
 	return ref, nil

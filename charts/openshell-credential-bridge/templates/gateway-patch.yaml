@@ -7,10 +7,11 @@ Strategic-merge patches consumed by the Gateway chart's post-renderer.
 {{- $caName := "" }}
 {{- if $vaultReader }}{{- $caName = include "bridge.caConfigMapName" . }}{{- end }}
 {{- $privateJWT := .Values.privateKeyJWT.enabled }}
+{{- $gatewayClient := or $privateJWT .Values.vaultInject.enabled }}
 {{- $broker := $.Values.broker | default dict }}
 {{- $brokerEnabled := $broker.enabled | default false }}
-{{- if $privateJWT }}
-{{- if not .Values.gatewayClient.existingSecret }}{{ fail "gatewayClient.existingSecret is required when privateKeyJWT.enabled is true" }}{{ end }}
+{{- if $gatewayClient }}
+{{- if not .Values.gatewayClient.existingSecret }}{{ fail "gatewayClient.existingSecret is required when privateKeyJWT.enabled or vaultInject.enabled is true" }}{{ end }}
 {{- if not .Values.gateway.fsGroup }}{{ fail "gateway.fsGroup is required with gatewayClient.existingSecret" }}{{ end }}
 {{- if and .Values.gatewayClient.serverCA.existingSecret .Values.gatewayClient.serverCA.existingConfigMap }}{{ fail "gatewayClient.serverCA.existingSecret and existingConfigMap are mutually exclusive" }}{{ end }}
 {{- end }}
@@ -108,7 +109,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- include "bridge.storageMounts" $ | nindent 12 }}
-            {{- if $privateJWT }}
+            {{- if $gatewayClient }}
             - name: credential-bridge-gateway-client-tls
               mountPath: {{ $.Values.gatewayClient.mountPath | quote }}
               readOnly: true
@@ -176,7 +177,7 @@ spec:
             defaultMode: 0440
         {{- end }}
         {{- include "bridge.storageVolumes" $ | nindent 8 }}
-        {{- if $privateJWT }}
+        {{- if $gatewayClient }}
         - name: credential-bridge-gateway-client-tls
           secret:
             secretName: {{ $.Values.gatewayClient.existingSecret | quote }}

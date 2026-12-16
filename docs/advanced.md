@@ -25,6 +25,7 @@ All paths in this table refer to the [chart examples](../charts/openshell-creden
 | One Gateway account trusted by Vault | `bridge-values.yaml` | Static mode uses configured path restrictions and the Gateway's projected JWT. |
 | Several Vault roles trust the same Gateway account | `workspace-identities-values.yaml` | A caller with that account may sign in under any role that trusts it. Review fallback access. |
 | Explicit field registration | `broker-values.yaml` | Requires a protected management API. See [registration mode](tenant-api-testing.md). |
+| Push Vault changes into running sandboxes | `vault-inject-values.yaml` | Requires the management API and Gateway client mTLS. See the [vault inject walkthrough](use-case-vault-inject.md). |
 | Vault Agent or CSI supplies files | `files-vault-agent-values.yaml` or `files-csi-values.yaml` | Uses exact file mappings. Incompatible with the Vault broker. |
 | OAuth token exchange | `privatejwt-values.yaml` | Requires a provider profile and Gateway client authentication. Incompatible with the workspace broker. |
 | PostgreSQL | `postgres-values.yaml` | Use only the database settings when adapting the workspace example. |
@@ -64,6 +65,24 @@ Set `storage.backend` to `postgres` and `storage.postgres.existingSecret` to the
 Run the one-time initialization Job for a fresh schema. It needs permission to create tables. Runtime needs permission to read and update the records. Keep both tables in the same schema and use the same logical database for every connection. Use a direct connection or session pooling because initialization uses a session-level advisory lock. Transaction pooling is unsupported.
 
 The driver checks the schema and encryption key at startup. Restore the complete store with its original key if validation fails. There is no automatic migration from SQLite.
+
+## Vault inject (provider refresh)
+
+`vaultInject.enabled` lets a tenant mapping entry name one or more Gateway provider
+credentials (`mapping[].inject`: provider name and credential key). The mapping's
+existing rotation loop reads the Vault field; when the value changes (and once on
+first observation after onboarding or restart), Bridge calls Gateway
+`UpdateProvider` with only the entry's derived `hcv:<mount>/data/<logical>#<key>`
+reference over the client-mTLS Gateway connection, after dropping that reference
+from the workspace's read cache. Gateway re-stores the reference through the
+credential driver, advances the provider revision and re-delivers the credential
+to attached sandboxes; with `stable_placeholder: true` the sandbox placeholder is
+unchanged and the next resolution reads the new Vault value. No resolved value is
+sent to Gateway. A failed push is retried on the next mapping rotation tick.
+Targets require the Gateway client configuration (`gateway.*`) and
+`reader.backend: vault`; the tenant namespace is the workspace. The
+[step-by-step walkthrough](use-case-vault-inject.md) provisions a test tenant and
+verifies the flow by hand.
 
 ## Bridge-managed `private_key_jwt` profiles
 

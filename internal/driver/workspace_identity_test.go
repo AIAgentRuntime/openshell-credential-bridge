@@ -255,7 +255,15 @@ func TestSeparateCachesPerWorkspace(t *testing.T) {
 func TestBrokerUsesRequestIdentityWithoutPrefixes(t *testing.T) {
 	a := &identityResolver{allowed: "finance/prod/payroll", value: "first"}
 	b := &identityResolver{allowed: "other/redis", value: "second"}
-	d := identityDriver(t, map[string]Resolver{"a": a, "b": b})
+	d := identityDriver(t, func(ws string) Resolver {
+		switch ws {
+		case "a":
+			return a
+		case "b":
+			return b
+		}
+		return nil
+	})
 	d.options.AllowedPrefixes = nil
 	d.options.AuthorizeField = func(string, backend.Reference) bool { return true }
 	d.options.WorkspacePrefixes = func(string) ([]backend.Prefix, bool) {

@@ -28,6 +28,20 @@ server:
 cache:
   ttl: 60s
   maxEntries: 256
+# Optional vault inject: push mapped Vault value changes into Gateway provider
+# credentials. Targets are optional `inject` lists on tenant mapping entries
+# (PUT /api/v1/tenants); it uses the gateway.* client mTLS settings and
+# requires reader.backend: vault. See docs/use-case-vault-inject.md.
+# vaultInject:
+#   enabled: true
+# gateway:
+#   target: https://openshell-gateway.example.com:443
+#   # The Helm chart renders these paths from gatewayClient.existingSecret.
+#   caFile: /run/secrets/gateway/ca.crt
+#   clientCertFile: /run/secrets/gateway/tls.crt
+#   clientKeyFile: /run/secrets/gateway/tls.key
+#   serverName: openshell-gateway
+#   timeout: 5s
 # Optional OAuth exchange uses ProviderProfile annotations. See docs/advanced.md.
 storage:
   backend: sqlite

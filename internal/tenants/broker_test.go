@@ -145,7 +145,7 @@ func TestBrokerLateRefreshAfterDelete(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})
-	go func() { defer close(done); m.refreshOnce(ctx, tenant, b, tenant.Mapping[0]) }()
+	go func() { defer close(done); m.refreshOnce(ctx, tenant, b, tenant.Mapping[0], map[Inject]string{}) }()
 	<-b.started
 	cancel()
 	if err := m.Remove(t.Context(), "a"); err != nil {

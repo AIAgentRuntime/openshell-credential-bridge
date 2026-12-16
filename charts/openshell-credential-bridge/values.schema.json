@@ -1,6 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
+  "additionalProperties": false,
   "required": ["vault", "storage"],
   "allOf": [
     {
@@ -51,6 +52,21 @@
       }
     },
     {
+      "if": {
+        "required": ["vaultInject"],
+        "properties": { "vaultInject": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } }
+      },
+      "then": {
+        "properties": {
+          "gatewayClient": {
+            "required": ["existingSecret"],
+            "properties": { "existingSecret": { "type": "string", "minLength": 1 } }
+          },
+          "gateway": { "required": ["fsGroup"] }
+        }
+      }
+    },
+    {
       "if": { "required": ["broker"], "properties": { "broker": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } } },
       "then": {
         "properties": {
@@ -70,6 +86,8 @@
     }
   ],
   "properties": {
+    "nameOverride": { "type": "string" },
+    "fullnameOverride": { "type": "string" },
     "broker": {
       "type": "object",
       "additionalProperties": false,
@@ -224,6 +242,13 @@
         "gatewayCredentialDriver": { "type": "string" },
         "gatewayCredentialRuntime": { "type": "boolean" },
         "providerPollInterval": { "type": "string" }
+      }
+    },
+    "vaultInject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" }
       }
     },
     "cache": {

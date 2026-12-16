@@ -6,6 +6,7 @@ Give OpenShell the **location** of a password in HashiCorp Vault. When an applic
 | --- | --- |
 | See it working on the existing lab cluster | [Run four checks on 190](docs/policy-lab.md) |
 | Use a Vault field in my application | [Set one provider credential](docs/workspace-broker.md) |
+| Keep running sandboxes current when Vault rotates | [Push Vault changes to provider credentials](docs/use-case-vault-inject.md) |
 | Install OCB alongside OpenShell Gateway | [Follow the Helm guide](charts/openshell-credential-bridge/README.md) |
 | Find out which names to put in the configuration | [Send this checklist to the Vault team](docs/enterprise-hcv-tenancy.md) |
 | Fix a failed read | [Check the deployment](docs/gateway-install-verification.md) |

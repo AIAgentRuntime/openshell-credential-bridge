@@ -18,5 +18,6 @@ New here? Start with the [one-minute overview](../README.md). These guides use O
 These topics are independent of the first installation.
 
 - [Optional field registration](tenant-api-testing.md) applies only to installations that enable the management API.
+- [Vault inject](use-case-vault-inject.md) pushes mapped value changes into Gateway provider credentials for registration-based installations.
 - [Other credential sources and storage options](advanced.md) covers static Vault access, mounted files, PostgreSQL and token exchange.
 - [Contributing](../CONTRIBUTING.md), [security reporting](../SECURITY.md), [release process](releasing.md) and [version history](../CHANGELOG.md).
