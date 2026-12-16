@@ -1,0 +1,32 @@
+# Field registration mode only. For direct reads, use workspace-policy-values.yaml.
+# Opt-in cross-namespace broker. Requires reader.backend=vault (default) and
+# tenant.admin.existingSecret; vault.auth.roles and privateKeyJWT.enabled must
+# stay off. vault.auth.role is not required in broker mode.
+broker:
+  enabled: true
+  # Audience of the per-workspace Vault Kubernetes login tokens.
+  audience: vault
+  # Workspace name == target Kubernetes namespace (DNS label). sa and role are
+  # both mandatory. Grant the Bridge serviceaccounts/token create for each exact
+  # SA by hand; see examples/broker-rbac.yaml.
+  bindings:
+    team-a:
+      sa: vault-sa
+      role: team-a-reader
+    team-b:
+      sa: vault-sa
+      role: team-b-reader
+  # Optional existing Secret of per-workspace onboarding bearer tokens, keys
+  # named by workspace. Mounts read-only at /etc/ocb-workspaces.
+  existingSecret: bridge-workspace-tokens
+
+vault:
+  address: https://vault.example.com:8200
+
+tenant:
+  admin:
+    existingSecret: bridge-admin-token
+
+storage:
+  encryption:
+    existingSecret: bridge-kek

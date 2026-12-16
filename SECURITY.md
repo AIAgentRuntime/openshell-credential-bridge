@@ -39,4 +39,4 @@ Bridge never writes to Vault and never persists values resolved from Vault.
 
 Protocol compatibility with OpenShell v0.1.11 is not evidence of completed live
 Gateway/Sandbox, Kubernetes, or Vault acceptance testing. Review the deployment
-and isolation limitations in the [README](README.md) before use.
+and isolation limitations in the [architecture guide](docs/design.md#security-boundaries) before use.

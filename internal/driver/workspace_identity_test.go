@@ -251,3 +251,33 @@ func TestSeparateCachesPerWorkspace(t *testing.T) {
 		t.Fatalf("expected one read per workspace cache, got %d", reads)
 	}
 }
+
+func TestBrokerUsesRequestIdentityWithoutPrefixes(t *testing.T) {
+	a := &identityResolver{allowed: "finance/prod/payroll", value: "first"}
+	b := &identityResolver{allowed: "other/redis", value: "second"}
+	d := identityDriver(t, map[string]Resolver{"a": a, "b": b})
+	d.options.AllowedPrefixes = nil
+	d.options.AuthorizeField = func(string, backend.Reference) bool { return true }
+	d.options.WorkspacePrefixes = func(string) ([]backend.Prefix, bool) {
+		t.Fatal("broker inferred a directory from a workspace")
+		return nil, true
+	}
+	for _, ws := range []string{"", "unknown"} {
+		if _, err := d.authorizedReference("hcv:global/kv/data/finance/prod/payroll#password", ws); status.Code(err) != codes.PermissionDenied {
+			t.Fatal("unbound workspace accepted")
+		}
+	}
+	if _, err := d.authorizedReference("hcv:global/kv/data/../db#password", "a"); status.Code(err) != codes.InvalidArgument {
+		t.Fatal("invalid path accepted")
+	}
+	reqA := storeFor(t, d, "a", "A", "hcv:global/kv/data/finance/prod/payroll#password")
+	reqB := storeFor(t, d, "b", "B", "hcv:secret/data/other/redis#password")
+	resp, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{reqA, reqB}})
+	if err != nil || len(resp.Credentials) != 2 || resp.Credentials[0].Value != "first" || resp.Credentials[1].Value != "second" {
+		t.Fatal("request identity routing failed")
+	}
+	cross := storeFor(t, d, "a", "C", "hcv:secret/data/other/redis#password")
+	if _, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{cross}}); status.Code(err) != codes.PermissionDenied || a.calls != 2 || b.calls != 1 {
+		t.Fatal("wrong identity on denied read")
+	}
+}

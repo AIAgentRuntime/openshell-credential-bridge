@@ -24,6 +24,7 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/gateway"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/kubejwt"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/mountedfile"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/privatejwt"
@@ -166,7 +167,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	observer := observe.New(logger)
 	var reader backend.Reader
 	var runReader func(context.Context)
-	configResolvers := make(map[string]driver.Resolver)
+	workspaceResolvers := make(map[string]driver.Resolver)
 	var idMgr *identity.Manager
 	var defaultIdentity *identity.Identity
 	var baseSpec identity.Spec
@@ -178,6 +179,13 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			"log_level", cfg.Server.LogLevel)
 		// The Identity Manager owns every Vault session: config-declared roles
 		// and API-onboarded tenant identities are the same kind of object.
+		var issuer *kubejwt.Client
+		if cfg.Broker.Enabled {
+			issuer, err = kubejwt.New(cfg.Broker.Audience)
+			if err != nil {
+				return fmt.Errorf("broker Kubernetes client: %w", err)
+			}
+		}
 		idMgr = identity.NewManager(func(spec identity.Spec) (*vault.Client, error) {
 			vc := cfg.Vault
 			vc.Address = spec.Address
@@ -188,7 +196,15 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			vc.Timeout = spec.Timeout
 			vc.Retry = spec.Retry
 			var opts []vault.Option
-			if spec.JWT != "" {
+			if issuer != nil {
+				binding, ok := cfg.Broker.Bindings[spec.TokenNamespace]
+				if !ok || binding.SA != spec.ServiceAccount || binding.Role != spec.Role || spec.JWT != "" {
+					return nil, errors.New("unapproved broker identity")
+				}
+				opts = append(opts, vault.WithJWTSource(func(ctx context.Context) (string, error) {
+					return issuer.Token(ctx, spec.TokenNamespace, spec.ServiceAccount)
+				}))
+			} else if spec.JWT != "" {
 				opts = append(opts, vault.WithServiceAccountJWT(spec.JWT))
 			}
 			return vault.New(vc, opts...)
@@ -198,6 +214,11 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			Address: cfg.Vault.Address, Namespace: cfg.Vault.Namespace,
 			CAFile: cfg.Vault.TLS.CAFile, Mount: cfg.Vault.Auth.Mount,
 			Timeout: cfg.Vault.Timeout, Retry: cfg.Vault.Retry,
+		}
+		if cfg.Broker.Enabled {
+			// Broker mode never logs in as the Gateway, even for unknown workspaces.
+			reader = denyReader{}
+			break
 		}
 		defaultIdentity, err = idMgr.Ensure(ctx, withRole(baseSpec, "default", cfg.Vault.Auth.Role))
 		if err != nil {
@@ -229,7 +250,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			if !ok {
 				return fmt.Errorf("workspace %s references unknown role %s", workspace, role)
 			}
-			configResolvers[workspace] = roleIdentity.Resolver()
+			workspaceResolvers[workspace] = roleIdentity.Resolver()
 			logger.Info("workspace vault identity configured", "workspace", workspace, "role", role)
 		}
 	case "files":
@@ -247,71 +268,18 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	default:
 		return errors.New("unsupported credential reader backend")
 	}
-	resolver, err := cache.New(reader, cfg.Vault.Namespace, cacheOptions)
-	if err != nil {
-		return err
-	}
-	resolver.SetObserver(observer)
 	var tenantMgr *tenants.Manager
+	var authorizeField func(string, backend.Reference) bool
 	if cfg.Reader.Backend == "vault" {
 		tenantMgr = tenants.New(store, idEnsurer{idMgr}, baseSpec)
 		tenantMgr.SetSealer(codec)
-	}
-	var workspacePrefixes func(string) ([]backend.Prefix, bool)
-	if tenantMgr != nil {
-		workspacePrefixes = tenantMgr.WorkspacePrefixes
-	}
-	// Each workspace resolves under its own Vault identity: a role declared in
-	// config, or — once onboarded through the tenant API — the tenant's own
-	// identity and Vault policy. The tenant wins, and the lookup happens per
-	// call, so onboarding or removing a tenant needs no driver restart.
-	workspaceResolver := func(workspace string) driver.Resolver {
-		if tenantMgr == nil {
-			return configResolvers[workspace]
-		}
-		r, onboarded := tenantMgr.ResolverFor(workspace, configResolvers[workspace])
-		if r != nil {
-			if selected, ok := r.(driver.Resolver); ok {
-				return selected
+		if cfg.Broker.Enabled {
+			tenantMgr.EnableBroker(cfg.Broker)
+			authorizeField = tenantMgr.Allows
+			for ns := range cfg.Broker.Bindings {
+				workspaceResolvers[ns] = tenants.WorkspaceResolver{Manager: tenantMgr, Workspace: ns}
 			}
-		}
-		if onboarded {
-			return denyResolver{}
-		}
-		return nil // non-onboarded workspace uses the driver's default resolver
-	}
-	var gatewayClient *gateway.Client
-	if cfg.PrivateKeyJWT.Enabled || cfg.VaultInject.Enabled {
-		gatewayClient, err = gateway.Dial(ctx, gateway.Config{
-			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
-			ClientCertFile: cfg.Gateway.ClientCertFile, ClientKeyFile: cfg.Gateway.ClientKeyFile,
-			ServerName: cfg.Gateway.ServerName, Timeout: cfg.Gateway.Timeout,
-		})
-		if err != nil {
-			return fmt.Errorf("gateway client setup failed: %w", err)
-		}
-		defer func() { _ = gatewayClient.Close() }()
-	}
-	if tenantMgr != nil {
-		if cfg.VaultInject.Enabled {
-			tenantMgr.SetInjector(func(ctx context.Context, req tenants.InjectRequest) error {
-				ref, err := hcv.ParseReference(req.Reference)
-				if err != nil {
-					logger.Warn("vault inject reference invalid", "workspace", req.Workspace, "provider", req.Provider, "credential", req.Credential)
-					return err
-				}
-				if selected := workspaceResolver(req.Workspace); selected != nil {
-					selected.Forget(ref)
-				} else {
-					resolver.Forget(ref)
-				}
-				if err := gatewayClient.PushCredentialReference(ctx, req.Workspace, req.Provider, req.Credential, req.Reference); err != nil {
-					logger.Warn("vault inject update failed", "workspace", req.Workspace, "provider", req.Provider, "credential", req.Credential, "reason", err.Error())
-					return err
-				}
-				logger.Info("vault inject provider updated", "workspace", req.Workspace, "provider", req.Provider, "credential", req.Credential)
-				return nil
-			})
+			defer tenantMgr.CloseBroker()
 		}
 		if err := tenantMgr.Start(ctx); err != nil {
 			return fmt.Errorf("tenant mappings: %w", err)
@@ -346,6 +314,11 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			logger.Info("tenant management API listening", "address", cfg.Server.AdminAddress)
 		}
 	}
+	resolver, err := cache.New(reader, cfg.Vault.Namespace, cacheOptions)
+	if err != nil {
+		return err
+	}
+	resolver.SetObserver(observer)
 	if cfg.Server.MetricsAddress != "" {
 		listener, err := net.Listen("tcp", cfg.Server.MetricsAddress)
 		if err != nil {
@@ -368,24 +341,38 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			}
 		}()
 	}
+	var workspacePrefixes func(string) ([]backend.Prefix, bool)
+	if tenantMgr != nil && !cfg.Broker.Enabled {
+		workspacePrefixes = tenantMgr.WorkspacePrefixes
+	}
 	memoryTokens := tokenregistry.New()
 	service := driver.New(resolver, store, codec, driver.Options{
 		Logger:            logger,
 		AllowedPrefixes:   cfg.Vault.AllowedPrefixes,
 		AllowManaged:      cfg.Storage.AllowManaged,
-		Resolvers:         workspaceResolver,
+		Resolvers:         workspaceResolvers,
 		WorkspacePrefixes: workspacePrefixes,
+		AuthorizeField:    authorizeField,
 		MemoryTokens:      memoryTokens,
 	})
 
 	var privateController *privatejwt.Controller
 	if cfg.PrivateKeyJWT.Enabled {
+		client, err := gateway.Dial(ctx, gateway.Config{
+			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
+			ClientCertFile: cfg.Gateway.ClientCertFile, ClientKeyFile: cfg.Gateway.ClientKeyFile,
+			ServerName: cfg.Gateway.ServerName, Timeout: cfg.Gateway.Timeout,
+		})
+		if err != nil {
+			return fmt.Errorf("private_key_jwt Gateway setup failed: %w", err)
+		}
+		defer func() { _ = client.Close() }()
 		fileReferences := make(map[backend.Reference]struct{}, len(cfg.Reader.Files.Mappings))
 		for _, mapping := range cfg.Reader.Files.Mappings {
 			fileReferences[backend.Reference{Mount: mapping.Mount, Path: mapping.Path, Key: mapping.Key}] = struct{}{}
 		}
-		privateController, err = privatejwt.NewControllerWithGateway(gatewayClient, cfg.PrivateKeyJWT.ProviderPollInterval,
-			privateJWTReader{defaultResolver: resolver, resolvers: workspaceResolver,
+		privateController, err = privatejwt.NewControllerWithGateway(client, cfg.PrivateKeyJWT.ProviderPollInterval,
+			privateJWTReader{defaultResolver: resolver, resolvers: workspaceResolvers,
 				allowedPrefixes: cfg.Vault.AllowedPrefixes, workspacePrefixes: workspacePrefixes,
 				fileReferences: fileReferences}, cfg.Reader.Backend, logger, observer, memoryTokens)
 		if err != nil {
@@ -412,19 +399,9 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	})
 }
 
-// denyResolver fails closed for an onboarded workspace whose tenant identity is
-// unavailable, so it never inherits a config-declared or default Vault role.
-type denyResolver struct{}
-
-func (denyResolver) Resolve(context.Context, []backend.Reference) ([]string, error) {
-	return nil, fmt.Errorf("%w: tenant identity unavailable", backend.ErrForbidden)
-}
-
-func (denyResolver) Forget(backend.Reference) {}
-
 type privateJWTReader struct {
 	defaultResolver   driver.Resolver
-	resolvers         func(string) driver.Resolver
+	resolvers         map[string]driver.Resolver
 	allowedPrefixes   []backend.Prefix
 	workspacePrefixes func(string) ([]backend.Prefix, bool)
 	fileReferences    map[backend.Reference]struct{}
@@ -449,7 +426,7 @@ func (r privateJWTReader) Read(ctx context.Context, workspace, sourceMode, locat
 		return "", err
 	}
 	resolver := r.defaultResolver
-	if selected := r.resolvers(workspace); selected != nil {
+	if selected := r.resolvers[workspace]; selected != nil {
 		resolver = selected
 	}
 	if resolver == nil {
@@ -489,4 +466,10 @@ func caSource(file string) string {
 		return "system_and_custom"
 	}
 	return "system"
+}
+
+type denyReader struct{}
+
+func (denyReader) Read(context.Context, string, string) (map[string]any, error) {
+	return nil, backend.ErrForbidden
 }

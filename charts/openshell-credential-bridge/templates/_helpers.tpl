@@ -66,6 +66,47 @@ never renders), so its name carries the change.
 {{- define "bridge.config" -}}
 {{- $readerBackend := include "bridge.readerBackend" . -}}
 {{- $storageBackend := include "bridge.storageBackend" . -}}
+{{- $broker := .Values.broker | default dict -}}
+{{- $brokerEnabled := $broker.enabled | default false -}}
+{{- $bindings := $broker.bindings | default dict }}
+{{- $policyOnly := not (empty .Values.tenant.workspaces) }}
+{{- if $policyOnly }}
+{{- if or (not $brokerEnabled) $bindings .Values.tenant.admin.existingSecret $broker.existingSecret }}
+{{- fail "tenant.workspaces requires broker.enabled without broker.bindings or management tokens" }}
+{{- end }}
+{{- range .Values.tenant.workspaces }}
+{{- if hasKey $bindings .workspace }}{{ fail "duplicate tenant workspace" }}{{ end }}
+{{- $_ := set $bindings .workspace (dict "sa" .sa "role" .role) }}
+{{- end }}
+{{- end }}
+{{- if $brokerEnabled }}
+{{- if and (not $policyOnly) (not .Values.tenant.admin.existingSecret) }}
+{{- fail "tenant.admin.existingSecret is required when broker.enabled is true" }}
+{{- end }}
+{{- if ne $readerBackend "vault" }}
+{{- fail "broker.enabled requires reader.backend=vault" }}
+{{- end }}
+{{- if .Values.vault.auth.roles }}
+{{- fail "vault.auth.roles must be empty when broker.enabled is true" }}
+{{- end }}
+{{- if .Values.privateKeyJWT.enabled }}
+{{- fail "privateKeyJWT.enabled must be false when broker.enabled is true" }}
+{{- end }}
+{{- if or (not $bindings) (gt (len $bindings) 256) }}
+{{- fail "broker.enabled requires 1-256 approved bindings" }}
+{{- end }}
+{{- range $workspace, $binding := $bindings }}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $workspace)) (gt (len $workspace) 63) }}
+{{- fail (printf "broker.bindings key %q must be a DNS label (workspace and target namespace)" $workspace) }}
+{{- end }}
+{{- if not $binding.sa }}
+{{- fail (printf "broker.bindings.%s.sa is required" $workspace) }}
+{{- end }}
+{{- if not $binding.role }}
+{{- fail (printf "broker.bindings.%s.role is required" $workspace) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if eq $readerBackend "files" }}
 reader:
   backend: files
@@ -76,8 +117,10 @@ reader:
       {{- toYaml .Values.reader.files.mappings | nindent 6 }}
 {{- end }}
 vault:
+  {{- if not $brokerEnabled }}
   allowedPrefixes:
     {{- toYaml .Values.vault.allowedPrefixes | nindent 4 }}
+  {{- end }}
   {{- with .Values.vault.writeAllowedPrefixes }}
   writeAllowedPrefixes:
     {{- toYaml . | nindent 4 }}
@@ -88,14 +131,18 @@ vault:
   auth:
     method: kubernetes
     mount: {{ .Values.vault.auth.mount | quote }}
+    {{- if $brokerEnabled }}
+    # Broker mode mints per-workspace tokens; no single Gateway role logs in.
+    role: {{ .Values.vault.auth.role | default "broker-disabled-default" | quote }}
+    {{- else }}
     role: {{ required "vault.auth.role is required for reader.backend=vault" .Values.vault.auth.role | quote }}
-    # The Gateway token: every workspace the Identity Manager has not onboarded
-    # authenticates with it under vault.auth.role.
+    {{- end }}
+    # Only static mode reads a projected Gateway JWT for Vault login.
     jwtPath: /var/run/secrets/credential-bridge/token
     {{- with .Values.vault.auth.roles }}
     roles:
       {{- range $workspace, $role := . }}
-      {{ $workspace }}: {{ $role | quote }}
+      {{ $workspace | quote }}: {{ $role | quote }}
       {{- end }}
     {{- end }}
   {{- if include "bridge.caConfigMapName" . }}
@@ -110,6 +157,22 @@ vault:
     multiplier: {{ .Values.vault.retry.multiplier }}
     jitter: {{ .Values.vault.retry.jitter }}
   {{- end }}
+{{- if $brokerEnabled }}
+broker:
+  enabled: true
+  policyOnly: {{ $policyOnly }}
+  audience: {{ $broker.audience | default "vault" | quote }}
+  bindings:
+    {{- range $workspace, $binding := $bindings }}
+    {{ $workspace | quote }}:
+      sa: {{ $binding.sa | quote }}
+      role: {{ $binding.role | quote }}
+    {{- end }}
+
+  {{- if $broker.existingSecret }}
+  tokenDirectory: /etc/ocb-workspaces
+  {{- end }}
+{{- end }}
 server:
   logLevel: {{ .Values.driver.logLevel | quote }}
   socketPath: /run/openshell/credential-bridge.sock

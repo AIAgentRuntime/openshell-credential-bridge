@@ -37,15 +37,16 @@ var (
 // are per identity, not process-wide: two tenants in different Vault
 // Enterprise namespaces or clusters are simply two Specs.
 type Spec struct {
-	ID        string // stable, e.g. "default", "role:tenant-a", "ns:t-50933-rt-1"
-	Address   string
-	Namespace string // Vault Enterprise namespace; empty = default
-	CAFile    string // empty = system roots
-	Mount     string // Kubernetes auth mount
-	Role      string
-	JWT       string // foreign service-account JWT; empty = the Bridge's projected token
-	Timeout   time.Duration
-	Retry     config.Retry
+	TokenNamespace, ServiceAccount string // TokenRequest target, never a signed token
+	ID                             string // stable, e.g. "default", "role:tenant-a", "ns:t-50933-rt-1"
+	Address                        string
+	Namespace                      string // Vault Enterprise namespace; empty = default
+	CAFile                         string // empty = system roots
+	Mount                          string // Kubernetes auth mount
+	Role                           string
+	JWT                            string // foreign service-account JWT; empty = the Bridge's projected token
+	Timeout                        time.Duration
+	Retry                          config.Retry
 }
 
 // Factory builds the underlying Vault client for a Spec. Injected for tests.
@@ -143,7 +144,7 @@ func (m *Manager) SetObserver(o *observe.Observer) {
 
 func digest(s Spec) string {
 	h := sha256.New()
-	for _, part := range []string{s.ID, s.Address, s.Namespace, s.CAFile, s.Mount, s.Role, s.JWT} {
+	for _, part := range []string{s.ID, s.Address, s.Namespace, s.CAFile, s.Mount, s.Role, s.JWT, s.TokenNamespace, s.ServiceAccount} {
 		_, _ = h.Write([]byte(part))
 		_, _ = h.Write([]byte{0})
 	}

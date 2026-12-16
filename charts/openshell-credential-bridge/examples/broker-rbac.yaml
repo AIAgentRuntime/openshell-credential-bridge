@@ -1,0 +1,33 @@
+# Manual RBAC for ONE broker target namespace. The chart never creates RBAC;
+# apply this per namespace listed in tenant.workspaces, with the names replaced.
+#
+# The Bridge sidecar runs in the Gateway Pod and uses the Gateway Pod's
+# projected identity (credential-bridge-gateway-api volume) to mint
+# per-workspace tokens in the target namespace. It may only create a
+# TokenRequest for the exact service account listed in the binding, and only
+# through the RoleBinding for the Gateway service account.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ocb-broker
+  namespace: team-a # target namespace; must match the workspace name
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    # Exact SA from the workspace entry, nothing else.
+    resourceNames: ["vault-sa"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ocb-broker
+  namespace: team-a
+subjects:
+  - kind: ServiceAccount
+    name: openshell # Gateway workload ServiceAccount
+    namespace: openshell # namespace of the Gateway Pod
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ocb-broker

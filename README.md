@@ -1,80 +1,50 @@
 # OpenShell Credential Bridge
 
-[![CI](https://github.com/AIAgentRuntime/openshell-credential-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/AIAgentRuntime/openshell-credential-bridge/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+Give OpenShell the **location** of a password in HashiCorp Vault. When an application needs it, OpenShell Gateway asks the Bridge (OCB) to read it using the workspace's identity.
 
-**[English](README.en.md)** · **[中文](README.zh-CN.md)**
-
-The OpenShell Credential Bridge is an external credential driver for
-[OpenShell v0.1.11](https://github.com/ai-openshell/openshell/tree/v0.1.11). The Gateway loads
-one driver, `credential-bridge`, over a Unix socket in its Pod. Vault values are fetched on
-demand and kept only in a bounded in-memory cache — they never enter the Gateway database.
-
-## Read this first
-
-The install has four failure modes that are not visible from the chart's values, and each one
-costs an afternoon: **Helm 4** cannot run the chart's post-renderer (use Helm 3), the **KEK**
-must be exactly 32 *raw* bytes in a Secret (not hex, not base64, no trailing newline), the
-patched Pod needs **`fsGroup: 65532`** or the sidecar cannot read that Secret, and the Gateway
-must be told to reach the driver **by socket** — naming the driver is not enough. All four are
-covered in
-[Prerequisites](README.en.md#prerequisites) and
-[Install on Kubernetes](README.en.md#install-on-kubernetes).
-
-## Where to go
-
-| I want to… | |
+| I want to… | Start here |
 | --- | --- |
-| Install it into a Gateway, from zero | [Install on Kubernetes](README.en.md#install-on-kubernetes) · [中文安装步骤](README.zh-CN.md#在-kubernetes-上安装) |
-| Check whether I have everything | [Prerequisites](README.en.md#prerequisites) · [中文安装前提](README.zh-CN.md#安装前提) |
-| Try it locally, no cluster | [Local development](README.en.md#local-development) · [中文本地开发](README.zh-CN.md#本地开发) |
-| Use it: `hcv:` references, memory backend, tenant API | [Usage](README.en.md#usage) · [中文用法](README.zh-CN.md#用法) |
-| Use Bridge-managed `private_key_jwt` | [Bridge-managed private_key_jwt](README.en.md#bridge-managed-private_key_jwt) · [中文](README.zh-CN.md#bridge-managed-private_key_jwt) |
-| Understand the three credential flows | [The three credential flows](README.en.md#the-three-credential-flows) · [中文三条凭证链路](README.zh-CN.md#三条凭证链路) |
-| Look up one setting | [Configuration reference](README.en.md#configuration-reference) · [中文配置参考](README.zh-CN.md#配置参考) |
-| Recover from a broken install | [Troubleshooting](README.en.md#troubleshooting) · [中文故障排查](README.zh-CN.md#故障排查) |
-| Read the chart's own values table | [Helm chart guide](charts/openshell-credential-bridge/README.md) |
-| See a real install, verified on a live cluster | [Cluster procedure and verification](docs/gateway-install-verification.md) |
-| Test the tenant management API locally | [Tenant API testing](docs/tenant-api-testing.md) |
+| See it working on the existing lab cluster | [Run four checks on 190](docs/policy-lab.md) |
+| Use a Vault field in my application | [Set one provider credential](docs/workspace-broker.md) |
+| Install OCB alongside OpenShell Gateway | [Follow the Helm guide](charts/openshell-credential-bridge/README.md) |
+| Find out which names to put in the configuration | [Send this checklist to the Vault team](docs/enterprise-hcv-tenancy.md) |
+| Fix a failed read | [Check the deployment](docs/gateway-install-verification.md) |
 
-## At a glance
+## What does a user enter?
 
-```sh
-chart=charts/openshell-credential-bridge
+Suppose the Vault team gives you a document at `/v1/secret/data/finance/prod/mysql` with a field called `password`. If your provider expects `DB_PASSWORD`, configure this credential in OpenShell.
 
-# 1. install the Bridge, and bootstrap an empty database once
-helm upgrade --install bridge "$chart" -n openshell -f bridge-values.yaml \
-  --set storage.initialize=true --wait --wait-for-jobs
-helm upgrade bridge "$chart" -n openshell -f bridge-values.yaml \
-  --set storage.initialize=false
-
-# 2. install the Gateway through the post-renderer, so the release owns the sidecar
-helm upgrade --install openshell oci://quay.io/ai-openshell/charts/openshell \
-  --version 0.1.11 -n openshell \
-  -f "$chart/examples/openshell-values.yaml" \
-  --post-renderer "$chart/post-renderer/inject-sidecar.sh" \
-  --post-renderer-args bridge --post-renderer-args "$chart" \
-  --post-renderer-args=-f --post-renderer-args=bridge-values.yaml
-
-# 3. verify
-kubectl -n openshell get pod <gateway-pod>   # 2/2 Ready, both containers
+```text
+DB_PASSWORD=hcv:secret/data/finance/prod/mysql#password
 ```
 
-Then submit credentials as references, never as values:
+The document path can follow your company's existing naming scheme. The workspace name never needs to appear in that path.
 
-```sh
-openshell provider create --name ado-user1 --type azure-devops \
-  --credential 'ADO_ACCESS_TOKEN=hcv:secret/data/tenant-a/ado/user1#pat'
+## What does the platform team configure?
+
+Enable the broker and give it one identity per workspace. This is the identity section of the [Helm values file](charts/openshell-credential-bridge/examples/workspace-policy-values.yaml).
+
+```yaml
+broker:
+  enabled: true
+  audience: vault
+tenant:
+  workspaces:
+    - workspace: t-00000-os-1-rt
+      sa: vault-sa
+      role: runtime-one-reader
 ```
 
-## Images
+Gateway sends the authenticated workspace with the request. The Bridge asks Kubernetes for a temporary token for that workspace's service account, signs in to Vault with the selected role and reads the requested document. Vault policy decides which documents the role can read. Unknown workspaces are denied.
 
-Published to `docker.io/laiks/openshell-credential-bridge` for `linux/amd64` and `linux/arm64`.
-Prefer a digest or `:sha-<commit>` over `:main`, which moves. See
-[Releasing](docs/releasing.md).
+**No separate OCB configuration file or registration request is needed from users.** Helm generates the driver configuration. Users never provide a Kubernetes token, Vault token or path list.
 
-## Contribute
+## What survives a restart?
 
-See [Contributing](CONTRIBUTING.md), [Changelog](CHANGELOG.md),
-[Code of Conduct](CODE_OF_CONDUCT.md), and [Design](docs/design.md). Licensed under
-[Apache-2.0](LICENSE); see [NOTICE](NOTICE) for upstream attribution.
+- Temporary tokens and the returned Vault values stay in memory in OCB. Every provider read goes back to Vault.
+- The workspace list comes from Helm. The running Bridge loads it into memory at startup.
+- The default Helm installation keeps credential references on a persistent volume so existing providers work after a restart. Keep the volume and its encryption key together when planning backups.
+
+The [architecture guide](docs/design.md) explains these boundaries. See the [documentation index](docs/README.md) for testing, optional integrations and developer guides.
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Apache 2.0 license](LICENSE) · [Attribution](NOTICE)

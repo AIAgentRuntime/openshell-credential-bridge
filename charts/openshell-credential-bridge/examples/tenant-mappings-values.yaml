@@ -1,8 +1,7 @@
-# Enable the tenant management API. Tenants are onboarded and persisted
-# through PUT /api/v1/tenants; the chart does not pre-seed them from values.
-# A tenant's own service-account JWT is supplied through that API's `token`
-# field; without one the tenant authenticates with the Gateway token under
-# its `role`, so the Vault role must bind that service account.
+# Alternative mode only. For tenant.workspaces, use workspace-policy-values.yaml.
+# Enable the management API for PUT /api/v1/tenants.
+# Static roles below apply to Gateway resolution. They do not create API
+# mappings. All roles must bind the Gateway SA when using its projected JWT.
 vault:
   address: https://vault.example.com:8200
   allowedPrefixes:
@@ -11,6 +10,9 @@ vault:
   auth:
     role: openshell-unmapped
     jwtAudience: vault
+    roles:
+      tenant-a: tenant-a-openshell
+      tenant-b: tenant-b-openshell
 
 tenant:
   # The management API stays off unless a token Secret is named: the driver

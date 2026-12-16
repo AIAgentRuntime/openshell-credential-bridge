@@ -38,7 +38,14 @@ func WithServiceAccountJWT(jwt string) Option {
 	return func(c *Client) { c.jwt = strings.TrimSpace(jwt) }
 }
 
+// WithJWTSource requests a fresh workload identity on each Kubernetes login.
+// A failed request must never fall back to the local Gateway identity.
+func WithJWTSource(source func(context.Context) (string, error)) Option {
+	return func(c *Client) { c.jwtSource = source }
+}
+
 type Client struct {
+	jwtSource     func(context.Context) (string, error)
 	jwt           string // runtime-delivered SA JWT; empty = projected file
 	cfg           config.Vault
 	http          *http.Client
@@ -296,7 +303,12 @@ func (c *Client) login(ctx context.Context) (*tokenState, error) {
 	// Recreate the auth method on every login: projected SA JWTs rotate and
 	// the SDK's auth object snapshots the file contents during construction.
 	jwt := c.jwt
-	if jwt == "" {
+	if c.jwtSource != nil {
+		jwt, err = c.jwtSource(ctx)
+		if err != nil || strings.TrimSpace(jwt) == "" {
+			return nil, &diagnosticError{cause: backend.ErrUnauthenticated, operation: "auth", reason: "token_request_failed"}
+		}
+	} else if jwt == "" {
 		rawJWT, err := os.ReadFile(c.cfg.Auth.JWTPath)
 		if err != nil {
 			return nil, &diagnosticError{cause: backend.ErrUnauthenticated, operation: "auth", reason: diagnosticReason(err)}
@@ -340,7 +352,11 @@ func (c *Client) tokenState(secret *api.Secret, previousToken string) (*tokenSta
 	ttl := time.Duration(secret.Auth.LeaseDuration) * time.Second
 	state := &tokenState{sdk: sdk, expires: now.Add(ttl), renewable: secret.Auth.Renewable, invalidated: &atomic.Bool{}}
 	state.renewAt = state.expires
-	if state.renewable {
+	if c.jwtSource != nil {
+		// Recheck delegated RBAC periodically even when Vault allows perpetual renewals.
+		state.renewable = false
+		state.renewAt = now.Add(min(ttl-ttl/3, 10*time.Minute))
+	} else if state.renewable {
 		state.renewAt = now.Add(ttl - ttl/3)
 	}
 	return state, nil

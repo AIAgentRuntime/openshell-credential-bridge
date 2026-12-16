@@ -8,7 +8,8 @@ not an announcement of a published release.
 
 ### Added
 
-- Optional `vaultInject` flow: tenant mapping entries can list Gateway provider credentials to refresh when the mapped Vault value changes; Bridge re-submits the entry's `hcv:` reference through the Gateway provider API over client mTLS and retries failed pushes on the next rotation.
+- Workspace-based Vault broker with delegated Kubernetes login, read-only document access and a [Helm setup guide](charts/openshell-credential-bridge/README.md). In this mode Vault policy controls document access and the management listener stays disabled.
+
 - Per-credential `insecure_skip_verify` annotation for private_key_jwt token-endpoint HTTP clients only. Default `false`; invalid booleans are rejected. Gateway mTLS and Vault TLS are unchanged.
 - Optional mounted-file credential Reader with CSI and Vault Agent examples, preserving the existing `hcv:` reference contract.
 - Optional PostgreSQL ObjectStore backend with explicit initialization and Secret-file DSN configuration; SQLite remains the default and no data migration is performed.

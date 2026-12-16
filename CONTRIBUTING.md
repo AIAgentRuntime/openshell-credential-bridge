@@ -45,13 +45,14 @@ make test
 make test-integration
 make security
 make chart-check
+make broker-check
 ```
 
 `make test-integration` uses a local HTTP Vault fixture with real Unix-socket/gRPC
 transport. It does not require production Vault credentials and does not establish
 compatibility with a live Vault, Kubernetes, or OpenShell Gateway deployment.
-See the [README](README.md) for configuration, protocol regeneration, and live
-acceptance requirements. Protocol changes must account for OpenShell v0.1.11 and
+See the [Helm guide](charts/openshell-credential-bridge/README.md) and [live acceptance tests](docs/broker-acceptance.md).
+To regenerate the Go bindings, install `protoc`, `protoc-gen-go` and `protoc-gen-go-grpc`, then run `make generate`. See [protocol provenance](proto/UPSTREAM). Protocol changes must account for OpenShell v0.1.11 and
 preserve upstream provenance and copyright notices.
 
 ## Scope and review

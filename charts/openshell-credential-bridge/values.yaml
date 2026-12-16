@@ -28,7 +28,7 @@ vault:
   # here; files mode additionally requires exact private-key file mappings.
   # "" or "*" allows every path on that exact mount; trailing "/" allows a
   # directory; otherwise matches an exact path. Partial globs are unsupported.
-  # Quote "" and "*" in YAML. No matches by default (empty allowedPrefixes).
+  # Quote "" and "*" in YAML. Only for non-broker mode. Empty denies all static reads.
   allowedPrefixes: []
   # -- Legacy KV v2 write paths. Retained for compatibility; private_key_jwt
   # uses an in-memory token registry and does not write access tokens to Vault.
@@ -36,7 +36,7 @@ vault:
   auth:
     # -- Kubernetes auth mount path.
     mount: kubernetes
-    # -- REQUIRED. Existing Vault Kubernetes auth role.
+    # -- Required for static Vault access. Omit in broker mode.
     role: ""
     # -- Audience configured on the existing Vault role, not the Kubernetes API audience.
     jwtAudience: vault
@@ -91,13 +91,6 @@ gatewayClient:
   serverName: openshell-gateway
   # -- Per-RPC timeout and initial connection timeout.
   timeout: 5s
-
-vaultInject:
-  # -- Push mapped Vault value changes into Gateway provider credentials through
-  # -- the Gateway control API. Requires gatewayClient.existingSecret and
-  # -- gateway.fsGroup. Targets are configured per tenant mapping entry in
-  # -- PUT /api/v1/tenants (mapping[].inject) and refreshed on its rotation.
-  enabled: false
 
 privateKeyJWT:
   # -- Enable Gateway-discovered private_key_jwt refresh. Parameters come from
@@ -172,10 +165,31 @@ gateway:
   # with it (templates/_helpers.tpl, bridge.securityContext).
   fsGroup: null
 
-# Identity Manager: the tenant management API is the only writer of the
-# persisted tenant set. It stays off until tenant.admin.existingSecret names
-# the bearer token Secret; onboard tenants with PUT /api/v1/tenants.
+# Opt-in cross-namespace broker: the Bridge requests workload JWTs for Vault login.
+broker:
+  # -- With the Vault reader, enable this and set tenant.workspaces.
+  # Leave static roles, privateKeyJWT and registration tokens disabled.
+  enabled: false
+  # -- Audience of the per-workspace Vault Kubernetes login tokens.
+  audience: vault
+  # -- Registration mode only. Map a workspace (target namespace) to
+  # {sa, role} bindings. Both sa and role are mandatory per entry. Grant the
+  # Bridge the matching serviceaccounts/token create per target namespace by
+  # hand; see examples/broker-rbac.yaml.
+  bindings: {}
+  # -- Optional existing Secret of per-workspace onboarding bearer tokens,
+  # keyed by workspace name. When set, it mounts read-only at
+  # /etc/ocb-workspaces and the driver config gains broker.tokenDirectory.
+  existingSecret: ""
+
+# For workspace identities, start with examples/workspace-policy-values.yaml.
 tenant:
+  # -- List of {workspace, sa, role}. Uses Vault policies directly, without
+  # a management API, registration tokens, mappings or path prefixes.
+  workspaces: []
+  # Reserved for compatibility. No template reads this field.
+  # Leave empty for workspace identities.
+  mappings: []
   admin:
     # -- Existing Secret holding the bearer token the management API requires.
     # The driver refuses to start with adminAddress set and no token file, and
