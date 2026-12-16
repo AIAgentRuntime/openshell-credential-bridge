@@ -8,6 +8,8 @@ not an announcement of a published release.
 
 ### Added
 
+- `ocbctl`, a standard-library-only CLI for the optional tenant mapping management API, shipped as `/ocbctl` in the runtime image so tenant configuration can be managed inside the container without curl. See the [ocbctl guide](docs/ocbctl.md).
+
 - Workspace-based Vault broker with delegated Kubernetes login, read-only document access and a [Helm setup guide](charts/openshell-credential-bridge/README.md). In this mode Vault policy controls document access and the management listener stays disabled.
 
 - Optional `vaultInject` flow: tenant mapping entries can list Gateway provider credentials to refresh when the mapped Vault value changes; Bridge re-submits the entry's `hcv:` reference through the Gateway provider API over client mTLS and retries failed pushes on the next rotation. See the [vault inject walkthrough](docs/use-case-vault-inject.md).

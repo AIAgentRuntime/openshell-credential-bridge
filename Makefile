@@ -7,22 +7,23 @@ LDFLAGS := -s -w -X $(MODULE)/internal/driver.Version=$(VERSION)
 .PHONY: build check check-openshell-proto lint fmt fmt-check security release-check test test-integration generate chart-check broker-check
 build:
 	CGO_ENABLED=1 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/openshell-credential-bridge ./cmd/driver
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ocbctl ./cmd/ocbctl
 check: check-openshell-proto
-	go vet ./cmd/driver $(PACKAGES)
+	go vet ./cmd/driver ./cmd/ocbctl $(PACKAGES)
 check-openshell-proto:
 	bash scripts/check-openshell-proto.sh
 lint:
-	golangci-lint run ./cmd/driver $(PACKAGES)
+	golangci-lint run ./cmd/driver ./cmd/ocbctl $(PACKAGES)
 fmt:
 	gofmt -w cmd internal tests gen
 fmt-check:
 	@test -z "$$(gofmt -l cmd internal tests gen)" || { gofmt -l cmd internal tests gen; exit 1; }
 security:
-	govulncheck ./cmd/driver $(PACKAGES)
+	govulncheck ./cmd/driver ./cmd/ocbctl $(PACKAGES)
 release-check:
 	bash scripts/check-release.sh
 test:
-	go test -race -count=1 ./cmd/driver $(PACKAGES)
+	go test -race -count=1 ./cmd/driver ./cmd/ocbctl $(PACKAGES)
 test-integration:
 	go test -race -count=1 -tags=integration ./internal/storage/gormstore ./tests
 generate:

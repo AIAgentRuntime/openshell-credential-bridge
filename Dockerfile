@@ -12,7 +12,8 @@ COPY gen/ gen/
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=1 go build -trimpath \
       -ldflags="-s -w -X github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver.Version=${VERSION}" \
-      -o /openshell-credential-bridge ./cmd/driver
+      -o /openshell-credential-bridge ./cmd/driver && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /ocbctl ./cmd/ocbctl
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates \
@@ -27,6 +28,8 @@ LABEL org.opencontainers.image.title="openshell-credential-bridge" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 COPY --from=build /openshell-credential-bridge /openshell-credential-bridge
+# Tenant management CLI for operators; the runtime image has no curl.
+COPY --from=build /ocbctl /ocbctl
 COPY LICENSE NOTICE /licenses/
 USER 65532:65532
 ENTRYPOINT ["/openshell-credential-bridge"]
