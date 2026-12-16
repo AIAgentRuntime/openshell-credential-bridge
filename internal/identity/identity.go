@@ -128,7 +128,6 @@ type Manager struct {
 	live map[string]*Identity // dedup key -> identity
 	byID map[string][]string  // spec ID -> dedup keys
 	max  int
-	now  func() time.Time
 }
 
 // NewManager builds a Manager. Call SetObserver before the first Ensure.
