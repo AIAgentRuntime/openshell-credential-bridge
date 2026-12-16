@@ -362,17 +362,6 @@ func TestResolverForNeverFallsBackToAnotherIdentity(t *testing.T) {
 	}
 }
 
-// plainIdentity has no cached read path, so the driver must keep its default.
-type plainIdentity struct {
-	id string
-	fr *fakeReader
-}
-
-func (p *plainIdentity) ID() string { return p.id }
-func (p *plainIdentity) Read(ctx context.Context, mount, path string) (map[string]any, error) {
-	return p.fr.Read(ctx, mount, path)
-}
-
 // recordingResolver stands in for the tenant persona's cached read path.
 type recordingResolver struct{}
 

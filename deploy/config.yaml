@@ -1,3 +1,4 @@
+# Static mode example only. For the workspace broker, use the Helm guide.
 vault:
   address: https://vault.example.com:8200
   namespace: "" # Enterprise: engineering/team-a
@@ -29,22 +30,10 @@ cache:
   maxEntries: 256
 # Optional vault inject: push mapped Vault value changes into Gateway provider
 # credentials. Targets are optional `inject` lists on tenant mapping entries
-# (PUT /api/v1/tenants); it uses the gateway.* client mTLS settings below and
-# requires reader.backend: vault.
+# (PUT /api/v1/tenants); it uses the gateway.* client mTLS settings and
+# requires reader.backend: vault. See docs/use-case-vault-inject.md.
 # vaultInject:
 #   enabled: true
-#
-# Optional private_key_jwt controller. With enabled: true the Bridge discovers
-# Gateway ProviderProfiles over client mTLS and mints tokens for credentials
-# with native refresh.strategy=external and profile annotation
-# openshell.ai/credential-bridge/v1/credentials.<name>.kind=private_jwt_refresh.
-# Contract fields live in profile annotations, not here. Both credential flags
-# are required when enabled; providerPollInterval defaults to 60s (1s..24h).
-# privateKeyJWT:
-#   enabled: true
-#   gatewayCredentialDriver: credential-bridge
-#   gatewayCredentialRuntime: true
-#   providerPollInterval: 60s
 # gateway:
 #   target: https://openshell-gateway.example.com:443
 #   # The Helm chart renders these paths from gatewayClient.existingSecret.
@@ -53,17 +42,7 @@ cache:
 #   clientKeyFile: /run/secrets/gateway/tls.key
 #   serverName: openshell-gateway
 #   timeout: 5s
-# For source: files, set reader.backend: files and map the private_key_ref
-# input exactly. An access_token_ref mapping is optional fallback configuration;
-# privatejwt does not write the output field and there is no implicit Vault
-# resolver fallback:
-# reader:
-#   backend: files
-#   files:
-#     mountRoots: [/run/credential-sources]
-#     mappings:
-#       - {mount: secret, path: keys/service, key: private_key, file: /run/credential-sources/service-key}
-#       - {mount: secret, path: tokens/service, key: access_token, file: /run/credential-sources/service-token}
+# Optional OAuth exchange uses ProviderProfile annotations. See docs/advanced.md.
 storage:
   backend: sqlite
   allowManaged: true # Legacy managed credentials may coexist with privatejwt.

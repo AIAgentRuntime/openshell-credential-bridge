@@ -1,0 +1,30 @@
+# Alternative mode only. For tenant.workspaces, use workspace-policy-values.yaml.
+# Example only. Replace the Vault connection, roles, audience and storage
+# references with the approved values. Use the same file for the post-renderer.
+gateway:
+  workloadName: t-00000-os-gw-openshell
+  containerName: openshell-gateway
+
+vault:
+  address: https://vault.example.com:8200
+  namespace: org/platform
+  tls:
+    existingConfigMap: enterprise-vault-ca
+    key: ca.crt
+  auth:
+    mount: k8s-221
+    jwtAudience: vault
+    # All three roles bind the Gateway Pod SA in t-00000-os-gw.
+    role: t-00000-unmapped
+    roles:
+      t-00000-os-rt: t-00000-rt-reader
+      t-00000-os-rt2: t-00000-rt2-reader
+  allowedPrefixes:
+    - {mount: secret, prefix: "t-00000-os-rt/"}
+    - {mount: secret, prefix: "t-00000-os-rt2/"}
+
+storage:
+  backend: sqlite
+  existingClaim: bridge-openshell-credential-bridge-data
+  encryption:
+    existingSecret: t-00000-bridge-kek

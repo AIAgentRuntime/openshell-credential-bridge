@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
@@ -50,15 +51,17 @@ func (e Entry) Reference() string {
 }
 
 type Tenant struct {
+	Workspace string  `json:"workspace,omitempty"`
 	Namespace string  `json:"namespace"`
 	SA        string  `json:"sa"`
-	Token     string  `json:"token,omitempty"` // service-account JWT; empty = bridge's own
+	Token     string  `json:"token,omitempty"` // static mode only, forbidden in broker mode
 	Role      string  `json:"role"`            // Vault role; empty = Namespace
 	Mapping   []Entry `json:"mapping"`
 }
 
 // Redacted is the externally visible shape: never returns tokens.
 type Redacted struct {
+	Workspace string  `json:"workspace,omitempty"`
 	Namespace string  `json:"namespace"`
 	SA        string  `json:"sa"`
 	Role      string  `json:"role"`
@@ -192,11 +195,16 @@ type Sealer interface {
 }
 
 type Manager struct {
-	store    storage.ObjectStore
-	ids      Ensurer
-	baseSpec identity.Spec
-	sealer   Sealer
-	injector Injector
+	writeMu       sync.Mutex
+	broker        config.Broker
+	registrations map[string]*registration
+	lifetime      context.Context
+	version       uint64
+	store         storage.ObjectStore
+	ids           Ensurer
+	baseSpec      identity.Spec
+	sealer        Sealer
+	injector      Injector
 
 	mu         sync.RWMutex
 	adminToken string // bearer token for the management API; empty rejects all
@@ -207,7 +215,7 @@ type Manager struct {
 }
 
 func New(store storage.ObjectStore, ids Ensurer, base identity.Spec) *Manager {
-	return &Manager{store: store, ids: ids, baseSpec: base, tenants: map[string]Tenant{}, idsLive: map[string]Identity{}, values: map[string]map[string]any{}}
+	return &Manager{lifetime: context.Background(), store: store, ids: ids, baseSpec: base, tenants: map[string]Tenant{}, idsLive: map[string]Identity{}, values: map[string]map[string]any{}}
 }
 
 // SetSealer installs KEK-backed encryption for the persisted config.
@@ -230,15 +238,24 @@ func (m *Manager) SetAuthToken(token string) {
 
 var sealerOwner = storage.Owner{Workspace: "tenants"}
 
+func (m *Manager) configKey() storage.Key {
+	id := configID
+	if m.broker.Enabled {
+		id = "broker-v1"
+	}
+	return storage.Key{ObjectType: Type, ID: id}
+}
+
 // readConfig loads and (when sealed) decrypts the persisted tenant config.
 func (m *Manager) readConfig(ctx context.Context) ([]Tenant, error) {
-	obj, err := m.store.Get(ctx, storage.Key{ObjectType: Type, ID: configID})
+	obj, err := m.store.Get(ctx, m.configKey())
 	if err != nil {
 		return nil, err
 	}
+	m.version = obj.ResourceVersion
 	body := string(obj.Payload)
 	if m.sealer != nil {
-		opened, err := m.sealer.Open(storage.Key{ObjectType: Type, ID: configID}, sealerOwner, obj.Payload)
+		opened, err := m.sealer.Open(m.configKey(), sealerOwner, obj.Payload)
 		if err != nil {
 			return nil, fmt.Errorf("persisted tenant config cannot be decrypted: %w", err)
 		}
@@ -259,17 +276,48 @@ func (m *Manager) identitySpec(t Tenant) identity.Spec {
 	s.ID = "ns:" + t.Namespace
 	s.Role = t.Role
 	s.JWT = t.Token
+	if m.broker.Enabled {
+		s.TokenNamespace = t.Namespace
+		s.ServiceAccount = t.SA
+	}
 	return s
 }
 
 // Start loads persisted config (if any) and keeps values fresh in memory.
 func (m *Manager) Start(ctx context.Context) error {
+	m.lifetime = ctx
+	if m.broker.PolicyOnly {
+		// Deployment config is authoritative. Never restore registrations
+		// left in storage by a previous mapping-based installation.
+		next := make(map[string]Tenant, len(m.broker.Bindings))
+		for ws, b := range m.broker.Bindings {
+			next[ws] = Tenant{Workspace: ws, Namespace: ws, SA: b.SA, Role: b.Role}
+		}
+		pending, err := m.prepare(ctx, next)
+		if err != nil {
+			return err
+		}
+		m.activate(next, pending)
+		return nil
+	}
 	list, err := m.readConfig(ctx)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil
 		}
 		return err
+	}
+	if m.broker.Enabled {
+		next, err := m.validateList(list)
+		if err != nil {
+			return err
+		}
+		pending, err := m.prepare(ctx, next)
+		if err != nil {
+			return err
+		}
+		m.activate(next, pending)
+		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -287,37 +335,57 @@ func (m *Manager) Start(ctx context.Context) error {
 
 // Replace validates, persists and activates a full tenant set.
 func (m *Manager) Replace(ctx context.Context, list []Tenant) error {
-	for i := range list {
-		if err := validate(&list[i]); err != nil {
-			return fmt.Errorf("tenant %d (%s): %w", i, list[i].Namespace, err)
-		}
-	}
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	return m.replace(ctx, list)
+}
+
+func (m *Manager) validateList(list []Tenant) (map[string]Tenant, error) {
 	m.mu.RLock()
 	hasInjector := m.injector != nil
 	m.mu.RUnlock()
 	byName := map[string]Tenant{}
-	for _, t := range list {
+	for i := range list {
+		t := &list[i]
+		if err := m.validate(t); err != nil {
+			return nil, fmt.Errorf("tenant %d: %w", i, err)
+		}
 		if _, dup := byName[t.Namespace]; dup {
-			return fmt.Errorf("%w: duplicate namespace %q", ErrInvalid, t.Namespace)
+			return nil, fmt.Errorf("%w: duplicate namespace %q", ErrInvalid, t.Namespace)
 		}
 		for _, e := range t.Mapping {
 			if len(e.Inject) != 0 && !hasInjector {
-				return fmt.Errorf("%w: mapping %q uses inject but vaultInject.enabled is false", ErrInvalid, e.Key)
+				return nil, fmt.Errorf("%w: mapping %q uses inject but vaultInject.enabled is false", ErrInvalid, e.Key)
 			}
 		}
-		byName[t.Namespace] = t
+		byName[t.Namespace] = *t
+	}
+	return byName, nil
+}
+
+func (m *Manager) replace(ctx context.Context, list []Tenant) error {
+	if m.broker.PolicyOnly {
+		return errors.New("workspace bindings are deployment managed")
+	}
+	byName, err := m.validateList(list)
+	if err != nil {
+		return err
 	}
 	payload, err := json.Marshal(list)
 	if err != nil {
 		return err
 	}
-	key := storage.Key{ObjectType: Type, ID: configID}
+	key := m.configKey()
 	condition := storage.Condition{MustCreate: true}
-	if _, err := m.store.Get(ctx, key); err == nil {
-		// Replace at the observed version; a concurrent writer conflicts.
-		obj, _ := m.store.Get(ctx, key)
-		rv := obj.ResourceVersion
-		condition = storage.Condition{ExpectedResourceVersion: &rv}
+	if m.broker.Enabled {
+		if m.version > 0 {
+			rv := m.version
+			condition = storage.Condition{ExpectedResourceVersion: &rv}
+		}
+	} else if obj, err := m.store.Get(ctx, key); err == nil {
+		condition = storage.Condition{ExpectedResourceVersion: &obj.ResourceVersion}
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return err
 	}
 	body := payload
 	if m.sealer != nil {
@@ -327,11 +395,24 @@ func (m *Manager) Replace(ctx context.Context, list []Tenant) error {
 		}
 		body = sealed
 	}
+	var pending map[string]*registration
+	if m.broker.Enabled {
+		pending, err = m.prepare(ctx, byName)
+		if err != nil {
+			return err
+		}
+	}
 	if err := m.store.Put(ctx, storage.Write{
 		Object:    storage.Object{Key: key, Payload: body},
 		Condition: condition,
 	}); err != nil {
+		m.discard(pending)
 		return err
+	}
+	if m.broker.Enabled {
+		m.version++
+		m.activate(byName, pending)
+		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -394,14 +475,21 @@ func (m *Manager) spawnRefresh(ctx context.Context, t Tenant, reader Identity, e
 
 func (m *Manager) refreshOnce(ctx context.Context, t Tenant, reader Identity, e Entry, pushed map[Inject]string) {
 	data, err := reader.Read(ctx, e.mount, e.logical)
-	if err != nil {
-		return // keep last good value; the ticker retries
-	}
-	v, ok := data[e.Key]
-	if !ok {
+	if ctx.Err() != nil {
 		return
 	}
+	v, ok := data[e.Key]
 	m.mu.Lock()
+	if err != nil || !ok {
+		// Broker mode fails closed: a field that no longer reads is dropped so
+		// resolution cannot serve a stale secret. Mapping mode keeps the last
+		// good value for the ticker to retry.
+		if m.broker.Enabled {
+			delete(m.values[t.Namespace], e.Key)
+		}
+		m.mu.Unlock()
+		return
+	}
 	if m.values[t.Namespace] == nil {
 		m.values[t.Namespace] = map[string]any{}
 	}
@@ -436,6 +524,21 @@ func injectValue(v any) string {
 
 // Remove deletes one tenant: its config row, identity and cached values.
 func (m *Manager) Remove(ctx context.Context, namespace string) error {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+	if m.broker.Enabled {
+		if _, ok := m.tenants[namespace]; !ok {
+			return storage.ErrNotFound
+		}
+		var kept []Tenant
+		for ns, t := range m.tenants {
+			if ns != namespace {
+				t.Mapping = append([]Entry(nil), t.Mapping...)
+				kept = append(kept, t)
+			}
+		}
+		return m.replace(ctx, kept)
+	}
 	list, err := m.readConfig(ctx)
 	if err != nil {
 		return err
@@ -452,7 +555,7 @@ func (m *Manager) Remove(ctx context.Context, namespace string) error {
 	if !found {
 		return storage.ErrNotFound
 	}
-	return m.Replace(ctx, kept)
+	return m.replace(ctx, kept)
 }
 
 // Redacted lists the configured tenants without tokens.
@@ -461,7 +564,7 @@ func (m *Manager) Redacted() []Redacted {
 	defer m.mu.RUnlock()
 	out := make([]Redacted, 0, len(m.tenants))
 	for _, t := range m.tenants {
-		out = append(out, Redacted{Namespace: t.Namespace, SA: t.SA, Role: t.Role, Mapping: t.Mapping})
+		out = append(out, Redacted{Workspace: t.Workspace, Namespace: t.Namespace, SA: t.SA, Role: t.Role, Mapping: t.Mapping})
 	}
 	return out
 }

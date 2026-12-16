@@ -36,6 +36,7 @@ type Resolver interface {
 }
 
 type Options struct {
+	AuthorizeField  func(string, backend.Reference) bool
 	Logger          *slog.Logger
 	AllowedPrefixes []backend.Prefix
 	AllowManaged    bool

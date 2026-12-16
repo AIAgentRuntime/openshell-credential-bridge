@@ -1,3 +1,4 @@
+# Alternative mode only. For tenant.workspaces, use workspace-policy-values.yaml.
 # One gateway serving several workspaces, each reading Vault as itself.
 #
 # Vault enforces the isolation: each role below carries its own policy, so a

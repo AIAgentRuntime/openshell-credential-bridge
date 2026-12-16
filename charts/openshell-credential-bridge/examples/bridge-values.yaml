@@ -1,3 +1,4 @@
+# Alternative mode only. For tenant.workspaces, use workspace-policy-values.yaml.
 vault:
   address: https://vault.example.com:8200
   namespace: ""            # Vault Enterprise: engineering/team-a

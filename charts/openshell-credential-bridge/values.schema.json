@@ -5,7 +5,11 @@
   "required": ["vault", "storage"],
   "allOf": [
     {
-      "if": { "required": ["reader"], "properties": { "reader": { "required": ["backend"], "properties": { "backend": { "const": "vault" } } } } },
+      "if": {
+        "required": ["reader"],
+        "properties": { "reader": { "required": ["backend"], "properties": { "backend": { "const": "vault" } } } },
+        "not": { "required": ["broker"], "properties": { "broker": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } } }
+      },
       "then": {
         "properties": {
           "vault": {
@@ -61,11 +65,53 @@
           "gateway": { "required": ["fsGroup"] }
         }
       }
+    },
+    {
+      "if": { "required": ["broker"], "properties": { "broker": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } } },
+      "then": {
+        "properties": {
+          "vault": { "properties": { "address": { "type": "string", "pattern": "^https?://.+" } } }
+        },
+        "oneOf": [
+          { "properties": {
+            "tenant": { "properties": { "workspaces": { "minItems": 1 }, "admin": { "properties": { "existingSecret": { "maxLength": 0 } } } } },
+            "broker": { "properties": { "bindings": { "maxProperties": 0 }, "existingSecret": { "maxLength": 0 } } }
+          } },
+          { "properties": {
+            "tenant": { "properties": { "workspaces": { "maxItems": 0 }, "admin": { "properties": { "existingSecret": { "minLength": 1 } } } } },
+            "broker": { "properties": { "bindings": { "minProperties": 1, "maxProperties": 256 } } }
+          } }
+        ]
+      }
     }
   ],
   "properties": {
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },
+    "broker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "audience": { "type": "string", "minLength": 1 },
+        "bindings": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sa", "role"],
+              "properties": {
+                "sa": { "type": "string", "minLength": 1 },
+                "role": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        },
+        "existingSecret": { "type": "string" }
+      }
+    },
     "reader": {
       "type": "object",
       "additionalProperties": false,
@@ -188,13 +234,6 @@
         "fsGroup": { "type": ["integer", "null"], "minimum": 1 }
       }
     },
-    "vaultInject": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "enabled": { "type": "boolean" }
-      }
-    },
     "privateKeyJWT": {
       "type": "object",
       "additionalProperties": false,
@@ -203,6 +242,13 @@
         "gatewayCredentialDriver": { "type": "string" },
         "gatewayCredentialRuntime": { "type": "boolean" },
         "providerPollInterval": { "type": "string" }
+      }
+    },
+    "vaultInject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" }
       }
     },
     "cache": {
@@ -260,6 +306,30 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "workspaces": {
+          "type": "array", "maxItems": 256,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["workspace", "sa", "role"],
+            "properties": {
+              "workspace": { "type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" },
+              "sa": { "type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$" },
+              "role": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "mappings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["namespace"],
+            "properties": {
+              "namespace": { "type": "string", "minLength": 1 },
+              "role": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
         "admin": {
           "type": "object",
           "additionalProperties": false,

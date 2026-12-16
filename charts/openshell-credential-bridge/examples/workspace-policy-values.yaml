@@ -1,0 +1,32 @@
+# Copy to broker.yaml. Replace the image, Gateway name, Vault URL and workspace.
+# Use an image built from this checkout or a release with tenant.workspaces.
+driver:
+  image:
+    repository: registry.example.com/platform/openshell-credential-bridge
+    tag: policy-v1
+
+gateway:
+  workloadName: openshell
+  containerName: openshell-gateway
+
+vault:
+  address: https://vault.example.com:8200
+  # For a private CA, uncomment the following two lines.
+  # tls:
+  #   existingConfigMap: ocb-vault-ca
+
+broker:
+  enabled: true
+  audience: vault
+
+tenant:
+  workspaces:
+    # workspace must equal the target Kubernetes namespace.
+    # sa belongs to that namespace. role is a Vault login role.
+    - workspace: t-00000-os-1-rt
+      sa: vault-sa
+      role: runtime-one-reader
+
+storage:
+  encryption:
+    existingSecret: bridge-kek

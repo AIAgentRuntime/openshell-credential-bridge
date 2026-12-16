@@ -22,6 +22,7 @@ import (
 
 // Config contains only deployment configuration, never Vault credentials.
 type Config struct {
+	Broker        Broker              `yaml:"broker"`
 	Reader        Reader              `yaml:"reader"`
 	Vault         Vault               `yaml:"vault"`
 	Server        Server              `yaml:"server"`
@@ -188,6 +189,10 @@ func Load(path string) (Config, error) {
 	if err := document.Content[0].Decode(&cfg); err != nil {
 		return Config{}, errors.New("invalid configuration document")
 	}
+	// Vault.Validate requires a role. Broker identity creation always replaces this sentinel.
+	if cfg.Broker.Enabled && cfg.Vault.Auth.Role == "" {
+		cfg.Vault.Auth.Role = "broker-disabled-default"
+	}
 	cfg.PrivateKeyJWT.applyDefaults()
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
@@ -201,6 +206,9 @@ func Load(path string) (Config, error) {
 
 // Validate checks a fully populated configuration; defaults are applied by Load.
 func (c Config) Validate() error {
+	if err := c.validateBroker(); err != nil {
+		return err
+	}
 	switch c.Reader.Backend {
 	case "vault":
 		if len(c.Reader.Files.MountRoots) != 0 || len(c.Reader.Files.Mappings) != 0 {

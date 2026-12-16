@@ -1,10 +1,10 @@
-PACKAGES := ./internal/cache ./internal/config ./internal/crypto ./internal/driver ./internal/observe ./internal/server ./internal/storage/gormstore ./internal/vault
+PACKAGES := ./internal/cache ./internal/config ./internal/crypto ./internal/driver ./internal/identity ./internal/kubejwt ./internal/tenants ./internal/observe ./internal/server ./internal/storage/gormstore ./internal/vault
 MODULE := github.com/AIAgentRuntime/openshell-credential-bridge
 PROTO_MAP := credential_driver:credentials datamodel:datamodel extension:extension openshell:openshell options:options sandbox:sandbox
 VERSION ?= $(shell cat VERSION)
 LDFLAGS := -s -w -X $(MODULE)/internal/driver.Version=$(VERSION)
 
-.PHONY: build check check-openshell-proto lint fmt fmt-check security release-check test test-integration generate chart-check
+.PHONY: build check check-openshell-proto lint fmt fmt-check security release-check test test-integration generate chart-check broker-check
 build:
 	CGO_ENABLED=1 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/openshell-credential-bridge ./cmd/driver
 check: check-openshell-proto
@@ -27,6 +27,9 @@ test-integration:
 	go test -race -count=1 -tags=integration ./internal/storage/gormstore ./tests
 generate:
 	protoc -I proto --go_out=. --go_opt=module=$(MODULE) --go-grpc_out=. --go-grpc_opt=module=$(MODULE) $(foreach pair,$(PROTO_MAP),--go_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1 --go-grpc_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1) proto/*.proto
+broker-check:
+	go test -race -count=1 ./internal/config ./internal/kubejwt ./internal/tenants ./internal/vault ./internal/driver
+	bash scripts/test-broker-chart.sh
 chart-check:
 	@# The Gateway chart's own values (examples/openshell-values.yaml) are not
 	@# Bridge values, so lint them separately from the Bridge chart.
@@ -92,7 +95,7 @@ chart-check:
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/privatejwt-values.yaml --set gatewayClient.existingSecret= --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml 2>&1 | grep -q 'gatewayClient.existingSecret'
 	! helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --show-only templates/configmap.yaml | grep -q '^    reader:'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/files-csi-values.yaml --show-only templates/configmap.yaml | grep -q '^    reader:'
-	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/workspace-identities-values.yaml --show-only templates/configmap.yaml | grep -q 'tenant-a: "tenant-a-openshell"'
+	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/workspace-identities-values.yaml --show-only templates/configmap.yaml | grep -Eq '^[[:space:]]+("tenant-a"|tenant-a): "tenant-a-openshell"$$'
 	helm template bridge charts/openshell-credential-bridge -f charts/openshell-credential-bridge/examples/bridge-values.yaml --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml >/dev/null
 	@# The sidecar (uid/gid 65532) can only read Secret and ConfigMap volumes the
 	@# kubelet has chgrped for its group, so the patched Pod must always carry an fsGroup.

@@ -3,6 +3,8 @@ package driver
 import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const kvDataRoute = "data/"
@@ -21,5 +23,16 @@ func AuthorizeReference(value, workspace string, allowed []backend.Prefix, works
 }
 
 func (d *Driver) authorizedReference(value, workspace string) (backend.Reference, error) {
-	return AuthorizeReference(value, workspace, d.options.AllowedPrefixes, d.options.WorkspacePrefixes)
+	// Broker access is tied to a workspace identity, never a directory name.
+	if d.options.AuthorizeField == nil {
+		return AuthorizeReference(value, workspace, d.options.AllowedPrefixes, d.options.WorkspacePrefixes)
+	}
+	ref, err := ParseReference(value)
+	if err != nil {
+		return backend.Reference{}, err
+	}
+	if d.options.Resolvers == nil || workspace == "" || d.options.Resolvers(workspace) == nil || !d.options.AuthorizeField(workspace, ref) {
+		return backend.Reference{}, status.Error(codes.PermissionDenied, "workspace or credential is not authorized")
+	}
+	return ref, nil
 }
