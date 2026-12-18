@@ -8,6 +8,8 @@ not an announcement of a published release.
 
 ### Added
 
+- Provider credentials support restricted Go template pipelines for decoding, formatting and serializing text with [field transforms](docs/workspace-broker.md). Plain fields keep their original values.
+
 - `ocbctl`, a standard-library-only CLI for the optional tenant mapping management API, shipped as `/ocbctl` in the runtime image so tenant configuration can be managed inside the container without curl. See the [ocbctl guide](docs/ocbctl.md).
 
 - Workspace-based Vault broker with delegated Kubernetes login, read-only document access and a [Helm setup guide](charts/openshell-credential-bridge/README.md). In this mode Vault policy controls document access and the management listener stays disabled.

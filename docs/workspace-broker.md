@@ -31,6 +31,60 @@ Here is a second example for a company that uses the mount `global/kv`.
 
 If you have a link to the Vault web interface, ask for the API path. A browser URL may include extra segments. [Learn how to identify the mount](enterprise-hcv-tenancy.md#read-a-vault-path).
 
+### Optional field transforms
+
+Use `hcv:secret/kv/data/mydata#api_key` to read the original string. To decode a Base64 value, add a Go template pipeline after the `#` when
+you create the provider.
+
+```sh
+--credential 'LLMKEY=hcv:secret/kv/data/mydata#{{ .Data.data.api_key | base64Decode }}'
+```
+
+Each template reads one field and applies up to eight filters in order. OCB checks access to `api_key`, runs the filters, and gives the text to
+Gateway when it requests the credential. In registration mode, register the
+plain key `api_key`.
+
+The template must start with one field. Usually this is `.Data.data.field`.
+If the field name has characters such as `-`, start with `index` instead:
+
+```text
+{{ index .Data.data "my-key" | upper }}
+```
+
+OCB rejects a template with more than 8 filters, an unknown filter, or a
+template block such as `{{ if }}` or `{{ range }}` when you save the
+credential. The functions `secret`, `file` and `env` are not available. No
+other functions are allowed.
+
+| Filter | What it does |
+| --- | --- |
+| `base64Decode` | Decode standard Base64. Padding is required. |
+| `base64URLDecode` | Decode URL-safe Base64. Padding may be missing. |
+| `base64Encode` | Encode the text as standard Base64. |
+| `hexDecode` | Decode hexadecimal text. |
+| `hexEncode` | Encode the text as hexadecimal. |
+| `trimSpace` | Remove spaces, tabs and line breaks at both ends. |
+| `upper` | Change letters to upper case. |
+| `lower` | Change letters to lower case. |
+| `replace "old" "new"` | Replace every match of `old` with `new`. `old` cannot be empty. |
+| `toJSON` | Quote the text as a JSON string. |
+| `compactJSON` | Compact JSON text into one line. |
+
+The shorter forms `#base64(key)`, `#base64url(key)`, `#hex(key)` and
+`#json(key)` still work. They correspond to `base64Decode`, `base64URLDecode`,
+`hexDecode` and `compactJSON`, respectively.
+
+The complete reference can contain up to 4096 bytes. The template input and
+each filter result must be nonempty UTF-8 without NUL bytes and fit in 1 MiB. A value that breaks a rule fails resolution
+for the whole batch.
+
+OCB returns text to Gateway. It does not create a file in the sandbox.
+
+If the Vault field already starts with `-----BEGIN CERTIFICATE-----`, use the
+plain field. Add a `base64Decode` filter only if the **entire PEM file**,
+including the header and footer, was Base64-encoded. OCB preserves the decoded
+line breaks.
+
 ## 3. Save it in your provider
 
 Select the intended workspace in OpenShell. Open the provider that your application uses. For a form with separate name and value boxes, enter the following.
