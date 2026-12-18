@@ -4,7 +4,8 @@ Give OpenShell the **location** of a password in HashiCorp Vault. When an applic
 
 | I want to… | Start here |
 | --- | --- |
-| See it working on the existing lab cluster | [Run four checks on 190](docs/policy-lab.md) |
+| Mount a Vault certificate or config file in a sandbox | [Staging walkthrough · choose A](docs/vault-files.md) |
+| Use a mounted file as an `hcv:` credential | [Staging walkthrough · choose B](docs/vault-files.md) |
 | Use a Vault field in my application | [Set one provider credential](docs/workspace-broker.md) |
 | Keep running sandboxes current when Vault rotates | [Push Vault changes to provider credentials](docs/use-case-vault-inject.md) |
 | Install OCB alongside OpenShell Gateway | [Follow the Helm guide](charts/openshell-credential-bridge/README.md) |
@@ -31,9 +32,9 @@ broker:
   audience: vault
 tenant:
   workspaces:
-    - workspace: t-00000-os-1-rt
+    - workspace: team-a
       sa: vault-sa
-      role: runtime-one-reader
+      role: team-a-reader
 ```
 
 Gateway sends the authenticated workspace with the request. The Bridge asks Kubernetes for a temporary token for that workspace's service account, signs in to Vault with the selected role and reads the requested document. Vault policy decides which documents the role can read. Unknown workspaces are denied.

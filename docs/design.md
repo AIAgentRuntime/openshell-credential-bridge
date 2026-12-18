@@ -4,7 +4,7 @@ The [Helm guide](../charts/openshell-credential-bridge/README.md) uses one Gatew
 
 ## Example request
 
-A user in `t-00000-os-1-rt` saves `hcv:secret/data/finance/prod/mysql#password` in an OpenShell provider. Gateway authenticates the request and selects the workspace. OCB checks the reference syntax and workspace binding, records the reference and gives Gateway an opaque handle. A handle is an identifier used to find that record later.
+A user in `team-a` saves `hcv:secret/data/finance/prod/mysql#password` in an OpenShell provider. Gateway authenticates the request and selects the workspace. OCB checks the reference syntax and workspace binding, records the reference and gives Gateway an opaque handle. A handle is an identifier used to find that record later.
 
 ```mermaid
 sequenceDiagram
@@ -45,7 +45,7 @@ Gateway and the Bridge communicate over a private Unix socket. There is no user-
 
 The broker bypasses the value cache on Gateway requests. Reusing a valid Vault session saves a login. It does not reuse an earlier password. A fresh read can see rotation immediately. Applications that already received credentials may need their own refresh or restart.
 
-The driver also has an in-memory storage option for local tests. It loses handle records on restart. The Helm chart supports SQLite and PostgreSQL. The [retained lab](policy-lab.md) uses persistent SQLite.
+The driver also has an in-memory storage option for local tests. It loses handle records on restart. The Helm chart supports SQLite and PostgreSQL.
 
 ## Security boundaries
 

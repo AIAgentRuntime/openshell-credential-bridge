@@ -105,10 +105,10 @@ ocbctl: PUT /api/v1/tenants: 400 Bad Request: tenant 0: mapping 0: invalid tenan
 ```sh
 # Replace one tenant's mapping set (single-tenant file, same shape as one
 # array entry). Only available when the broker is enabled.
-ocbctl put tenant t-00000-os-rt2 -f tenant.json
+ocbctl put tenant example-os-rt2 -f tenant.json
 
 # Remove one tenant: identity revoked, values dropped.
-ocbctl delete tenant t-00000-os-rt2
+ocbctl delete tenant example-os-rt2
 ```
 
 `put tenant NS` targets the workspace-scoped route

@@ -1,4 +1,6 @@
-# Use case: create a tenant environment and verify Vault inject with PUT/GET
+# Test provider refresh in a disposable environment
+
+**Development only.** This walkthrough creates a temporary Vault with administrative access. For an existing read-only Vault and a mounted file, follow the [staging guide](vault-files.md).
 
 This walkthrough creates a clean tenant environment with one Gateway and two
 workspaces, then verifies the Bridge tenant API (`PUT`/`GET /api/v1/tenants`,
@@ -11,13 +13,13 @@ Example names used in this document:
 
 | Placeholder | Example | Meaning |
 | --- | --- | --- |
-| `$TENANT` | `t-00000` | tenant prefix used in namespace labels |
-| `$GW_NS` | `t-00000-os-gw` | namespace for the Gateway, Bridge and test Vault |
-| `$GW_RELEASE` | `t-00000-os-gw` | Helm release / Gateway resource prefix |
-| `$GATEWAY_SVC` | `t-00000-os-gw-openshell` | Gateway StatefulSet, Pod and Service name prefix (`${GW_RELEASE}-openshell`) |
-| `$GATEWAY_SA` | `t-00000-os-gw-openshell` | Gateway Pod service account |
-| `$WS1` | `t-00000-os-rt` | primary test workspace and its namespace |
-| `$WS2` | `t-00000-os-rt2` | second test workspace and its namespace |
+| `$TENANT` | `example` | tenant prefix used in namespace labels |
+| `$GW_NS` | `example-os-gw` | namespace for the Gateway, Bridge and test Vault |
+| `$GW_RELEASE` | `example-os-gw` | Helm release / Gateway resource prefix |
+| `$GATEWAY_SVC` | `example-os-gw-openshell` | Gateway StatefulSet, Pod and Service name prefix (`${GW_RELEASE}-openshell`) |
+| `$GATEWAY_SA` | `example-os-gw-openshell` | Gateway Pod service account |
+| `$WS1` | `example-os-rt` | primary test workspace and its namespace |
+| `$WS2` | `example-os-rt2` | second test workspace and its namespace |
 | `$BRIDGE_IMAGE` | `<registry>/credential-bridge-go:<tag>` | Bridge image built from this repo |
 | `$VAULT_ADDR` | `https://ocbvault.${GW_NS}.svc.cluster.local:8200` | Vault endpoint reachable from the Bridge |
 
@@ -33,13 +35,13 @@ workspace only when it carries the `openshell.ai/workspace=true` label. The
 Gateway namespace itself must not carry that label.
 
 ```sh
-export TENANT=t-00000
-export GW_NS=t-00000-os-gw
-export GW_RELEASE=t-00000-os-gw
-export GATEWAY_SVC=t-00000-os-gw-openshell
-export GATEWAY_SA=t-00000-os-gw-openshell
-export WS1=t-00000-os-rt
-export WS2=t-00000-os-rt2
+export TENANT=example
+export GW_NS=example-os-gw
+export GW_RELEASE=example-os-gw
+export GATEWAY_SVC=example-os-gw-openshell
+export GATEWAY_SA=example-os-gw-openshell
+export WS1=example-os-rt
+export WS2=example-os-rt2
 export BRIDGE_IMAGE='<registry>/credential-bridge-go:<tag>'
 export VAULT_ADDR="https://ocbvault.${GW_NS}.svc.cluster.local:8200"
 ```
@@ -131,29 +133,29 @@ Create the KEK (exactly 32 raw bytes) and the admin API bearer token:
 ```sh
 openssl rand 32 > /tmp/kek.raw
 openssl rand -hex 32 > /tmp/admin-token.txt
-kubectl -n "$GW_NS" create secret generic t-00000-bridge-kek --from-file=kek=/tmp/kek.raw
-kubectl -n "$GW_NS" create secret generic t-00000-bridge-admin --from-file=token=/tmp/admin-token.txt
+kubectl -n "$GW_NS" create secret generic example-bridge-kek --from-file=kek=/tmp/kek.raw
+kubectl -n "$GW_NS" create secret generic example-bridge-admin --from-file=token=/tmp/admin-token.txt
 ```
 
 `bridge-values.yaml` (substitute placeholders):
 
 ```yaml
 vault:
-  address: "https://ocbvault.t-00000-os-gw.svc.cluster.local:8200"
+  address: "https://ocbvault.example-os-gw.svc.cluster.local:8200"
   allowedPrefixes:
     - mount: secret
-      prefix: t-00000-os-rt/
+      prefix: example-os-rt/
     - mount: secret
-      prefix: t-00000-os-rt2/
+      prefix: example-os-rt2/
   auth:
-    role: t-00000-os-gw
+    role: example-os-gw
     jwtAudience: https://kubernetes.default.svc.cluster.local
   tls:
     existingConfigMap: ocbvault-ca
     key: ca.crt
 
 gateway:
-  workloadName: t-00000-os-gw-openshell
+  workloadName: example-os-gw-openshell
   containerName: openshell-gateway
   fsGroup: 65532
 
@@ -171,11 +173,11 @@ vaultInject:
 storage:
   allowManaged: true
   encryption:
-    existingSecret: t-00000-bridge-kek
+    existingSecret: example-bridge-kek
 
 tenant:
   admin:
-    existingSecret: t-00000-bridge-admin
+    existingSecret: example-bridge-admin
     tokenKey: token
     address: 127.0.0.1:9092
 
@@ -308,7 +310,7 @@ Forward the Bridge admin listener (inside the Pod on `127.0.0.1:9092`, so use
 ```sh
 kubectl -n "$GW_NS" port-forward "pod/${GATEWAY_SVC}-0" 19092:9092 &
 export ADMIN_URL=http://127.0.0.1:19092
-export ADMIN_TOKEN=$(kubectl -n "$GW_NS" get secret t-00000-bridge-admin \
+export ADMIN_TOKEN=$(kubectl -n "$GW_NS" get secret example-bridge-admin \
   -o jsonpath='{.data.token}' | base64 -d)
 ```
 
@@ -320,26 +322,26 @@ Gateway provider and credential to refresh when that Vault field changes.
 cat > tenants.json <<'JSON'
 [
   {
-    "namespace": "t-00000-os-rt",
-    "sa": "t-00000-os-gw-openshell",
-    "role": "t-00000-os-rt",
+    "namespace": "example-os-rt",
+    "sa": "example-os-gw-openshell",
+    "role": "example-os-rt",
     "mapping": [
       {
         "key": "password",
-        "path": "/v1/secret/data/t-00000-os-rt/app/db",
+        "path": "/v1/secret/data/example-os-rt/app/db",
         "rotation": "5s",
         "inject": [{"provider": "app-provider", "credential": "DB_PASSWORD"}]
       }
     ]
   },
   {
-    "namespace": "t-00000-os-rt2",
-    "sa": "t-00000-os-gw-openshell",
-    "role": "t-00000-os-rt2",
+    "namespace": "example-os-rt2",
+    "sa": "example-os-gw-openshell",
+    "role": "example-os-rt2",
     "mapping": [
       {
         "key": "password",
-        "path": "/v1/secret/data/t-00000-os-rt2/app/db",
+        "path": "/v1/secret/data/example-os-rt2/app/db",
         "rotation": "5s",
         "inject": [{"provider": "app-provider", "credential": "DB_PASSWORD"}]
       }
@@ -376,7 +378,7 @@ curl -sS "$ADMIN_URL/api/v1/values" \
 Expected after the first rotation:
 
 ```json
-{"t-00000-os-rt":{"password":"v1"},"t-00000-os-rt2":{"password":"v1"}}
+{"example-os-rt":{"password":"v1"},"example-os-rt2":{"password":"v1"}}
 ```
 
 Check that the initial `vault inject` push reached the Gateway:
@@ -438,7 +440,7 @@ filled with the test tenant):
 | Check | Result |
 | --- | --- |
 | Gateway Pod | `2/2 Running`, image built from the current branch |
-| Workspaces | `default`, `t-00000-os-rt`, `t-00000-os-rt2` Active |
+| Workspaces | `default`, `example-os-rt`, `example-os-rt2` Active |
 | `PUT /api/v1/tenants` | `204` |
 | `GET /api/v1/values` after first rotation | both workspaces `password: v1` |
 | Initial inject | one `vault inject provider updated` per workspace; no failure logs |

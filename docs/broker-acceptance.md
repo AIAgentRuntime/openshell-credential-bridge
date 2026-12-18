@@ -4,9 +4,9 @@ Use this guide to check whether two workspaces can read their own test passwords
 
 ## Policy-only cluster test
 
-The [retained Gateway lab](policy-lab.md) verifies policy-only reads over mTLS, including recovery after restarting Gateway. The earlier direct socket test is described below.
+Start with the [two-workspace checklist](policy-lab.md) for a manual check. The following sections describe the automated and integration tests.
 
-On December 16, 2026, we used [workspace identity settings](workspace-broker.md) with two temporary namespaces on `k8s-221`. Both used `vault-sa` with different Vault roles and no default policy. A local gRPC client called the Bridge over its private Unix socket. The driver used real TokenRequests and a disposable Vault 1.20.1 on loopback. We used Helm-rendered configuration with temporary file paths. The test Pod combined the Vault reviewer and test workload permissions. Production should keep the reviewer separate.
+On December 16, 2026, we used [workspace identity settings](workspace-broker.md) with two temporary namespaces on an isolated Kubernetes cluster. Both used `vault-sa` with different Vault roles and no default policy. A local gRPC client called the Bridge over its private Unix socket. The driver used real TokenRequests and a disposable Vault 1.20.1 on loopback. We used Helm-rendered configuration with temporary file paths. The test Pod combined the Vault reviewer and test workload permissions. Production should keep the reviewer separate.
 
 Two runs returned matching synthetic values for A reading `finance/prod/payroll` and B reading `other/redis`. Both cross-reads returned `PermissionDenied`. An unknown workspace could not store either reference. This exercise did not use a live Gateway or Sandbox. The live Gateway results below cover field registration mode.
 
@@ -64,7 +64,7 @@ Look for four passing cases per run. A and B must each receive the expected valu
 
 ### Check revocation and recovery
 
-On December 16, 2026, all 20 live cases passed on `k8s-221`. We used three temporary namespaces, one for Gateway and Vault and one per workspace. Gateway `quay.io/ai-openshell/gateway:0.1.11` shared a Unix socket with the Bridge built from source. Vault 1.20.1 used TLS. Both roles had a 25-second token lifetime and maximum lifetime with the default policy disabled. After the platform seeded the data, the Bridge used only Kubernetes authentication.
+On December 16, 2026, all 20 live cases passed on an isolated Kubernetes cluster. We used three temporary namespaces, one for Gateway and Vault and one per workspace. Gateway `quay.io/ai-openshell/gateway:0.1.11` shared a Unix socket with the Bridge built from source. Vault 1.20.1 used TLS. Both roles had a 25-second token lifetime and maximum lifetime with the default policy disabled. After the platform seeded the data, the Bridge used only Kubernetes authentication.
 
 For the following manual checks, keep one test provider per workspace across steps. Read each provider again after every change. The automated test deletes its own providers.
 

@@ -4,7 +4,7 @@ For the standard workspace broker, you only need the [Helm installation guide](.
 
 ## Build a Bridge image
 
-Use a clean Git checkout. Never use the retained lab directory as a Docker build context because it contains private keys. Choose a registry your cluster can reach. Use a new tag for each build. The following example targets Linux AMD64 workers. Replace the registry and tag with your own before running it.
+Use a clean Git checkout. Keep credentials and private keys outside the build context. Choose a registry your cluster can reach. Use a new tag for each build. The following example targets Linux AMD64 workers. Replace the registry and tag with your own before running it.
 
 ```bash
 REPO=registry.example.com/platform/openshell-credential-bridge
@@ -36,7 +36,7 @@ The [raw deployment templates](../deploy/README.md) illustrate the static setup.
 
 The Helm chart uses SQLite on a dedicated volume by default. Use one active writer and a filesystem with reliable locking. An existing claim can be selected with `storage.existingClaim`. The chart keeps its SQLite volume when the release is removed. Switching storage backends does not migrate existing data.
 
-A standalone driver can use an in-memory SQLite database for disposable tests. Every restart creates an empty store. Existing provider handles can no longer be resolved. This setting is unavailable through the current Helm chart. The easiest way to test without maintaining a local service is [the existing lab](policy-lab.md).
+A standalone driver can use an in-memory SQLite database for disposable tests. Every restart creates an empty store. Existing provider handles can no longer be resolved. This setting is unavailable through the current Helm chart.
 
 ## Managed credentials
 
@@ -44,12 +44,12 @@ By default the walkthrough accepts Vault references. If your Gateway needs to st
 
 ## Mounted credential files
 
-Use an image that supports the file reader. The same provider reference syntax works with a file for each field. The Bridge reads the file again on each request and preserves the bytes, including a trailing newline. It does not contact Vault or fall back to another source in this mode.
+For step-by-step CSI installation, verification and rollback, follow [Mount a Vault file in staging](vault-files.md). The notes below cover the Gateway file reader. The same provider reference syntax works with a file for each field. The Bridge reads the file again on each request and preserves the bytes, including a trailing newline. It does not contact Vault or fall back to another source in this mode.
 
 1. Choose [Secrets Store CSI](../charts/openshell-credential-bridge/examples/files-csi-values.yaml) with its [SecretProviderClass](../charts/openshell-credential-bridge/examples/files-csi-secretproviderclass.yaml), or a [Vault Agent sidecar](../charts/openshell-credential-bridge/examples/files-vault-agent-values.yaml) with its [Agent configuration](../charts/openshell-credential-bridge/examples/files-vault-agent-configmap.yaml).
 2. Set `reader.backend` to `files`. Map each mount, logical path and field to a file beneath an approved mount root. Use a mount name without an internal or final `/data` segment. The parser splits on the first `/data/`.
 3. Mount the credential directory read-only in the Bridge. Avoid `subPath` on rotating credential files. For Vault Agent, keep the producer before OCB and wait for the first nonempty file before starting OCB.
-4. Test both a valid read and rotation. Missing, empty, oversized, invalid UTF-8 and non-regular files fail. Paths that escape an approved root fail. A response over 16 MiB or beyond the shared response budget returns `ResourceExhausted`.
+4. Test both a valid read and rotation. Missing, empty, oversized, invalid UTF-8 and non-regular files fail. Paths that escape an approved root fail. The per-file limit is 1 MiB. A response over 16 MiB or beyond the shared response budget returns `ResourceExhausted`.
 
 ## PostgreSQL
 

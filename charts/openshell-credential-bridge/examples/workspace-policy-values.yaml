@@ -23,9 +23,9 @@ tenant:
   workspaces:
     # workspace must equal the target Kubernetes namespace.
     # sa belongs to that namespace. role is a Vault login role.
-    - workspace: t-00000-os-1-rt
+    - workspace: team-a
       sa: vault-sa
-      role: runtime-one-reader
+      role: team-a-reader
 
 storage:
   encryption:

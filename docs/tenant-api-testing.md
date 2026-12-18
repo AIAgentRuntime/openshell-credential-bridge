@@ -1,6 +1,6 @@
 # Do I need the tenant API?
 
-**No, if you use `tenant.workspaces`.** The broker loads workspace identities from the deployed Helm configuration. Your provider supplies the document and field. A closed management port is expected. Use the [provider guide](workspace-broker.md) or [check the live lab](policy-lab.md).
+**No, if you use `tenant.workspaces`.** The broker loads workspace identities from the deployed Helm configuration. Your provider supplies the document and field. A closed management port is expected. Use the [provider guide](workspace-broker.md) or [verify the installation](gateway-install-verification.md).
 
 ## For maintainers of registration-based installations
 

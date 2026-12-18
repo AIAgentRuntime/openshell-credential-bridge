@@ -120,7 +120,7 @@ privateKeyJWT: {enabled: true}"
 # Deployment-managed identities need no registration endpoint.
 helm template ocb "$CHART" -f "$CHART/examples/workspace-policy-values.yaml" >"$tmp/policy.yaml"
 yqeq "policy: direct reads" "$tmp/policy.yaml" "$CFG | .broker.policyOnly" true
-yqeq "policy: role" "$tmp/policy.yaml" "$CFG | .broker.bindings.\"t-00000-os-1-rt\".role" runtime-one-reader
+yqeq "policy: role" "$tmp/policy.yaml" "$CFG | .broker.bindings.\"team-a\".role" team-a-reader
 yqeq "policy: no prefixes" "$tmp/policy.yaml" "$CFG | .vault.allowedPrefixes" null
 yqeq "policy: no admin" "$tmp/policy.yaml" "$CFG | .server.adminAddress" null
 reject "policy: duplicate workspace" "duplicate tenant workspace" "$V

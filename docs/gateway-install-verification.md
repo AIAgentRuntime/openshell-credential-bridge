@@ -1,6 +1,6 @@
 # Verify a Gateway installation
 
-For the existing environment on 190, use the [lab check](policy-lab.md). For your own installation, continue in the same shell as the [Helm guide](../charts/openshell-credential-bridge/README.md). You need the Gateway namespace in `NS` and workload name and type in `WORKLOAD` and `KIND`.
+For mounted files, use the [staging checks](vault-files.md). For a workspace broker, continue in the same shell as the [Helm guide](../charts/openshell-credential-bridge/README.md). You need the Gateway namespace in `NS` and workload name and type in `WORKLOAD` and `KIND`.
 
 ## 1. Is the sidecar running?
 

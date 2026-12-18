@@ -2,7 +2,7 @@
 # Example only. Replace the Vault connection, roles, audience and storage
 # references with the approved values. Use the same file for the post-renderer.
 gateway:
-  workloadName: t-00000-os-gw-openshell
+  workloadName: example-os-gw-openshell
   containerName: openshell-gateway
 
 vault:
@@ -12,19 +12,19 @@ vault:
     existingConfigMap: enterprise-vault-ca
     key: ca.crt
   auth:
-    mount: k8s-221
+    mount: kubernetes
     jwtAudience: vault
-    # All three roles bind the Gateway Pod SA in t-00000-os-gw.
-    role: t-00000-unmapped
+    # All three roles bind the Gateway Pod SA in example-os-gw.
+    role: example-unmapped
     roles:
-      t-00000-os-rt: t-00000-rt-reader
-      t-00000-os-rt2: t-00000-rt2-reader
+      example-os-rt: example-rt-reader
+      example-os-rt2: example-rt2-reader
   allowedPrefixes:
-    - {mount: secret, prefix: "t-00000-os-rt/"}
-    - {mount: secret, prefix: "t-00000-os-rt2/"}
+    - {mount: secret, prefix: "example-os-rt/"}
+    - {mount: secret, prefix: "example-os-rt2/"}
 
 storage:
   backend: sqlite
   existingClaim: bridge-openshell-credential-bridge-data
   encryption:
-    existingSecret: t-00000-bridge-kek
+    existingSecret: example-bridge-kek

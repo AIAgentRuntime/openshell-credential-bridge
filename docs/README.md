@@ -1,24 +1,31 @@
-# Documentation
+# OpenShell Credential Bridge guides
 
-New here? Start with the [one-minute overview](../README.md). These guides use OpenShell Gateway 0.1.11 and Vault KV v2. The main setup uses `tenant.workspaces` and lets Vault policies control access.
+Start with what the application needs. Choose one installation path.
 
-| Task | Guide |
-| --- | --- |
-| Try two workspaces on an existing cluster | [Local lab on 190](policy-lab.md) |
-| Convert a Vault path into a provider credential | [Application guide](workspace-broker.md) |
-| Request read access from the Vault team | [Platform checklist](enterprise-hcv-tenancy.md) |
-| Install the sidecar or add a workspace | [Helm installation](../charts/openshell-credential-bridge/README.md) |
-| Diagnose a failed installation or read | [Verification and troubleshooting](gateway-install-verification.md) |
-| Understand the data flow and storage | [Architecture](design.md) |
-| Understand login, rotation and revocation | [Workspace identities](identity-manager-design.md) |
-| Test permitted and denied reads | [Acceptance tests](broker-acceptance.md) |
+| I need… | Start here | What to expect |
+| --- | --- | --- |
+| A file the agent can open | [Mount a Vault file · route A](vault-files.md) | A read-only path in the sandbox |
+| A provider credential backed by a file | [Mount a Vault file · route B](vault-files.md) | CSI mounts a file in OCB. Gateway requests its text. |
+| Vault access with a different identity per workspace | [Install the workspace broker](../charts/openshell-credential-bridge/README.md) | OCB calls Vault using the workspace account |
+| A credential on an existing installation | [Create an `hcv:` reference](workspace-broker.md) | Plain fields, Base64 and Go template examples |
 
-## Other deployments and development
+## Staging walkthrough
 
-These topics are independent of the first installation.
+1. [Install or check CSI and test a single field](vault-files.md).
+2. Continue with [A. Sandbox file](sandbox-files.md) **or** [B. Gateway credential](gateway-files.md).
+3. Verify rotation, then [adapt the example for a certificate or agent configuration](vault-file-formats.md).
+4. Follow the cleanup steps in your chosen guide.
 
-- [Optional field registration](tenant-api-testing.md) applies only to installations that enable the management API.
-- [Managing tenants with ocbctl](ocbctl.md) uses the management API from inside the Bridge container, without curl.
-- [Vault inject](use-case-vault-inject.md) pushes mapped value changes into Gateway provider credentials for registration-based installations.
-- [Other credential sources and storage options](advanced.md) covers static Vault access, mounted files, PostgreSQL and token exchange.
-- [Contributing](../CONTRIBUTING.md), [security reporting](../SECURITY.md), [release process](releasing.md) and [version history](../CHANGELOG.md).
+## Workspace broker
+
+- [What to request from the Vault team](enterprise-hcv-tenancy.md)
+- [Check the Gateway and troubleshoot failed reads](gateway-install-verification.md)
+- [Verify isolation between two workspaces](policy-lab.md)
+- [Architecture](design.md) · [Identity lifecycle](identity-manager-design.md) · [Acceptance tests](broker-acceptance.md)
+
+## Optional integrations and development
+
+- [Vault Agent files, static roles, storage and token exchange](advanced.md)
+- [Field registration](tenant-api-testing.md) and [ocbctl](ocbctl.md) for installations with the optional management API
+- [Provider refresh in a disposable environment](use-case-vault-inject.md) for pushing changes into Gateway
+- [Contributing](../CONTRIBUTING.md) · [Security](../SECURITY.md) · [Releases](releasing.md) · [Changelog](../CHANGELOG.md)

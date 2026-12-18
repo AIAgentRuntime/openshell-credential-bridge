@@ -9,9 +9,9 @@ Copy this table and replace the sample names. Ask for a synthetic test document 
 | Question | Example answer |
 | --- | --- |
 | Which Kubernetes cluster does Vault trust? | The cluster running the Gateway |
-| What is the OpenShell workspace and target Kubernetes namespace? | `t-00000-os-1-rt` |
+| What is the OpenShell workspace and target Kubernetes namespace? | `team-a` |
 | Which Kubernetes service account in that namespace may sign in? | `vault-sa` |
-| Which Vault Kubernetes login role trusts that account? | `runtime-one-reader` |
+| Which Vault Kubernetes login role trusts that account? | `team-a-reader` |
 | Which audience should the temporary Kubernetes token use? | `vault` |
 | What is the Vault base URL, including any proxy path? | `https://vault.example.com:8200` |
 | What is the Kubernetes auth mount? | `kubernetes` |

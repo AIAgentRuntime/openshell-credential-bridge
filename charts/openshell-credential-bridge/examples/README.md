@@ -1,6 +1,8 @@
 # Which example should I use?
 
-For a new installation, follow the [Helm guide](../README.md). It uses three files.
+For **mounted files**, follow the [staging guide](../../../docs/vault-files.md). It explains where to apply the SecretProviderClass and which values belong to the Bridge.
+
+For a new **workspace broker**, follow the [Helm guide](../README.md). It uses three files.
 
 | File | What to do |
 | --- | --- |

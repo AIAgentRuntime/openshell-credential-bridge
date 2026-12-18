@@ -8,7 +8,7 @@ Ask the owner of the secret for the **KV v2 API path** and the **field name**. Y
 
 | Item | Example | Where it comes from |
 | --- | --- | --- |
-| Workspace | `t-00000-os-1-rt` | Your OpenShell account |
+| Workspace | `team-a` | Your OpenShell account |
 | API path | `/v1/secret/data/finance/prod/mysql` | Your Vault team |
 | Field | `password` | A top-level string in the Vault document |
 | Credential name | `DB_PASSWORD` | The provider profile used by your application |

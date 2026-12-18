@@ -2,7 +2,7 @@
 
 This guide is for the platform administrator. It adds OpenShell Credential Bridge (OCB) to a Helm-managed Gateway as a sidecar, a second container in the same Pod. You maintain **one file, `broker.yaml`**. Helm builds the internal configuration.
 
-Already using the [lab on 190](../../docs/policy-lab.md)? Run its check script. Skip this installation. Application users can go directly to the [provider guide](../../docs/workspace-broker.md).
+For a file in the sandbox or a CSI volume in the Bridge, start with [Mount a Vault file](../../docs/vault-files.md). For an existing broker, use the [provider guide](../../docs/workspace-broker.md).
 
 ## Before you start
 
