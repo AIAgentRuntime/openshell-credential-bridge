@@ -167,7 +167,7 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 	}
 
 	kind := storage.TypeManaged
-	var ref backend.Reference
+	var ref credentialReference
 	if strings.HasPrefix(req.Value, "hcv:") {
 		kind = storage.TypeReference
 		var err error
@@ -201,7 +201,7 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 			return nil, err
 		}
 		condition := storage.Condition{ExpectedResourceVersion: &obj.ResourceVersion}
-		if err := d.put(ctx, key, owner, ref, req.Value, condition); err != nil {
+		if err := d.put(ctx, key, owner, ref.Reference, req.Value, condition); err != nil {
 			return nil, rpcError(err)
 		}
 		if kind == storage.TypeReference {
@@ -216,7 +216,7 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 
 	for range 16 {
 		key := storage.Key{ObjectType: kind, ID: newID()}
-		err := d.put(ctx, key, owner, ref, req.Value, storage.Condition{MustCreate: true})
+		err := d.put(ctx, key, owner, ref.Reference, req.Value, storage.Condition{MustCreate: true})
 		if errors.Is(err, storage.ErrAlreadyExists) {
 			continue
 		}
@@ -303,8 +303,9 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 	// Group by workspace: each workspace reads under its own Vault identity, so
 	// one batch cannot borrow another workspace's authorization.
 	type referenceBatch struct {
-		refs    []backend.Reference
-		indices []int
+		refs       []backend.Reference
+		indices    []int
+		transforms []fieldTransform
 	}
 	batches := make(map[string]*referenceBatch)
 	var order []string
@@ -348,7 +349,8 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 				batches[q.owner.Workspace] = b
 				order = append(order, q.owner.Workspace)
 			}
-			b.refs = append(b.refs, ref)
+			b.refs = append(b.refs, ref.Reference)
+			b.transforms = append(b.transforms, ref.transform)
 			b.indices = append(b.indices, i)
 		} else {
 			c.Value = value
@@ -362,7 +364,11 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			return nil, rpcError(err)
 		}
 		for i, at := range b.indices {
-			result.Credentials[at].Value = values[i]
+			value, err := b.transforms[i].apply(values[i])
+			if err != nil {
+				return nil, err
+			}
+			result.Credentials[at].Value = value
 		}
 	}
 	return result, nil

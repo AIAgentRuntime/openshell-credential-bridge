@@ -31,6 +31,34 @@ Here is a second example for a company that uses the mount `global/kv`.
 
 If you have a link to the Vault web interface, ask for the API path. A browser URL may include extra segments. [Learn how to identify the mount](enterprise-hcv-tenancy.md#read-a-vault-path).
 
+### Optional field transforms
+
+Use `hcv:secret/kv/data/mydata#api_key` to read the original string. If the
+Vault field contains Base64 text, use this flag when creating the provider.
+
+```sh
+--credential 'LLMKEY=hcv:secret/kv/data/mydata#base64(api_key)'
+```
+
+OCB checks access to `api_key` and transforms its value when Gateway requests
+the credential. In registration mode, register the plain key `api_key`.
+
+| Selector | What Gateway receives |
+| --- | --- |
+| `#base64(api_key)` | Text decoded from standard Base64 with required padding |
+| `#base64url(api_key)` | Text decoded from URL-safe Base64 with or without padding |
+| `#hex(api_key)` | Text decoded from hexadecimal |
+| `#json(config)` | Compact JSON from a string containing JSON text. JSON strings keep their quotes. |
+
+Use one function per field. OCB rejects unknown or nested functions when
+saving the credential. Invalid input fails resolution for the whole batch.
+Decoded text must be nonempty UTF-8 without NUL bytes.
+
+If the Vault field already starts with `-----BEGIN CERTIFICATE-----`, use
+the plain field. Use `#base64(cert)` only if the **entire PEM file**, including
+the header and footer, was Base64-encoded. OCB preserves the decoded line
+breaks and returns text to Gateway. It does not create a sandbox file.
+
 ## 3. Save it in your provider
 
 Select the intended workspace in OpenShell. Open the provider that your application uses. For a form with separate name and value boxes, enter the following.

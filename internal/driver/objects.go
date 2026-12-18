@@ -130,7 +130,9 @@ func (d *Driver) put(ctx context.Context, key storage.Key, o storage.Owner, ref 
 	var payload []byte
 	var err error
 	if key.ObjectType == storage.TypeReference {
-		p := referencePayload{Version: 1, ID: key.ID, Mount: ref.Mount, Path: ref.Path, Key: ref.Key}
+		// Authenticate the full selector so the transform survives a reload.
+		_, selector, _ := strings.Cut(value, "#")
+		p := referencePayload{Version: 1, ID: key.ID, Mount: ref.Mount, Path: ref.Path, Key: selector}
 		p.Tag = d.referenceTag(key, o, p)
 		payload, err = json.Marshal(p)
 	} else {

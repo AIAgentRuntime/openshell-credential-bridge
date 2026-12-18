@@ -13,7 +13,11 @@ const kvDataRoute = "data/"
 // lives in a dependency-neutral package so config validation cannot form a
 // driver<->config import cycle.
 func ParseReference(value string) (backend.Reference, error) {
-	return hcv.ParseReference(value)
+	plain, _, err := splitTransform(value)
+	if err != nil {
+		return backend.Reference{}, err
+	}
+	return hcv.ParseReference(plain)
 }
 
 // AuthorizeReference preserves the driver package API and applies the same
@@ -22,12 +26,26 @@ func AuthorizeReference(value, workspace string, allowed []backend.Prefix, works
 	return hcv.AuthorizeReference(value, workspace, allowed, workspacePrefixes)
 }
 
-func (d *Driver) authorizedReference(value, workspace string) (backend.Reference, error) {
+type credentialReference struct {
+	backend.Reference
+	transform fieldTransform
+}
+
+func (d *Driver) authorizedReference(value, workspace string) (credentialReference, error) {
+	plain, transform, err := splitTransform(value)
+	if err != nil {
+		return credentialReference{}, err
+	}
+	ref, err := d.authorizeField(plain, workspace)
+	return credentialReference{Reference: ref, transform: transform}, err
+}
+
+func (d *Driver) authorizeField(value, workspace string) (backend.Reference, error) {
 	// Broker access is tied to a workspace identity, never a directory name.
 	if d.options.AuthorizeField == nil {
 		return AuthorizeReference(value, workspace, d.options.AllowedPrefixes, d.options.WorkspacePrefixes)
 	}
-	ref, err := ParseReference(value)
+	ref, err := hcv.ParseReference(value)
 	if err != nil {
 		return backend.Reference{}, err
 	}
