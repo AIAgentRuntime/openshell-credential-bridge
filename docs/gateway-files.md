@@ -42,6 +42,8 @@ Expect `/var/run/credential-files/csi` mounted read-only. The preview includes b
 | OCB mapping | `secret` + `tenant-a/service` + `token` → `/var/run/credential-files/csi/service-token` |
 | OpenShell provider value | `hcv:secret/data/tenant-a/service#token` |
 
+If you change `objectName`, update the filename in `reader.files.mappings[0].file` and in the verification commands below. Keep the directory unchanged.
+
 The files reader still checks `vault.allowedPrefixes`. The exact document path above and the file mapping must both match. Do not set `broker.enabled` or `tenant.workspaces`.
 
 The example enables managed values for Gateway-owned credentials. Files must be nonempty UTF-8 up to 1 MiB each. Newlines are preserved.
@@ -129,7 +131,7 @@ openshell --gateway "$GW" --workspace "$WS" provider create \
   --name files-check --type file-probe --credential "QA_TOKEN=hcv:$KV_PATH#$FIELD"
 ```
 
-Creating the provider stores a reference. To prove the value resolves, have an authorized operator use `grpcurl` with a Gateway operator client certificate. Ordinary CLI access may not authorize this RPC.
+Creating the provider stores a reference. To prove the value resolves, have an authorized operator use `grpcurl` with a Gateway operator client certificate. Ordinary CLI access may not authorize this RPC. Check that `grpcurl -help` lists `-authority` before continuing.
 
 The example assumes Gateway listens on port 8080 with mTLS. Set `TLS_NAME` to a DNS name in the Gateway server certificate. Keep shell tracing disabled.
 
