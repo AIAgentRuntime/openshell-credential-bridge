@@ -18,14 +18,24 @@ import (
 type fieldTransform func(string) ([]byte, error)
 
 func splitTransform(value string) (string, fieldTransform, error) {
+	invalid := status.Error(codes.InvalidArgument, "invalid credential field transform")
+	if len(value) > 4096 {
+		return "", nil, invalid
+	}
 	location, selector, _ := strings.Cut(value, "#")
+	if strings.HasPrefix(selector, "{{") {
+		key, transform, err := compileSelector(selector)
+		if err != nil {
+			return "", nil, invalid
+		}
+		return location + "#" + key, transform, nil
+	}
 	name, arg, wrapped := strings.Cut(selector, "(")
 	if !wrapped {
 		return value, nil, nil
 	}
-	invalid := status.Error(codes.InvalidArgument, "invalid credential field transform")
 	key, closed := strings.CutSuffix(arg, ")")
-	if !closed || len(value) > 4096 {
+	if !closed {
 		return "", nil, invalid
 	}
 	var transform fieldTransform

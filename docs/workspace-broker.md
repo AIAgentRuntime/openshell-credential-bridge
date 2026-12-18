@@ -33,31 +33,57 @@ If you have a link to the Vault web interface, ask for the API path. A browser U
 
 ### Optional field transforms
 
-Use `hcv:secret/kv/data/mydata#api_key` to read the original string. If the
-Vault field contains Base64 text, use this flag when creating the provider.
+Use `hcv:secret/kv/data/mydata#api_key` to read the original string. To decode a Base64 value, add a Go template pipeline after the `#` when
+you create the provider.
 
 ```sh
---credential 'LLMKEY=hcv:secret/kv/data/mydata#base64(api_key)'
+--credential 'LLMKEY=hcv:secret/kv/data/mydata#{{ .Data.data.api_key | base64Decode }}'
 ```
 
-OCB checks access to `api_key` and transforms its value when Gateway requests
-the credential. In registration mode, register the plain key `api_key`.
+Each template reads one field and applies up to eight filters in order. OCB checks access to `api_key`, runs the filters, and gives the text to
+Gateway when it requests the credential. In registration mode, register the
+plain key `api_key`.
 
-| Selector | What Gateway receives |
+The template must start with one field. Usually this is `.Data.data.field`.
+If the field name has characters such as `-`, start with `index` instead:
+
+```text
+{{ index .Data.data "my-key" | upper }}
+```
+
+OCB rejects a template with more than 8 filters, an unknown filter, or a
+template block such as `{{ if }}` or `{{ range }}` when you save the
+credential. The functions `secret`, `file` and `env` are not available. No
+other functions are allowed.
+
+| Filter | What it does |
 | --- | --- |
-| `#base64(api_key)` | Text decoded from standard Base64 with required padding |
-| `#base64url(api_key)` | Text decoded from URL-safe Base64 with or without padding |
-| `#hex(api_key)` | Text decoded from hexadecimal |
-| `#json(config)` | Compact JSON from a string containing JSON text. JSON strings keep their quotes. |
+| `base64Decode` | Decode standard Base64. Padding is required. |
+| `base64URLDecode` | Decode URL-safe Base64. Padding may be missing. |
+| `base64Encode` | Encode the text as standard Base64. |
+| `hexDecode` | Decode hexadecimal text. |
+| `hexEncode` | Encode the text as hexadecimal. |
+| `trimSpace` | Remove spaces, tabs and line breaks at both ends. |
+| `upper` | Change letters to upper case. |
+| `lower` | Change letters to lower case. |
+| `replace "old" "new"` | Replace every match of `old` with `new`. `old` cannot be empty. |
+| `toJSON` | Quote the text as a JSON string. |
+| `compactJSON` | Compact JSON text into one line. |
 
-Use one function per field. OCB rejects unknown or nested functions when
-saving the credential. Invalid input fails resolution for the whole batch.
-Decoded text must be nonempty UTF-8 without NUL bytes.
+The shorter forms `#base64(key)`, `#base64url(key)`, `#hex(key)` and
+`#json(key)` still work. They correspond to `base64Decode`, `base64URLDecode`,
+`hexDecode` and `compactJSON`, respectively.
 
-If the Vault field already starts with `-----BEGIN CERTIFICATE-----`, use
-the plain field. Use `#base64(cert)` only if the **entire PEM file**, including
-the header and footer, was Base64-encoded. OCB preserves the decoded line
-breaks and returns text to Gateway. It does not create a sandbox file.
+The complete reference can contain up to 4096 bytes. The template input and
+each filter result must be nonempty UTF-8 without NUL bytes and fit in 1 MiB. A value that breaks a rule fails resolution
+for the whole batch.
+
+OCB returns text to Gateway. It does not create a file in the sandbox.
+
+If the Vault field already starts with `-----BEGIN CERTIFICATE-----`, use the
+plain field. Add a `base64Decode` filter only if the **entire PEM file**,
+including the header and footer, was Base64-encoded. OCB preserves the decoded
+line breaks.
 
 ## 3. Save it in your provider
 
