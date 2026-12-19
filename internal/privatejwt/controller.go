@@ -37,20 +37,22 @@ type registrationKey struct {
 // Registration binds one reusable Bridge registration to Vault references.
 // References are validated by config before construction and are never logged.
 type Registration struct {
-	ProfileID          string
-	ID                 string
-	SourceMode         string
-	PrivateKeyRef      string
-	TokenEndpoint      string
-	ClientID           string
-	Audience           string
-	Scope              string
-	CredentialKey      string
-	AccessTokenRef     string
-	AssertionTTL       time.Duration
-	RefreshBefore      time.Duration
-	SourcePollInterval time.Duration
-	TokenTimeout       time.Duration
+	ProfileID             string
+	ID                    string
+	SourceMode            string
+	PrivateKeyRef         string
+	TokenEndpoint         string
+	ClientID              string
+	Audience              string
+	AssertionAlgorithm    string
+	CertificateThumbprint string
+	Scope                 string
+	CredentialKey         string
+	AccessTokenRef        string
+	AssertionTTL          time.Duration
+	RefreshBefore         time.Duration
+	SourcePollInterval    time.Duration
+	TokenTimeout          time.Duration
 }
 
 // Gateway is the small discovery/publication surface used by the controller.
@@ -240,13 +242,15 @@ func NewControllerWithRegistry(registrations []Registration, workspaces []Worksp
 		observer:        observer,
 		minterFactory: func(contract Contract) (Minter, error) {
 			return NewHTTPMinter(Config{
-				TokenEndpoint:      contract.TokenEndpoint,
-				ClientID:           contract.ClientID,
-				Audience:           contract.Audience,
-				Scope:              contract.Scope,
-				AssertionTTL:       contract.AssertionTTL,
-				TokenTimeout:       contract.TokenTimeout,
-				InsecureSkipVerify: contract.InsecureSkipVerify,
+				TokenEndpoint:         contract.TokenEndpoint,
+				ClientID:              contract.ClientID,
+				Audience:              contract.Audience,
+				AssertionAlgorithm:    contract.AssertionAlgorithm,
+				CertificateThumbprint: contract.CertificateThumbprint,
+				Scope:                 contract.Scope,
+				AssertionTTL:          contract.AssertionTTL,
+				TokenTimeout:          contract.TokenTimeout,
+				InsecureSkipVerify:    contract.InsecureSkipVerify,
 			}, nil)
 		},
 		now:            time.Now,

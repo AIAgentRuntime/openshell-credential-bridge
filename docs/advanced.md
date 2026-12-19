@@ -155,11 +155,51 @@ in profile `annotations` under prefix `openshell.ai/credential-bridge/v1/`:
 | `credentials.<name>.access_token_ref` | Stable `hcv:` identity for the in-memory registry |
 | `credentials.<name>.client_id` | OAuth client id |
 | `credentials.<name>.audience` | Optional; defaults to `refresh.token_url` |
+| `credentials.<name>.assertion_algorithm` | Optional; `RS256` (default) or `PS256` |
+| `credentials.<name>.certificate_thumbprint` | Required for `PS256`; unpadded base64url SHA-256 of registered certificate DER; rejected with RS256 |
+For Microsoft Entra application certificate credentials, upload the public X.509
+certificate to the application's **Certificates & secrets > Certificates** and
+keep its matching RSA private key (at least 2048 bits, PKCS#1 or PKCS#8 PEM) in
+the existing Vault KV reader or mounted-file reader. Vault Transit is not used.
+Set these per-credential annotations (replace `access_token` with the credential
+name), alongside the existing `kind`, `client_id`, `private_key_ref`, and
+`access_token_ref` annotations:
 | `credentials.<name>.assertion_ttl` | Optional; default `120s` |
 | `credentials.<name>.source` | Optional `vault` or `files` |
 | `credentials.<name>.source_poll_interval` | Private-key reread cadence |
 | `credentials.<name>.token_timeout` | Token HTTP timeout |
 | `credentials.<name>.insecure_skip_verify` | Optional boolean; default `false`. When `true`, only this credential's OAuth token HTTP client skips TLS CA and hostname verification. Gateway mTLS and Vault TLS are unchanged. This is MITM-risky; prefer a trusted CA. |
+
+```yaml
+annotations:
+  openshell.ai/credential-bridge/v1/credentials.access_token.assertion_algorithm: PS256
+  openshell.ai/credential-bridge/v1/credentials.access_token.certificate_thumbprint: "<base64url-SHA256-of-certificate-DER>"
+```
+
+Set the credential's native `refresh.token_url` to
+`https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` and, for Azure
+DevOps, `refresh.scopes` to
+`["499b84ac-1321-427f-aa17-267ca6975798/.default"]`. Set `client_id` to the Entra
+application (client) ID. Audience defaults to that token endpoint; issuer and
+subject both use the client ID. PS256 adds `typ: JWT`, `x5t#S256`, and `nbf`
+and signs using RSA-PSS/SHA-256 with a 32-byte salt.
+
+Compute the thumbprint from the registered certificate, for example:
+
+```sh
+openssl x509 -in certificate.pem -outform DER |
+  openssl dgst -sha256 -binary |
+  openssl base64 -A | tr '+/' '-_' | tr -d '='
+```
+
+Supply this value directly in configuration; it must decode to exactly 32 bytes
+in canonical unpadded base64url form. A SHA-1 portal thumbprint or hexadecimal
+digest is not this value. Validation checks encoding and length; the operator
+must ensure the thumbprint identifies the registered certificate matching the
+private key. Rotate the private key and thumbprint together; annotation changes
+invalidate the old contract's cached token and retry state at discovery.
+Omitting both settings preserves legacy RS256 assertions. See Microsoft's
+[certificate assertion format](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials#assertion-format).
 
 Unknown annotations are ignored. Annotations must not contain PEMs, tokens, or
 bearer values. See `charts/openshell-credential-bridge/examples/privatejwt-profile.yaml`.
