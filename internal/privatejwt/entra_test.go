@@ -1,6 +1,7 @@
 package privatejwt
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	datamodel "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -191,5 +193,36 @@ func TestCertificateRotationResetsAttemptState(t *testing.T) {
 	}
 	if len(seen) != 3 || seen[1].AssertionAlgorithm != "PS256" || seen[2].CertificateThumbprint == seen[1].CertificateThumbprint {
 		t.Fatalf("minted contracts=%v", seen)
+	}
+}
+
+func TestCertificateDiagnosticsRedactsInvalidConfiguration(t *testing.T) {
+	for _, field := range []string{"assertion_algorithm", "certificate_thumbprint"} {
+		t.Run(field, func(t *testing.T) {
+			profile := testProfile()
+			profile.Annotations[credentialAnnotation("access_token", "assertion_algorithm")] = "PS256"
+			const sensitiveValue = "invalid-sensitive-config-canary"
+			profile.Annotations[credentialAnnotation("access_token", field)] = sensitiveValue
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, nil))
+			gateway := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: profile}
+			controller, err := NewController(nil, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gateway}}, &fakeControllerReader{}, nil, logger, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+			output := logs.String()
+			if !strings.Contains(output, "profile_opt_in_invalid") || !strings.Contains(output, `"field":"`+field+`"`) {
+				t.Fatal("missing safe certificate configuration diagnostic")
+			}
+			for _, value := range []string{sensitiveValue, profile.Annotations[credentialAnnotation("access_token", "private_key_ref")], profile.Annotations[credentialAnnotation("access_token", "access_token_ref")]} {
+				if strings.Contains(output, value) {
+					t.Fatal("configuration or reference leaked into diagnostic")
+				}
+			}
+			if len(controller.instances) != 0 {
+				t.Fatal("invalid certificate configuration installed")
+			}
+		})
 	}
 }

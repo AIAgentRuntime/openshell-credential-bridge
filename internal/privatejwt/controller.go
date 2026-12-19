@@ -972,7 +972,7 @@ func profileErrorField(err error) string {
 		return "unknown"
 	}
 	message := err.Error()
-	for _, field := range []string{"refresh.strategy", "token_grant", "private_key_ref", "access_token_ref", "client_id", "refresh.token_url", "audience", "source", "assertion_ttl", "refresh.refresh_before", "source_poll_interval", "token_timeout", "insecure_skip_verify", "env_vars", "credential name"} {
+	for _, field := range []string{"refresh.strategy", "token_grant", "private_key_ref", "access_token_ref", "client_id", "refresh.token_url", "audience", "certificate_thumbprint", "assertion_algorithm", "source", "assertion_ttl", "refresh.refresh_before", "source_poll_interval", "token_timeout", "insecure_skip_verify", "env_vars", "credential name"} {
 		if strings.Contains(message, field) {
 			return field
 		}
