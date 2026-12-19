@@ -58,13 +58,15 @@ func (e *TokenEndpointError) Unwrap() error {
 // Config contains non-secret settings for one token exchange. Instance
 // lifecycle, provider identity and key rotation state live in controller.go.
 type Config struct {
-	TokenEndpoint      string
-	ClientID           string
-	Audience           string
-	Scope              string
-	AssertionTTL       time.Duration
-	TokenTimeout       time.Duration
-	InsecureSkipVerify bool
+	TokenEndpoint         string
+	ClientID              string
+	Audience              string
+	AssertionAlgorithm    string
+	CertificateThumbprint string
+	Scope                 string
+	AssertionTTL          time.Duration
+	TokenTimeout          time.Duration
+	InsecureSkipVerify    bool
 }
 
 // SecretReader returns current private-key material for an explicit source
@@ -232,6 +234,23 @@ func validateConfig(cfg Config) error {
 		cfg.TokenTimeout < 100*time.Millisecond || cfg.TokenTimeout > 30*time.Second {
 		return errors.New("private_key_jwt token configuration is incomplete or out of bounds")
 	}
+	return validateAssertionConfig(cfg.AssertionAlgorithm, cfg.CertificateThumbprint)
+}
+
+func validateAssertionConfig(algorithm, thumbprint string) error {
+	switch algorithm {
+	case "", "RS256":
+		if thumbprint != "" {
+			return errors.New("certificate_thumbprint requires assertion_algorithm PS256")
+		}
+	case "PS256":
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(thumbprint)
+		if err != nil || len(raw) != sha256.Size || base64.RawURLEncoding.EncodeToString(raw) != thumbprint {
+			return errors.New("certificate_thumbprint must be an unpadded base64url SHA-256 certificate thumbprint")
+		}
+	default:
+		return errors.New("assertion_algorithm must be RS256 or PS256")
+	}
 	return nil
 }
 
@@ -257,7 +276,14 @@ func parseRSAKey(value string) (*rsa.PrivateKey, error) {
 }
 
 func signAssertion(key *rsa.PrivateKey, cfg Config, now time.Time) (string, error) {
+	if err := validateAssertionConfig(cfg.AssertionAlgorithm, cfg.CertificateThumbprint); err != nil {
+		return "", err
+	}
 	header := map[string]string{"alg": "RS256", "typ": "JWT"}
+	if cfg.AssertionAlgorithm == "PS256" {
+		header["alg"] = "PS256"
+		header["x5t#S256"] = cfg.CertificateThumbprint
+	}
 	audience := cfg.Audience
 	if audience == "" {
 		audience = cfg.TokenEndpoint
@@ -274,6 +300,9 @@ func signAssertion(key *rsa.PrivateKey, cfg Config, now time.Time) (string, erro
 		"exp": now.Add(cfg.AssertionTTL).Unix(),
 		"jti": jti,
 	}
+	if cfg.AssertionAlgorithm == "PS256" {
+		claims["nbf"] = now.Unix()
+	}
 	headerJSON, err := json.Marshal(header)
 	if err != nil {
 		return "", ErrKey
@@ -286,7 +315,12 @@ func signAssertion(key *rsa.PrivateKey, cfg Config, now time.Time) (string, erro
 	encodedClaims := base64.RawURLEncoding.EncodeToString(claimsJSON)
 	unsigned := encodedHeader + "." + encodedClaims
 	digest := sha256.Sum256([]byte(unsigned))
-	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	var signature []byte
+	if cfg.AssertionAlgorithm == "PS256" {
+		signature, err = rsa.SignPSS(rand.Reader, key, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256})
+	} else {
+		signature, err = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	}
 	if err != nil {
 		return "", ErrKey
 	}

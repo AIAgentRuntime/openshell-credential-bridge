@@ -33,23 +33,25 @@ var ErrNotManaged = errors.New("profile is not Bridge-managed")
 // Native refresh.token_url/scopes/refresh_before are read from the credential.
 // Annotations supply only fields OpenShell does not declare natively.
 type Contract struct {
-	ProfileID          string
-	CredentialName     string
-	CredentialKey      string
-	EnvVars            []string
-	SourceMode         string
-	PrivateKeyRef      string
-	AccessTokenRef     string
-	TokenEndpoint      string
-	ClientID           string
-	Audience           string
-	Scope              string
-	AssertionTTL       time.Duration
-	RefreshBefore      time.Duration
-	SourcePollInterval time.Duration
-	TokenTimeout       time.Duration
-	InsecureSkipVerify bool
-	Fingerprint        string
+	ProfileID             string
+	CredentialName        string
+	CredentialKey         string
+	EnvVars               []string
+	SourceMode            string
+	PrivateKeyRef         string
+	AccessTokenRef        string
+	TokenEndpoint         string
+	ClientID              string
+	Audience              string
+	AssertionAlgorithm    string
+	CertificateThumbprint string
+	Scope                 string
+	AssertionTTL          time.Duration
+	RefreshBefore         time.Duration
+	SourcePollInterval    time.Duration
+	TokenTimeout          time.Duration
+	InsecureSkipVerify    bool
+	Fingerprint           string
 }
 
 func credentialAnnotation(name, field string) string {
@@ -147,6 +149,10 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 	} else if !validHTTPSURL(audience) {
 		return Contract{}, errors.New("audience must be an https URL without credentials, query, fragment or whitespace")
 	}
+	algorithm, thumbprint := get("assertion_algorithm"), get("certificate_thumbprint")
+	if err := validateAssertionConfig(algorithm, thumbprint); err != nil {
+		return Contract{}, err
+	}
 	source := strings.ToLower(get("source"))
 	if source != "" && source != "vault" && source != "files" {
 		return Contract{}, errors.New("source must be vault or files")
@@ -191,22 +197,24 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 		return Contract{}, errors.New("env_vars is required")
 	}
 	contract := Contract{
-		ProfileID:          profileID,
-		CredentialName:     name,
-		CredentialKey:      envVars[0],
-		EnvVars:            envVars,
-		SourceMode:         source,
-		PrivateKeyRef:      privateKeyRef,
-		AccessTokenRef:     accessTokenRef,
-		TokenEndpoint:      tokenURL,
-		ClientID:           clientID,
-		Audience:           audience,
-		Scope:              strings.Join(refresh.GetScopes(), " "),
-		AssertionTTL:       assertionTTL,
-		RefreshBefore:      refreshBefore,
-		SourcePollInterval: sourcePoll,
-		TokenTimeout:       tokenTimeout,
-		InsecureSkipVerify: insecure,
+		ProfileID:             profileID,
+		CredentialName:        name,
+		CredentialKey:         envVars[0],
+		EnvVars:               envVars,
+		SourceMode:            source,
+		PrivateKeyRef:         privateKeyRef,
+		AccessTokenRef:        accessTokenRef,
+		TokenEndpoint:         tokenURL,
+		ClientID:              clientID,
+		Audience:              audience,
+		AssertionAlgorithm:    algorithm,
+		CertificateThumbprint: thumbprint,
+		Scope:                 strings.Join(refresh.GetScopes(), " "),
+		AssertionTTL:          assertionTTL,
+		RefreshBefore:         refreshBefore,
+		SourcePollInterval:    sourcePoll,
+		TokenTimeout:          tokenTimeout,
+		InsecureSkipVerify:    insecure,
 	}
 	contract.Fingerprint = contractFingerprint(contract)
 	return contract, nil
@@ -221,32 +229,34 @@ func registrationFromContract(contract Contract, defaultSource string) Registrat
 		source = "vault"
 	}
 	return Registration{
-		ProfileID:          contract.ProfileID,
-		ID:                 contract.CredentialName,
-		SourceMode:         source,
-		PrivateKeyRef:      contract.PrivateKeyRef,
-		AccessTokenRef:     contract.AccessTokenRef,
-		TokenEndpoint:      contract.TokenEndpoint,
-		ClientID:           contract.ClientID,
-		Audience:           contract.Audience,
-		Scope:              contract.Scope,
-		CredentialKey:      contract.CredentialKey,
-		AssertionTTL:       contract.AssertionTTL,
-		RefreshBefore:      contract.RefreshBefore,
-		SourcePollInterval: contract.SourcePollInterval,
-		TokenTimeout:       contract.TokenTimeout,
+		ProfileID:             contract.ProfileID,
+		ID:                    contract.CredentialName,
+		SourceMode:            source,
+		PrivateKeyRef:         contract.PrivateKeyRef,
+		AccessTokenRef:        contract.AccessTokenRef,
+		TokenEndpoint:         contract.TokenEndpoint,
+		ClientID:              contract.ClientID,
+		Audience:              contract.Audience,
+		AssertionAlgorithm:    contract.AssertionAlgorithm,
+		CertificateThumbprint: contract.CertificateThumbprint,
+		Scope:                 contract.Scope,
+		CredentialKey:         contract.CredentialKey,
+		AssertionTTL:          contract.AssertionTTL,
+		RefreshBefore:         contract.RefreshBefore,
+		SourcePollInterval:    contract.SourcePollInterval,
+		TokenTimeout:          contract.TokenTimeout,
 	}
 }
 
 func contractFingerprint(contract Contract) string {
 	value, _ := json.Marshal(struct {
-		CredentialName, CredentialKey, SourceMode, PrivateKeyRef, AccessTokenRef, TokenEndpoint, ClientID, Audience, Scope string
-		EnvVars                                                                                                            []string
-		AssertionTTL, RefreshBefore, SourcePollInterval, TokenTimeout                                                      int64
-		InsecureSkipVerify                                                                                                 bool
+		CredentialName, CredentialKey, SourceMode, PrivateKeyRef, AccessTokenRef, TokenEndpoint, ClientID, Audience, Scope, AssertionAlgorithm, CertificateThumbprint string
+		EnvVars                                                                                                                                                       []string
+		AssertionTTL, RefreshBefore, SourcePollInterval, TokenTimeout                                                                                                 int64
+		InsecureSkipVerify                                                                                                                                            bool
 	}{
 		contract.CredentialName, contract.CredentialKey, contract.SourceMode, contract.PrivateKeyRef, contract.AccessTokenRef,
-		contract.TokenEndpoint, contract.ClientID, contract.Audience, contract.Scope, contract.EnvVars,
+		contract.TokenEndpoint, contract.ClientID, contract.Audience, contract.Scope, contract.AssertionAlgorithm, contract.CertificateThumbprint, contract.EnvVars,
 		contract.AssertionTTL.Nanoseconds(), contract.RefreshBefore.Nanoseconds(),
 		contract.SourcePollInterval.Nanoseconds(), contract.TokenTimeout.Nanoseconds(),
 		contract.InsecureSkipVerify,
