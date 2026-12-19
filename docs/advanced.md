@@ -157,6 +157,12 @@ in profile `annotations` under prefix `openshell.ai/credential-bridge/v1/`:
 | `credentials.<name>.audience` | Optional; defaults to `refresh.token_url` |
 | `credentials.<name>.assertion_algorithm` | Optional; `RS256` (default) or `PS256` |
 | `credentials.<name>.certificate_thumbprint` | Required for `PS256`; unpadded base64url SHA-256 of registered certificate DER; rejected with RS256 |
+| `credentials.<name>.assertion_ttl` | Optional; default `120s` |
+| `credentials.<name>.source` | Optional `vault` or `files` |
+| `credentials.<name>.source_poll_interval` | Private-key reread cadence |
+| `credentials.<name>.token_timeout` | Token HTTP timeout |
+| `credentials.<name>.insecure_skip_verify` | Optional boolean; default `false`. When `true`, only this credential's OAuth token HTTP client skips TLS CA and hostname verification. Gateway mTLS and Vault TLS are unchanged. This is MITM-risky; prefer a trusted CA. |
+
 For Microsoft Entra application certificate credentials, upload the public X.509
 certificate to the application's **Certificates & secrets > Certificates** and
 keep its matching RSA private key (at least 2048 bits, PKCS#1 or PKCS#8 PEM) in
@@ -164,11 +170,6 @@ the existing Vault KV reader or mounted-file reader. Vault Transit is not used.
 Set these per-credential annotations (replace `access_token` with the credential
 name), alongside the existing `kind`, `client_id`, `private_key_ref`, and
 `access_token_ref` annotations:
-| `credentials.<name>.assertion_ttl` | Optional; default `120s` |
-| `credentials.<name>.source` | Optional `vault` or `files` |
-| `credentials.<name>.source_poll_interval` | Private-key reread cadence |
-| `credentials.<name>.token_timeout` | Token HTTP timeout |
-| `credentials.<name>.insecure_skip_verify` | Optional boolean; default `false`. When `true`, only this credential's OAuth token HTTP client skips TLS CA and hostname verification. Gateway mTLS and Vault TLS are unchanged. This is MITM-risky; prefer a trusted CA. |
 
 ```yaml
 annotations:

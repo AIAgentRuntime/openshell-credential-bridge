@@ -21,9 +21,10 @@ func TestCertificateAssertionExchange(t *testing.T) {
 	pem, key := makeRSAKey(t)
 	now := time.Unix(1700000000, 0)
 	thumb := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	for _, alg := range []string{"", "RS256", "PS256"} {
-		t.Run("algorithm="+alg, func(t *testing.T) {
-			cfg := Config{ClientID: "app-id", AssertionTTL: 120 * time.Second, TokenTimeout: time.Second, AssertionAlgorithm: alg, Scope: "499b84ac-1321-427f-aa17-267ca6975798/.default"}
+	for _, scenario := range []struct{ algorithm, audience string }{{"", ""}, {"RS256", ""}, {"PS256", ""}, {"PS256", "https://custom.example/audience"}} {
+		alg := scenario.algorithm
+		t.Run("algorithm="+alg+"/audience="+scenario.audience, func(t *testing.T) {
+			cfg := Config{Audience: scenario.audience, ClientID: "app-id", AssertionTTL: 120 * time.Second, TokenTimeout: time.Second, AssertionAlgorithm: alg, Scope: "499b84ac-1321-427f-aa17-267ca6975798/.default"}
 			if alg == "PS256" {
 				cfg.CertificateThumbprint = thumb
 			}
@@ -61,7 +62,12 @@ func TestCertificateAssertionExchange(t *testing.T) {
 				if header["alg"] != wantAlg || header["typ"] != "JWT" {
 					t.Errorf("header=%v", header)
 				}
-				if claims["iss"] != cfg.ClientID || claims["sub"] != cfg.ClientID || claims["aud"] != cfg.TokenEndpoint || claims["iat"] != float64(now.Unix()) || claims["exp"] != float64(now.Add(cfg.AssertionTTL).Unix()) || claims["jti"] == "" || claims["jti"] == nil {
+				if claims["iss"] != cfg.ClientID || claims["sub"] != cfg.ClientID || claims["aud"] != func() string {
+					if cfg.Audience != "" {
+						return cfg.Audience
+					}
+					return cfg.TokenEndpoint
+				}() || claims["iat"] != float64(now.Unix()) || claims["exp"] != float64(now.Add(cfg.AssertionTTL).Unix()) || claims["jti"] == "" || claims["jti"] == nil {
 					t.Errorf("claims=%v", claims)
 				}
 				digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
