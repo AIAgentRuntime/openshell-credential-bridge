@@ -83,6 +83,9 @@ never renders), so its name carries the change.
 {{- if and (not $policyOnly) (not .Values.tenant.admin.existingSecret) }}
 {{- fail "tenant.admin.existingSecret is required when broker.enabled is true" }}
 {{- end }}
+{{- if and .Values.privateKeyJWT.enabled (not $policyOnly) }}
+{{- fail "broker privateKeyJWT requires explicit policyOnly mode (tenant.workspaces)" }}
+{{- end }}
 {{- if ne $readerBackend "vault" }}
 {{- fail "broker.enabled requires reader.backend=vault" }}
 {{- end }}

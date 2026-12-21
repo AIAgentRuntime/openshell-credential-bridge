@@ -110,17 +110,18 @@ If a read fails, verify the workspace, case of the field name and the `/data/` s
 
 ## Private-key JWT sources
 
-Broker mode supports `privateKeyJWT.enabled` through the existing Gateway
+Explicit policy-only broker mode supports `privateKeyJWT.enabled` through the existing Gateway
 client-mTLS discovery path. Each discovered workspace uses its approved broker
 binding and current registration. Unknown workspaces and unavailable or replaced
 registrations fail closed; there is no default Vault identity fallback.
 
 Private-key sources retain `vault.allowedPrefixes` protection in addition to
-broker authorization. Mapping mode requires the exact source mount, path and
-field in the current mapping. Policy-only mode uses the explicitly configured
-workspace identity and Vault policy. The source is read fresh through the broker
-resolver, without a secret cache. Configuring a source prefix does not grant a
-mapping or Vault permission. File-backed and legacy non-broker sources retain
+broker authorization. Policy-only mode uses the explicitly configured
+workspace identity and Vault policy. Mapping broker mode with PKJWT is rejected:
+existing mappings also refresh fields into tenant runtime values, so private PEM
+sources must not be added there merely to authorize PKJWT reads. There is no
+private-key mapping bypass or new mapping category. The source is read fresh through the broker
+resolver, without a secret cache. Configuring a source prefix does not grant Vault permission. File-backed and legacy non-broker sources retain
 their existing constraints. No system RPC identity is inferred: providers without
 a concrete workspace cannot use broker private-key sources.
 

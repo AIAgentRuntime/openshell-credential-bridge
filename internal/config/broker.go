@@ -34,6 +34,9 @@ func (c Config) validateBroker() error {
 	if c.Reader.Backend != "vault" || len(c.Vault.Auth.Roles) > 0 {
 		return errors.New("broker requires Vault without static workspace roles")
 	}
+	if c.PrivateKeyJWT.Enabled && !b.PolicyOnly {
+		return errors.New("broker privateKeyJWT requires explicit policyOnly mode")
+	}
 	if b.PolicyOnly {
 		if c.Server.AdminAddress != "" || b.TokenDirectory != "" {
 			return errors.New("policy-only broker cannot use a management API or registration tokens")

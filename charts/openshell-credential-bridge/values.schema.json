@@ -72,6 +72,8 @@
         "properties": {
           "vault": { "properties": { "address": { "type": "string", "pattern": "^https?://.+" } } }
         },
+        "if": { "required": ["privateKeyJWT"], "properties": { "privateKeyJWT": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } } },
+        "then": { "required": ["tenant"], "properties": { "tenant": { "required": ["workspaces"], "properties": { "workspaces": { "minItems": 1 } } } } },
         "oneOf": [
           { "properties": {
             "tenant": { "properties": { "workspaces": { "minItems": 1 }, "admin": { "properties": { "existingSecret": { "maxLength": 0 } } } } },
