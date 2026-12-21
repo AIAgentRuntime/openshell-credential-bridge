@@ -109,12 +109,9 @@ tenant: {admin: {existingSecret: t}}"
 reject "empty bindings" schema "$V
 broker: {enabled: true, bindings: {}}
 tenant: {admin: {existingSecret: t}}"
-reject "broker with privateKeyJWT" "must be false" "$V
-broker: {enabled: true, bindings: {team-a: {sa: s, role: r}}}
-privateKeyJWT: {enabled: true}
-gatewayClient: {existingSecret: gc}
-gateway: {fsGroup: 1000}
-tenant: {admin: {existingSecret: t}}"
+helm template ocb "$CHART" -f "$CHART/examples/workspace-policy-values.yaml" \
+  --set privateKeyJWT.enabled=true --set gatewayClient.existingSecret=gc --set gateway.fsGroup=65532 >"$tmp/policy-pkjwt.yaml"
+yqeq "policy with PKJWT" "$tmp/policy-pkjwt.yaml" "$CFG | .privateKeyJWT.enabled" true
 reject "privateKeyJWT without gatewayClient secret" schema "$V
 privateKeyJWT: {enabled: true}"
 # Deployment-managed identities need no registration endpoint.

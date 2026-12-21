@@ -31,8 +31,8 @@ func (c Config) validateBroker() error {
 		}
 		return nil
 	}
-	if c.Reader.Backend != "vault" || len(c.Vault.Auth.Roles) > 0 || c.PrivateKeyJWT.Enabled {
-		return errors.New("broker requires Vault without static workspace roles or privateKeyJWT")
+	if c.Reader.Backend != "vault" || len(c.Vault.Auth.Roles) > 0 {
+		return errors.New("broker requires Vault without static workspace roles")
 	}
 	if b.PolicyOnly {
 		if c.Server.AdminAddress != "" || b.TokenDirectory != "" {

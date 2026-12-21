@@ -10,9 +10,12 @@ func TestBrokerBoundary(t *testing.T) {
 	if err := c.validateBroker(); err != nil {
 		t.Fatal(err)
 	}
+	c.PrivateKeyJWT.Enabled = true
+	if err := c.validateBroker(); err != nil {
+		t.Fatal(err)
+	}
 	for name, change := range map[string]func(*Config){
 		"files":            func(v *Config) { v.Reader.Backend = "files" },
-		"privatejwt":       func(v *Config) { v.PrivateKeyJWT.Enabled = true },
 		"fallback":         func(v *Config) { v.Vault.Auth.Roles = map[string]string{"team-a": "another"} },
 		"unbound":          func(v *Config) { v.Broker.Bindings = nil },
 		"missing audience": func(v *Config) { v.Broker.Audience = "" },

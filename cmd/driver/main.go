@@ -422,7 +422,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		privateController, err = privatejwt.NewControllerWithGateway(gatewayClient, cfg.PrivateKeyJWT.ProviderPollInterval,
 			privateJWTReader{defaultResolver: resolver, resolvers: workspaceResolver,
 				allowedPrefixes: cfg.Vault.AllowedPrefixes, workspacePrefixes: workspacePrefixes,
-				fileReferences: fileReferences}, cfg.Reader.Backend, logger, observer, memoryTokens)
+				fileReferences: fileReferences, broker: cfg.Broker.Enabled, authorizeField: authorizeField}, cfg.Reader.Backend, logger, observer, memoryTokens)
 		if err != nil {
 			return fmt.Errorf("private_key_jwt controller setup failed: %w", err)
 		}
@@ -448,6 +448,8 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 }
 
 type privateJWTReader struct {
+	broker            bool
+	authorizeField    func(string, backend.Reference) bool
 	defaultResolver   driver.Resolver
 	resolvers         func(string) driver.Resolver
 	allowedPrefixes   []backend.Prefix
@@ -473,9 +475,18 @@ func (r privateJWTReader) Read(ctx context.Context, workspace, sourceMode, locat
 	if err != nil {
 		return "", err
 	}
+	if r.broker && (sourceMode != "vault" || workspace == "" || r.authorizeField == nil || !r.authorizeField(workspace, ref)) {
+		return "", backend.ErrForbidden
+	}
 	resolver := r.defaultResolver
-	if selected := r.resolvers(workspace); selected != nil {
-		resolver = selected
+	if r.resolvers != nil {
+		if selected := r.resolvers(workspace); selected != nil {
+			resolver = selected
+		} else if r.broker {
+			return "", backend.ErrForbidden
+		}
+	} else if r.broker {
+		return "", backend.ErrForbidden
 	}
 	if resolver == nil {
 		return "", errors.New("workspace Vault resolver is unavailable")

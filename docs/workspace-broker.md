@@ -107,3 +107,33 @@ You are done with configuration. There is no Bridge endpoint to call and no toke
 Use a test database first. Start a fresh application request and check whether the connection succeeds. Keep passwords out of logs and screenshots. Saving the provider checks the reference format and workspace. Vault checks access when Gateway actually requests the credential.
 
 If a read fails, verify the workspace, case of the field name and the `/data/` segment. Ask the platform team to check the [login and read permissions](gateway-install-verification.md). Send the error code and time of the request. Keep sensitive paths, tokens and values out of support tickets.
+
+## Private-key JWT sources
+
+Broker mode supports `privateKeyJWT.enabled` through the existing Gateway
+client-mTLS discovery path. Each discovered workspace uses its approved broker
+binding and current registration. Unknown workspaces and unavailable or replaced
+registrations fail closed; there is no default Vault identity fallback.
+
+Private-key sources retain `vault.allowedPrefixes` protection in addition to
+broker authorization. Mapping mode requires the exact source mount, path and
+field in the current mapping. Policy-only mode uses the explicitly configured
+workspace identity and Vault policy. The source is read fresh through the broker
+resolver, without a secret cache. Configuring a source prefix does not grant a
+mapping or Vault permission. File-backed and legacy non-broker sources retain
+their existing constraints. No system RPC identity is inferred: providers without
+a concrete workspace cannot use broker private-key sources.
+
+Refresh occurs inclusively at the refresh-before deadline even when PEM is
+unchanged. When the lead covers the token lifetime, the next deadline uses half
+the returned lifetime to avoid repeated sibling exchanges. A failed exchange
+keeps the old memory token usable only until its original hard expiry. Exchange
+and pending publication retries use bounded backoff, clamped to a still-valid
+token's expiry. Publication tracks both token value and expiry, and stale RPC
+completions cannot overwrite a replacement binding or a newer output.
+
+Synthetic outputs remain owner-bound, expiring process memory. They are not
+written to Vault or routed through VaultInject. Ordinary HCV refresh and
+VaultInject authorization are unchanged. Tests use fake identities, in-memory
+storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
+Vault, Gateway or identity-provider deployment.

@@ -89,9 +89,6 @@ never renders), so its name carries the change.
 {{- if .Values.vault.auth.roles }}
 {{- fail "vault.auth.roles must be empty when broker.enabled is true" }}
 {{- end }}
-{{- if .Values.privateKeyJWT.enabled }}
-{{- fail "privateKeyJWT.enabled must be false when broker.enabled is true" }}
-{{- end }}
 {{- if or (not $bindings) (gt (len $bindings) 256) }}
 {{- fail "broker.enabled requires 1-256 approved bindings" }}
 {{- end }}
