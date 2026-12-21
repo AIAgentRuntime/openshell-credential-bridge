@@ -36,10 +36,13 @@ type Resolver interface {
 }
 
 type Options struct {
-	AuthorizeField  func(string, backend.Reference) bool
-	Logger          *slog.Logger
-	AllowedPrefixes []backend.Prefix
-	AllowManaged    bool
+	// PolicyOnlyBroker delegates Vault path authority to an explicitly selected
+	// workspace identity. Active reads still require AuthorizeField + Resolvers.
+	PolicyOnlyBroker bool
+	AuthorizeField   func(string, backend.Reference) bool
+	Logger           *slog.Logger
+	AllowedPrefixes  []backend.Prefix
+	AllowManaged     bool
 	// Resolvers gives a workspace its own Vault identity and cache. A workspace
 	// it does not recognize uses the default resolver passed to New.
 	//

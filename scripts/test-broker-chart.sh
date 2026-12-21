@@ -193,5 +193,16 @@ yqeq "rbac: issue only for the bound SA" "$RB" 'select(.kind=="Role") | .rules[0
 yqeq "rbac: matching RoleBinding namespace" "$RB" 'select(.kind=="RoleBinding") | .metadata.namespace' "$ns"
 yqeq "rbac: RoleBinding refs Role" "$RB" 'select(.kind=="RoleBinding") | .roleRef.name' ocb-broker
 yqeq "rbac: subject is Gateway SA" "$RB" 'select(.kind=="RoleBinding") | .subjects[0].name' openshell
+
+# Policy-only Broker active discovery derives path authority from Vault roles.
+helm template ocb "$CHART" -f "$CHART/examples/workspace-policy-values.yaml" \
+  --set activeHCV.enabled=true --set activeHCV.pollInterval=5s \
+  --set gatewayClient.existingSecret=operator-tls --set gateway.fsGroup=65532 --set-json 'vault.allowedPrefixes=[]' \
+  --show-only templates/configmap.yaml >"$tmp/active-policy.yaml"
+yq '.data."credential-bridge.yaml"' "$tmp/active-policy.yaml" >"$tmp/active-config.yaml"
+yqeq 'active policy-only Broker accepts empty legacy prefixes' "$tmp/active-config.yaml" '.activeHCV.enabled' 'true'
+yqeq 'active Broker rendered authority remains policyOnly' "$tmp/active-config.yaml" '.broker.policyOnly' 'true'
+yqeq 'active Broker preserves explicitly empty prefixes' "$tmp/active-config.yaml" '.vault.allowedPrefixes | length' '0'
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

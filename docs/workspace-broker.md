@@ -115,13 +115,15 @@ client-mTLS discovery path. Each discovered workspace uses its approved broker
 binding and current registration. Unknown workspaces and unavailable or replaced
 registrations fail closed; there is no default Vault identity fallback.
 
-Private-key sources retain `vault.allowedPrefixes` protection in addition to
-broker authorization. Policy-only mode uses the explicitly configured
-workspace identity and Vault policy. Mapping broker mode with PKJWT is rejected:
+Policy-only Vault broker private-key sources use the explicitly configured
+workspace identity and its Vault ACLs rather than `vault.allowedPrefixes`. A
+KV path grant includes every field in that object; configure exact path grants.
+Legacy/static sources retain their prefix protection. Mapping broker mode with PKJWT is rejected:
 existing mappings also refresh fields into tenant runtime values, so private PEM
 sources must not be added there merely to authorize PKJWT reads. There is no
 private-key mapping bypass or new mapping category. The source is read fresh through the broker
-resolver, without a secret cache. Configuring a source prefix does not grant Vault permission. File-backed and legacy non-broker sources retain
+resolver, bypassing any configured request TTL and stale fallback. Configuring
+a source prefix does not grant Vault permission. File-backed and legacy non-broker sources retain
 their existing constraints. No system RPC identity is inferred: providers without
 a concrete workspace cannot use broker private-key sources.
 
@@ -134,7 +136,9 @@ token's expiry. Publication tracks both token value and expiry, and stale RPC
 completions cannot overwrite a replacement binding or a newer output.
 
 Synthetic outputs remain owner-bound, expiring process memory. They are not
-written to Vault or routed through VaultInject. Ordinary HCV refresh and
-VaultInject authorization are unchanged. Tests use fake identities, in-memory
+written to Vault or routed through VaultInject. Automatic ordinary HCV refresh
+is a separate opt-in feature; see [active HCV refresh](../README.md#active-hcv-binding-refresh-local-protocol-extension)
+for its local Gateway dependency, TTL/stale rules and compatibility boundary.
+VaultInject authorization is unchanged. Tests use fake identities, in-memory
 storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
 Vault, Gateway or identity-provider deployment.

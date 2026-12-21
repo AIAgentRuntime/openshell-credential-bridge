@@ -1036,3 +1036,74 @@ func TestForgetDiscardsPendingCacheSnapshot(t *testing.T) {
 		wantValues(t, r, refs, "after")
 	})
 }
+
+func TestFreshContextBypassesTTLAndDenyEvicts(t *testing.T) {
+	var calls int
+	denied := false
+	value := "A"
+	r, err := New(readFunc(func(context.Context, string, string) (map[string]any, error) {
+		calls++
+		if denied {
+			return nil, backend.ErrForbidden
+		}
+		return map[string]any{"key": value}, nil
+	}), "scope", Options{TTL: time.Hour, MaxEntries: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := []backend.Reference{{Mount: "secret", Path: "team/a", Key: "key"}}
+	resolve := func(ctx context.Context, want string) {
+		t.Helper()
+		out, err := r.Resolve(ctx, refs)
+		if err != nil || len(out) != 1 || out[0] != want {
+			t.Fatalf("unexpected resolve result; err=%v", err)
+		}
+	}
+	resolve(t.Context(), "A")
+	value = "B"
+	resolve(t.Context(), "A")
+	if calls != 1 {
+		t.Fatal("TTL did not cache")
+	}
+	resolve(FreshContext(t.Context()), "B")
+	if calls != 2 {
+		t.Fatal("fresh read reused cache")
+	}
+	denied = true
+	if _, err := r.Resolve(FreshContext(t.Context()), refs); !errors.Is(err, backend.ErrForbidden) {
+		t.Fatal("deny not propagated")
+	}
+	if _, err := r.Resolve(t.Context(), refs); !errors.Is(err, backend.ErrForbidden) {
+		t.Fatal("denied value remained cached")
+	}
+}
+
+func TestFreshReadCannotRepopulateAfterConcurrentInvalidation(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	calls := 0
+	r, err := New(readFunc(func(context.Context, string, string) (map[string]any, error) {
+		calls++
+		if calls == 1 {
+			close(started)
+			<-release
+			return map[string]any{"key": "A"}, nil
+		}
+		return map[string]any{"key": "B"}, nil
+	}), "workspace", Options{TTL: time.Hour, MaxEntries: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := backend.Reference{Mount: "secret", Path: "team/a", Key: "key"}
+	done := make(chan error, 1)
+	go func() { _, err := r.Resolve(FreshContext(t.Context()), []backend.Reference{ref}); done <- err }()
+	<-started
+	r.Forget(ref)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	out, err := r.Resolve(t.Context(), []backend.Reference{ref})
+	if err != nil || out[0] != "B" || calls != 2 {
+		t.Fatal("invalidated fresh read repopulated cache")
+	}
+}

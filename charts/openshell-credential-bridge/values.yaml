@@ -92,6 +92,12 @@ gatewayClient:
   # -- Per-RPC timeout and initial connection timeout.
   timeout: 5s
 
+activeHCV:
+  # -- Opt in to committed HCV binding discovery; requires the matching Gateway API.
+  enabled: false
+  # -- Fresh background polling, independent of request TTL.
+  pollInterval: 60s
+
 vaultInject:
   # -- Push mapped Vault value changes into Gateway provider credentials through
   # -- the Gateway control API. Requires gatewayClient.existingSecret and
@@ -174,6 +180,10 @@ gateway:
 
 # Opt-in cross-namespace broker: the Bridge requests workload JWTs for Vault login.
 broker:
+  # -- Strict fresh reads by default; positive durations opt into request caching.
+  requestTTL: 0s
+  # -- Optional bounded transient-error fallback for ordinary requests only.
+  staleIfError: 0s
   # -- With the Vault reader, enable this and set tenant.workspaces.
   # Leave static roles, privateKeyJWT and registration tokens disabled.
   enabled: false

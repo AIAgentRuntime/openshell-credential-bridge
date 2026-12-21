@@ -28,9 +28,16 @@ type Config struct {
 	Server        Server              `yaml:"server"`
 	Cache         Cache               `yaml:"cache"`
 	Storage       Storage             `yaml:"storage"`
+	ActiveHCV     ActiveHCVConfig     `yaml:"activeHCV"`
 	Gateway       GatewayClientConfig `yaml:"gateway"`
 	PrivateKeyJWT PrivateKeyJWTConfig `yaml:"privateKeyJWT"`
 	VaultInject   VaultInjectConfig   `yaml:"vaultInject"`
+}
+
+// ActiveHCVConfig opts in to automatic committed-binding discovery.
+type ActiveHCVConfig struct {
+	Enabled      bool          `yaml:"enabled"`
+	PollInterval time.Duration `yaml:"pollInterval"`
 }
 
 // GatewayClientConfig describes the one-to-one local Gateway control-plane
@@ -289,7 +296,15 @@ func (c Config) Validate() error {
 }
 
 func (c Config) validatePrivateKeyJWTBoundary() error {
-	if !c.PrivateKeyJWT.Enabled && !c.VaultInject.Enabled {
+	if c.ActiveHCV.Enabled {
+		if !c.Broker.Enabled || !c.Broker.PolicyOnly || c.Reader.Backend != "vault" || c.VaultInject.Enabled {
+			return errors.New("activeHCV requires policy-only Vault broker and vaultInject disabled")
+		}
+		if c.ActiveHCV.PollInterval < time.Second || c.ActiveHCV.PollInterval > 24*time.Hour {
+			return errors.New("activeHCV.pollInterval must be between 1s and 24h")
+		}
+	}
+	if !c.PrivateKeyJWT.Enabled && !c.VaultInject.Enabled && !c.ActiveHCV.Enabled {
 		return nil
 	}
 	if c.PrivateKeyJWT.Enabled && (c.PrivateKeyJWT.GatewayCredentialDriver != "credential-bridge" || !c.PrivateKeyJWT.GatewayCredentialRuntime) {

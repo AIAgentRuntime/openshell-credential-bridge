@@ -94,6 +94,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "requestTTL": { "type": "string" },
+        "staleIfError": { "type": "string" },
         "enabled": { "type": "boolean" },
         "audience": { "type": "string", "minLength": 1 },
         "bindings": {
@@ -234,6 +236,14 @@
         "workloadName": { "type": "string", "minLength": 1 },
         "containerName": { "type": "string", "minLength": 1 },
         "fsGroup": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "activeHCV": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "pollInterval": { "type": "string" }
       }
     },
     "privateKeyJWT": {

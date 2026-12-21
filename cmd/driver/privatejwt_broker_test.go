@@ -53,7 +53,7 @@ func TestPrivateJWTUpstreamBrokerRouting(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r := privateJWTReader{broker: true, authorizeField: m.Allows, allowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team-a/"}}, resolvers: func(ws string) driver.Resolver { return tenants.WorkspaceResolver{Manager: m, Workspace: ws} }}
+			r := privateJWTReader{broker: true, policyOnlyBroker: policy, authorizeField: m.Allows, allowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team-a/"}}, resolvers: func(ws string) driver.Resolver { return tenants.WorkspaceResolver{Manager: m, Workspace: ws} }}
 			ref := "hcv:secret/data/team-a/key#pem"
 			for _, want := range []string{"first", "rotated"} {
 				id.mu.Lock()
@@ -74,8 +74,8 @@ func TestPrivateJWTUpstreamBrokerRouting(t *testing.T) {
 					t.Fatal("unknown owner allowed")
 				}
 			}
-			if _, err := r.Read(ctx, "team-a", "vault", "hcv:secret/data/outside/key#pem"); err == nil {
-				t.Fatal("source prefix bypassed")
+			if _, err := r.Read(ctx, "team-a", "vault", "hcv:secret/data/outside/key#pem"); (err == nil) != policy {
+				t.Fatal("policy-only role authority or mapping prefix boundary incorrect")
 			}
 			if _, err := r.Read(ctx, "team-a", "files", ref); err == nil {
 				t.Fatal("broker switched to files")
@@ -100,7 +100,7 @@ func TestPrivateJWTLegacySourceCompatibility(t *testing.T) {
 	for _, mode := range []string{"vault", "files"} {
 		t.Run(mode, func(t *testing.T) {
 			resolver := &pkLegacyResolver{}
-			r := privateJWTReader{defaultResolver: resolver, allowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team-a/"}}, fileReferences: map[backend.Reference]struct{}{ref: {}}}
+			r := privateJWTReader{policyOnlyBroker: true, defaultResolver: resolver, allowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team-a/"}}, fileReferences: map[backend.Reference]struct{}{ref: {}}}
 			got, err := r.Read(t.Context(), "team-a", mode, "hcv:secret/data/team-a/key#pem")
 			if err != nil || got != "fixture" || !resolver.forgotten {
 				t.Fatalf("legacy read: %q %v", got, err)
