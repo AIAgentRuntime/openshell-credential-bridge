@@ -211,9 +211,10 @@ func (c *Controller) reconcileBinding(ctx context.Context, b *pb.ActiveCredentia
 		return
 	}
 	if c.pending[key].generation == "" {
-		if _, known := c.published[key]; !known && len(c.pending)+len(c.published) >= 20000 {
-			return
-		}
+		// Reconcile admits at most 20,000 bindings per complete workspace
+		// snapshot and prunes this workspace before processing it. The union
+		// of pending and published keys is therefore bounded by that snapshot;
+		// other workspaces and overlapping entries must not consume its slots.
 		c.pending[key] = pendingPublication{generation: "hcv:" + rand.Text(), revision: b.GetProviderResourceVersion(), digest: digest}
 	}
 	if err := c.Gateway.PublishActiveGeneration(ctx, b, c.pending[key].generation); err != nil {
