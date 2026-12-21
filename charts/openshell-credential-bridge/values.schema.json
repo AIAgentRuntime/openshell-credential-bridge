@@ -72,6 +72,8 @@
         "properties": {
           "vault": { "properties": { "address": { "type": "string", "pattern": "^https?://.+" } } }
         },
+        "if": { "required": ["privateKeyJWT"], "properties": { "privateKeyJWT": { "required": ["enabled"], "properties": { "enabled": { "const": true } } } } },
+        "then": { "required": ["tenant"], "properties": { "tenant": { "required": ["workspaces"], "properties": { "workspaces": { "minItems": 1 } } } } },
         "oneOf": [
           { "properties": {
             "tenant": { "properties": { "workspaces": { "minItems": 1 }, "admin": { "properties": { "existingSecret": { "maxLength": 0 } } } } },
@@ -92,6 +94,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "requestTTL": { "type": "string" },
+        "staleIfError": { "type": "string" },
         "enabled": { "type": "boolean" },
         "audience": { "type": "string", "minLength": 1 },
         "bindings": {
@@ -232,6 +236,14 @@
         "workloadName": { "type": "string", "minLength": 1 },
         "containerName": { "type": "string", "minLength": 1 },
         "fsGroup": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    },
+    "activeHCV": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "pollInterval": { "type": "string" }
       }
     },
     "privateKeyJWT": {

@@ -83,14 +83,14 @@ never renders), so its name carries the change.
 {{- if and (not $policyOnly) (not .Values.tenant.admin.existingSecret) }}
 {{- fail "tenant.admin.existingSecret is required when broker.enabled is true" }}
 {{- end }}
+{{- if and .Values.privateKeyJWT.enabled (not $policyOnly) }}
+{{- fail "broker privateKeyJWT requires explicit policyOnly mode (tenant.workspaces)" }}
+{{- end }}
 {{- if ne $readerBackend "vault" }}
 {{- fail "broker.enabled requires reader.backend=vault" }}
 {{- end }}
 {{- if .Values.vault.auth.roles }}
 {{- fail "vault.auth.roles must be empty when broker.enabled is true" }}
-{{- end }}
-{{- if .Values.privateKeyJWT.enabled }}
-{{- fail "privateKeyJWT.enabled must be false when broker.enabled is true" }}
 {{- end }}
 {{- if or (not $bindings) (gt (len $bindings) 256) }}
 {{- fail "broker.enabled requires 1-256 approved bindings" }}
@@ -117,7 +117,7 @@ reader:
       {{- toYaml .Values.reader.files.mappings | nindent 6 }}
 {{- end }}
 vault:
-  {{- if not $brokerEnabled }}
+  {{- if or (not $brokerEnabled) .Values.privateKeyJWT.enabled .Values.activeHCV.enabled }}
   allowedPrefixes:
     {{- toYaml .Values.vault.allowedPrefixes | nindent 4 }}
   {{- end }}
@@ -161,6 +161,8 @@ vault:
 broker:
   enabled: true
   policyOnly: {{ $policyOnly }}
+  requestTTL: {{ $broker.requestTTL | default "0s" | quote }}
+  staleIfError: {{ $broker.staleIfError | default "0s" | quote }}
   audience: {{ $broker.audience | default "vault" | quote }}
   bindings:
     {{- range $workspace, $binding := $bindings }}
@@ -184,7 +186,7 @@ server:
 cache:
   ttl: {{ .Values.cache.ttl | quote }}
   maxEntries: {{ .Values.cache.maxEntries }}
-{{- if or .Values.privateKeyJWT.enabled .Values.vaultInject.enabled }}
+{{- if or .Values.privateKeyJWT.enabled .Values.vaultInject.enabled .Values.activeHCV.enabled }}
 {{- if not .Values.gatewayClient.existingSecret }}
 {{- fail "gatewayClient.existingSecret is required when privateKeyJWT.enabled or vaultInject.enabled is true" }}
 {{- end }}
@@ -203,6 +205,14 @@ gateway:
   clientKeyFile: {{ printf "%s/tls.key" $gatewayMount | quote }}
   serverName: {{ .Values.gatewayClient.serverName | quote }}
   timeout: {{ .Values.gatewayClient.timeout | quote }}
+{{- if .Values.activeHCV.enabled }}
+{{- if or (not $brokerEnabled) (not $policyOnly) .Values.vaultInject.enabled }}
+{{- fail "activeHCV requires policy-only broker and vaultInject disabled" }}
+{{- end }}
+activeHCV:
+  enabled: true
+  pollInterval: {{ .Values.activeHCV.pollInterval | quote }}
+{{- end }}
 {{- if .Values.privateKeyJWT.enabled }}
 privateKeyJWT:
   enabled: true

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/active"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
@@ -311,7 +312,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		return nil // non-onboarded workspace uses the driver's default resolver
 	}
 	var gatewayClient *gateway.Client
-	if cfg.PrivateKeyJWT.Enabled || cfg.VaultInject.Enabled {
+	if cfg.PrivateKeyJWT.Enabled || cfg.VaultInject.Enabled || cfg.ActiveHCV.Enabled {
 		gatewayClient, err = gateway.Dial(ctx, gateway.Config{
 			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
 			ClientCertFile: cfg.Gateway.ClientCertFile, ClientKeyFile: cfg.Gateway.ClientKeyFile,
@@ -403,7 +404,9 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		workspacePrefixes = tenantMgr.WorkspacePrefixes
 	}
 	memoryTokens := tokenregistry.New()
+	policyOnlyBroker := cfg.Broker.Enabled && cfg.Broker.PolicyOnly && cfg.Reader.Backend == "vault"
 	service := driver.New(resolver, store, codec, driver.Options{
+		PolicyOnlyBroker:  policyOnlyBroker,
 		Logger:            logger,
 		AllowedPrefixes:   cfg.Vault.AllowedPrefixes,
 		AllowManaged:      cfg.Storage.AllowManaged,
@@ -413,6 +416,15 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		MemoryTokens:      memoryTokens,
 	})
 
+	var activeController *active.Controller
+	if cfg.ActiveHCV.Enabled {
+		workspaces := make([]string, 0, len(cfg.Broker.Bindings))
+		for workspace := range cfg.Broker.Bindings {
+			workspaces = append(workspaces, workspace)
+		}
+		activeController = &active.Controller{PolicyOnlyBroker: policyOnlyBroker, Gateway: gatewayClient, Driver: service, Workspaces: workspaces,
+			AllowedPrefixes: cfg.Vault.AllowedPrefixes, Interval: cfg.ActiveHCV.PollInterval, Logger: logger}
+	}
 	var privateController *privatejwt.Controller
 	if cfg.PrivateKeyJWT.Enabled {
 		fileReferences := make(map[backend.Reference]struct{}, len(cfg.Reader.Files.Mappings))
@@ -422,7 +434,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		privateController, err = privatejwt.NewControllerWithGateway(gatewayClient, cfg.PrivateKeyJWT.ProviderPollInterval,
 			privateJWTReader{defaultResolver: resolver, resolvers: workspaceResolver,
 				allowedPrefixes: cfg.Vault.AllowedPrefixes, workspacePrefixes: workspacePrefixes,
-				fileReferences: fileReferences}, cfg.Reader.Backend, logger, observer, memoryTokens)
+				fileReferences: fileReferences, broker: cfg.Broker.Enabled, policyOnlyBroker: policyOnlyBroker, authorizeField: authorizeField}, cfg.Reader.Backend, logger, observer, memoryTokens)
 		if err != nil {
 			return fmt.Errorf("private_key_jwt controller setup failed: %w", err)
 		}
@@ -441,6 +453,9 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		if runReader != nil {
 			workers.Go(func() { runReader(ctx) })
 		}
+		if activeController != nil {
+			workers.Go(func() { activeController.Run(ctx) })
+		}
 		if privateController != nil {
 			workers.Go(func() { privateController.Run(ctx) })
 		}
@@ -448,6 +463,9 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 }
 
 type privateJWTReader struct {
+	policyOnlyBroker  bool
+	broker            bool
+	authorizeField    func(string, backend.Reference) bool
 	defaultResolver   driver.Resolver
 	resolvers         func(string) driver.Resolver
 	allowedPrefixes   []backend.Prefix
@@ -467,21 +485,32 @@ func (r privateJWTReader) Read(ctx context.Context, workspace, sourceMode, locat
 				return "", errors.New("private_key_jwt file reference is not mapped")
 			}
 		}
+	} else if r.broker && r.policyOnlyBroker && sourceMode == "vault" {
+		ref, err = hcv.ParseReference(locator)
 	} else {
 		ref, err = driver.AuthorizeReference(locator, workspace, r.allowedPrefixes, r.workspacePrefixes)
 	}
 	if err != nil {
 		return "", err
 	}
+	if r.broker && (sourceMode != "vault" || workspace == "" || r.authorizeField == nil || !r.authorizeField(workspace, ref)) {
+		return "", backend.ErrForbidden
+	}
 	resolver := r.defaultResolver
-	if selected := r.resolvers(workspace); selected != nil {
-		resolver = selected
+	if r.resolvers != nil {
+		if selected := r.resolvers(workspace); selected != nil {
+			resolver = selected
+		} else if r.broker {
+			return "", backend.ErrForbidden
+		}
+	} else if r.broker {
+		return "", backend.ErrForbidden
 	}
 	if resolver == nil {
 		return "", errors.New("workspace Vault resolver is unavailable")
 	}
 	resolver.Forget(ref)
-	values, err := resolver.Resolve(ctx, []backend.Reference{ref})
+	values, err := resolver.Resolve(cache.FreshContext(ctx), []backend.Reference{ref})
 	if err != nil {
 		return "", err
 	}

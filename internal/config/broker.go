@@ -4,11 +4,14 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Broker is an exclusive alternative to the static Gateway Vault identity.
 // Each binding key is both the Gateway workspace and the target Kubernetes NS.
 type Broker struct {
+	StaleIfError   time.Duration      `yaml:"staleIfError"`
+	RequestTTL     time.Duration      `yaml:"requestTTL"`
 	PolicyOnly     bool               `yaml:"policyOnly"`
 	Enabled        bool               `yaml:"enabled"`
 	Audience       string             `yaml:"audience"`
@@ -25,14 +28,23 @@ var dnsLabel = regexp.MustCompile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
 func (c Config) validateBroker() error {
 	b := c.Broker
+	if b.StaleIfError < 0 || b.StaleIfError > 24*time.Hour || (b.StaleIfError > 0 && b.RequestTTL <= 0) {
+		return errors.New("broker.staleIfError requires positive requestTTL and a window between 0 and 24h")
+	}
+	if b.RequestTTL < 0 || b.RequestTTL > 24*time.Hour {
+		return errors.New("broker.requestTTL must be between 0 and 24h")
+	}
 	if !b.Enabled {
-		if b.PolicyOnly || len(b.Bindings) > 0 || b.TokenDirectory != "" {
+		if b.PolicyOnly || len(b.Bindings) > 0 || b.TokenDirectory != "" || b.RequestTTL != 0 || b.StaleIfError != 0 {
 			return errors.New("broker bindings and tokens require broker.enabled")
 		}
 		return nil
 	}
-	if c.Reader.Backend != "vault" || len(c.Vault.Auth.Roles) > 0 || c.PrivateKeyJWT.Enabled {
-		return errors.New("broker requires Vault without static workspace roles or privateKeyJWT")
+	if c.Reader.Backend != "vault" || len(c.Vault.Auth.Roles) > 0 {
+		return errors.New("broker requires Vault without static workspace roles")
+	}
+	if c.PrivateKeyJWT.Enabled && !b.PolicyOnly {
+		return errors.New("broker privateKeyJWT requires explicit policyOnly mode")
 	}
 	if b.PolicyOnly {
 		if c.Server.AdminAddress != "" || b.TokenDirectory != "" {

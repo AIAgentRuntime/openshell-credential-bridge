@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -175,6 +176,12 @@ func TestReferenceLifecycle(t *testing.T) {
 }
 
 func TestMemoryTokenBindingResolvesWithoutBackendAndSingleflight(t *testing.T) {
+	for _, broker := range []bool{false, true} {
+		t.Run(fmt.Sprint("broker=", broker), func(t *testing.T) { testMemoryTokenBinding(t, broker) })
+	}
+}
+
+func testMemoryTokenBinding(t *testing.T, broker bool) {
 	t.Parallel()
 	var reads atomic.Int32
 	r, err := cache.New(readerFunc(func(context.Context, string, string) (map[string]any, error) {
@@ -185,6 +192,11 @@ func TestMemoryTokenBindingResolvesWithoutBackendAndSingleflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := testDriver(t, r, true)
+	if broker {
+		d.options.Resolvers = func(string) Resolver { return r }
+		d.options.AuthorizeField = func(ws string, _ backend.Reference) bool { return ws == "tenant" }
+	}
+
 	registry := tokenregistry.New()
 	d.options.MemoryTokens = registry
 	request := stored(t, d, "TOKEN", "hcv:secret/data/team/a#pat")

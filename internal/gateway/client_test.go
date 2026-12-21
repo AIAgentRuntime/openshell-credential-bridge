@@ -102,6 +102,9 @@ func (f *fakeOpenShell) UpdateProvider(ctx context.Context, req *openshell.Updat
 	}
 	updated := proto.Clone(req.GetProvider()).(*datamodel.Provider)
 	updated.Type = f.provider.Type
+	if updated.Metadata != nil && updated.Metadata.Id == "" {
+		updated.Metadata.Id = f.provider.GetMetadata().GetId()
+	}
 	if updated.Credentials == nil {
 		updated.Credentials = proto.Clone(f.provider).(*datamodel.Provider).Credentials
 	}

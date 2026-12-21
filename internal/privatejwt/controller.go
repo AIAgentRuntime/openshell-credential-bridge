@@ -141,6 +141,7 @@ type sharedOutput struct {
 	tokenDigest  string
 	token        string
 	expiresAt    time.Time
+	refreshAt    time.Time
 }
 
 type instance struct {
@@ -157,6 +158,7 @@ type instance struct {
 	pendingPublish       bool
 	retryAt              time.Time
 	retryInterval        time.Duration
+	retryPublication     bool
 }
 
 // Controller reconciles Gateway-discovered profile instances. Runtime state is
@@ -629,11 +631,11 @@ func (c *Controller) refreshInstance(ctx context.Context, key instanceKey, state
 		return
 	}
 	if !state.pendingPublish && !state.sourceCheckedAt.IsZero() && now.Before(state.sourceCheckedAt.Add(state.registration.SourcePollInterval)) &&
-		state.tokenDigest != "" && !state.expiresAt.IsZero() && now.Add(state.registration.RefreshBefore).Before(state.expiresAt) {
+		state.tokenDigest != "" && state.tokenDigest == state.publishedTokenDigest && state.expiresAt.Equal(state.publishedExpiresAt) && !state.expiresAt.IsZero() && now.Add(state.registration.RefreshBefore).Before(state.expiresAt) {
 		return
 	}
 	if _, err := c.ensureToken(ctx, key, true, "reconcile"); err != nil {
-		c.scheduleRetry(key, state)
+		c.scheduleRetry(key, state, false)
 		c.eventLevel(slog.LevelWarn, "token_refresh_failed", key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, err, time.Since(start))
 		c.record("privatejwt_exchange", "error", time.Since(start))
 		return
@@ -644,7 +646,7 @@ func (c *Controller) refreshInstance(ctx context.Context, key instanceKey, state
 		*state = *current
 	}
 	c.stateMu.Unlock()
-	if current == nil || (state.tokenDigest == state.publishedTokenDigest && !state.pendingPublish) {
+	if current == nil || (state.tokenDigest == state.publishedTokenDigest && state.expiresAt.Equal(state.publishedExpiresAt) && !state.pendingPublish) {
 		return
 	}
 	c.publishGeneration(ctx, key, state, start)
@@ -674,7 +676,7 @@ func (c *Controller) ensureToken(ctx context.Context, key instanceKey, checkSour
 	if !checkSource {
 		if shared, ok := c.sharedOutputFor(identity); ok && shared.token != "" && shared.expiresAt.After(now) {
 			c.loggerOrDiscard().Debug("private_key_jwt token_memory_cache_hit", "workspace", key.workspace, "provider_id", key.providerID, "profile_id", state.contract.ProfileID, "credential_key", key.credentialKey, "trigger", trigger)
-			c.applySharedToken(key, state.contract, state.registration, shared)
+			c.applySharedToken(key, state.contract, state.registration, shared, false)
 			return tokenregistry.Value{Token: shared.token, ExpiresAt: shared.expiresAt}, nil
 		}
 	}
@@ -688,10 +690,12 @@ func (c *Controller) ensureToken(ctx context.Context, key instanceKey, checkSour
 	}
 	c.event("source_read_succeeded", key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, nil, time.Since(sourceStart))
 	sourceDigest := digest(privateKey)
-	if shared, ok := c.sharedOutputFor(identity); ok && shared.sourceDigest == sourceDigest && shared.token != "" && shared.expiresAt.After(now) {
+	now = c.now()
+	if shared, ok := c.sharedOutputFor(identity); ok && shared.sourceDigest == sourceDigest && shared.token != "" && shared.expiresAt.After(now) &&
+		(state.pendingPublish || state.publishedTokenDigest != shared.tokenDigest || !state.publishedExpiresAt.Equal(shared.expiresAt) || now.Before(shared.refreshAt)) {
 		privateKey = ""
 		c.loggerOrDiscard().Debug("private_key_jwt token_memory_cache_hit", "workspace", key.workspace, "provider_id", key.providerID, "profile_id", state.contract.ProfileID, "credential_key", key.credentialKey, "trigger", trigger)
-		c.applySharedToken(key, state.contract, state.registration, shared)
+		c.applySharedToken(key, state.contract, state.registration, shared, false)
 		return tokenregistry.Value{Token: shared.token, ExpiresAt: shared.expiresAt}, nil
 	}
 	if sourceDigest != state.sourceDigest && state.sourceDigest != "" {
@@ -714,7 +718,8 @@ func (c *Controller) ensureToken(ctx context.Context, key instanceKey, checkSour
 		c.eventAttrs(slog.LevelWarn, "token_exchange_failed", key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, err, time.Since(exchangeStart), slog.String("trigger", trigger))
 		return tokenregistry.Value{}, err
 	}
-	if token.AccessToken == "" || !token.ExpiresAt.After(now) {
+	mintedAt := c.now()
+	if token.AccessToken == "" || !token.ExpiresAt.After(mintedAt) {
 		err := errors.New("private_key_jwt token is empty or expired")
 		c.eventAttrs(slog.LevelWarn, "token_exchange_failed", key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, err, time.Since(exchangeStart), slog.String("trigger", trigger))
 		return tokenregistry.Value{}, err
@@ -728,14 +733,21 @@ func (c *Controller) ensureToken(ctx context.Context, key instanceKey, checkSour
 	c.stateMu.Unlock()
 	newTokenDigest := digest(token.AccessToken)
 	nextRefresh := token.ExpiresAt.Add(-state.registration.RefreshBefore)
+	// A lead that covers the entire returned lifetime must not make a fresh
+	// output immediately due again for a waiting sibling. Re-evaluate the
+	// current shared deadline under outputLock rather than carrying a force
+	// decision from the caller across a concurrent exchange.
+	if !nextRefresh.After(mintedAt) {
+		nextRefresh = mintedAt.Add(max(time.Nanosecond, token.ExpiresAt.Sub(mintedAt)/2))
+	}
 	c.eventAttrs(slog.LevelInfo, "token_exchange_succeeded", key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, nil, time.Since(exchangeStart), slog.String("trigger", trigger), slog.Time("expires_at", token.ExpiresAt), slog.Time("next_refresh_at", nextRefresh))
-	shared := sharedOutput{sourceDigest: sourceDigest, tokenDigest: newTokenDigest, token: token.AccessToken, expiresAt: token.ExpiresAt}
+	shared := sharedOutput{sourceDigest: sourceDigest, tokenDigest: newTokenDigest, token: token.AccessToken, expiresAt: token.ExpiresAt, refreshAt: nextRefresh}
 	c.setSharedOutput(identity, shared)
-	c.applySharedToken(key, state.contract, state.registration, shared)
+	c.applySharedToken(key, state.contract, state.registration, shared, true)
 	return tokenregistry.Value{Token: token.AccessToken, ExpiresAt: token.ExpiresAt}, nil
 }
 
-func (c *Controller) applySharedToken(key instanceKey, contract Contract, registration Registration, shared sharedOutput) {
+func (c *Controller) applySharedToken(key instanceKey, contract Contract, registration Registration, shared sharedOutput, resetRetry bool) {
 	c.tokens.SetForProfile(key.workspace, contract.ProfileID, contract.Fingerprint, registration.AccessTokenRef, shared.token, shared.expiresAt)
 	now := c.now()
 	identity := identityKey(key.workspace, contract, registration)
@@ -746,8 +758,16 @@ func (c *Controller) applySharedToken(key instanceKey, contract Contract, regist
 			current.tokenDigest = shared.tokenDigest
 			current.expiresAt = shared.expiresAt
 			current.sourceCheckedAt = now
-			current.retryAt = time.Time{}
-			current.retryInterval = 0
+			current.pendingPublish = current.pendingPublish || current.tokenDigest != current.publishedTokenDigest || !current.expiresAt.Equal(current.publishedExpiresAt)
+			// A fresh shared output resolves refresh failures, not an owner's
+			// independent publication failure. Reuse resolves neither failure.
+			if resetRetry && !current.retryPublication {
+				current.retryAt = time.Time{}
+				current.retryInterval = 0
+			}
+			if current.expiresAt.After(now) && current.retryAt.After(current.expiresAt) {
+				current.retryAt = current.expiresAt
+			}
 		}
 	}
 	c.stateMu.Unlock()
@@ -770,44 +790,73 @@ func (c *Controller) publishGeneration(ctx context.Context, key instanceKey, sta
 	c.eventAttrs(slog.LevelInfo, "gateway_generation_publish_started", key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, nil, 0, slog.String("trigger", "token_refresh"))
 	publication, err := publishGeneration(ctx, state.workspace.Gateway, state.target, state.expiresAt)
 	if err != nil {
-		state.pendingPublish = true
-		c.scheduleRetry(key, state)
+		c.scheduleRetry(key, state, true)
 		name := "gateway_generation_publish_failed"
 		if errors.Is(err, gateway.ErrNoDelivery) {
 			name = "gateway_generation_publish_pending"
 		}
-		c.eventAttrs(slog.LevelWarn, name, key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, err, time.Since(publishStart), slog.Int64("retry_delay_ms", time.Until(state.retryAt).Milliseconds()))
+		c.eventAttrs(slog.LevelWarn, name, key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, err, time.Since(publishStart), slog.Int64("retry_delay_ms", max(0, state.retryAt.Sub(c.now()).Milliseconds())))
 		c.record("privatejwt_gateway_publish", "error", time.Since(publishStart))
 		return
 	}
-	state.pendingPublish = false
-	state.publishedTokenDigest = state.tokenDigest
-	state.publishedExpiresAt = state.expiresAt
-	state.retryAt = time.Time{}
-	state.retryInterval = 0
-	c.storeState(key, state)
+	c.stateMu.Lock()
+	if current := c.instances[key]; current != nil && !bindingChanged(*current, *state) {
+		// Record only what this RPC actually delivered. A registry refresh may
+		// have installed a newer output while the Gateway request was in flight.
+		current.publishedTokenDigest = state.tokenDigest
+		current.publishedExpiresAt = state.expiresAt
+		current.pendingPublish = current.tokenDigest != current.publishedTokenDigest || !current.expiresAt.Equal(current.publishedExpiresAt)
+		if !current.pendingPublish {
+			current.retryAt = time.Time{}
+			current.retryInterval = 0
+			current.retryPublication = false
+		}
+	}
+	c.stateMu.Unlock()
 	c.eventAttrs(slog.LevelInfo, "gateway_generation_publish_succeeded", key.workspace, key.providerID, state.target.ProviderName, key.credentialKey, state.contract.ProfileID, nil, time.Since(start), slog.String("mutation_id", safeMutationID(publication.MutationID)), slog.Uint64("resource_version", publication.ResourceVersion), slog.Int("target_receipts", publication.TargetReceiptCount), slog.Bool("supervisor_applied", false))
 	c.record("privatejwt_gateway_publish", "success", time.Since(publishStart))
 }
 
-func (c *Controller) scheduleRetry(key instanceKey, state *instance) {
-	if state.retryInterval <= 0 {
-		state.retryInterval = time.Second
+func (c *Controller) scheduleRetry(key instanceKey, state *instance, publication bool) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	current := c.instances[key]
+	if current == nil || bindingChanged(*current, *state) {
+		return
+	}
+	if current.tokenDigest != state.tokenDigest || !current.expiresAt.Equal(state.expiresAt) {
+		// The failure belongs to an older output, not the current generation.
+		if publication {
+			current.pendingPublish = current.pendingPublish || current.tokenDigest != current.publishedTokenDigest || !current.expiresAt.Equal(current.publishedExpiresAt)
+		}
+		*state = *current
+		return
+	}
+	if publication {
+		current.pendingPublish = true
+	}
+	if current.retryInterval <= 0 || current.retryPublication != publication {
+		current.retryInterval = time.Second
 	} else {
-		state.retryInterval *= 2
-		if state.retryInterval > time.Minute {
-			state.retryInterval = time.Minute
+		current.retryInterval *= 2
+		if current.retryInterval > time.Minute {
+			current.retryInterval = time.Minute
 		}
 	}
-	jittered := c.retryJitter(state.retryInterval)
+	jittered := c.retryJitter(current.retryInterval)
 	if jittered < 100*time.Millisecond {
 		jittered = 100 * time.Millisecond
 	}
 	if jittered > time.Minute+15*time.Second {
 		jittered = time.Minute + 15*time.Second
 	}
-	state.retryAt = c.now().Add(jittered)
-	c.storeState(key, state)
+	now := c.now()
+	current.retryPublication = publication
+	current.retryAt = now.Add(jittered)
+	if current.expiresAt.After(now) && current.retryAt.After(current.expiresAt) {
+		current.retryAt = current.expiresAt
+	}
+	*state = *current
 }
 
 func (c *Controller) workspaceLock(workspace string) *sync.Mutex {
@@ -869,22 +918,6 @@ func (c *Controller) pruneSharedOutputs(workspace string) {
 				delete(c.sharedOutputs, key)
 			}
 		}
-	}
-}
-
-func (c *Controller) storeState(key instanceKey, state *instance) {
-	c.stateMu.Lock()
-	defer c.stateMu.Unlock()
-	if current := c.instances[key]; current != nil {
-		current.sourceDigest = state.sourceDigest
-		current.tokenDigest = state.tokenDigest
-		current.publishedTokenDigest = state.publishedTokenDigest
-		current.expiresAt = state.expiresAt
-		current.publishedExpiresAt = state.publishedExpiresAt
-		current.sourceCheckedAt = state.sourceCheckedAt
-		current.pendingPublish = state.pendingPublish
-		current.retryAt = state.retryAt
-		current.retryInterval = state.retryInterval
 	}
 }
 

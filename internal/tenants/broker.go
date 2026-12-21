@@ -107,7 +107,7 @@ func (m *Manager) prepare(ctx context.Context, next map[string]Tenant) (map[stri
 		}
 		// No secret cache on the RPC path. Revocation and ACL denials must
 		// be observed even when a previous mapping for this workspace existed.
-		resolver, err := cache.New(id, m.baseSpec.Namespace, cache.Options{})
+		resolver, err := cache.New(id, m.baseSpec.Namespace, cache.Options{TTL: m.broker.RequestTTL, StaleIfError: m.broker.StaleIfError, MaxEntries: 256})
 		if err != nil {
 			_ = m.ids.Revoke(id.ID())
 			m.discard(pending)
@@ -164,7 +164,13 @@ type WorkspaceResolver struct {
 	Workspace string
 }
 
-func (w WorkspaceResolver) Forget(backend.Reference) {}
+func (w WorkspaceResolver) Forget(ref backend.Reference) {
+	w.Manager.mu.RLock()
+	defer w.Manager.mu.RUnlock()
+	if r := w.Manager.registrations[w.Workspace]; r != nil {
+		r.resolver.Forget(ref)
+	}
+}
 func (w WorkspaceResolver) Resolve(ctx context.Context, refs []backend.Reference) ([]string, error) {
 	m := w.Manager
 	m.mu.RLock()

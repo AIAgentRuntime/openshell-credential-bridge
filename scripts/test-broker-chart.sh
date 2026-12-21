@@ -109,11 +109,17 @@ tenant: {admin: {existingSecret: t}}"
 reject "empty bindings" schema "$V
 broker: {enabled: true, bindings: {}}
 tenant: {admin: {existingSecret: t}}"
-reject "broker with privateKeyJWT" "must be false" "$V
+helm template ocb "$CHART" -f "$CHART/examples/workspace-policy-values.yaml" \
+  --set privateKeyJWT.enabled=true --set gatewayClient.existingSecret=gc --set gateway.fsGroup=65532 \
+  --set vault.allowedPrefixes[0].mount=secret --set vault.allowedPrefixes[0].prefix=private-keys/ >"$tmp/policy-pkjwt.yaml"
+yqeq "policy with PKJWT" "$tmp/policy-pkjwt.yaml" "$CFG | .privateKeyJWT.enabled" true
+yqeq "PKJWT source mount" "$tmp/policy-pkjwt.yaml" "$CFG | .vault.allowedPrefixes[0].mount" secret
+yqeq "PKJWT source prefix" "$tmp/policy-pkjwt.yaml" "$CFG | .vault.allowedPrefixes[0].prefix" private-keys/
+reject "mapping broker with PKJWT" schema "$V
 broker: {enabled: true, bindings: {team-a: {sa: s, role: r}}}
 privateKeyJWT: {enabled: true}
 gatewayClient: {existingSecret: gc}
-gateway: {fsGroup: 1000}
+gateway: {fsGroup: 65532}
 tenant: {admin: {existingSecret: t}}"
 reject "privateKeyJWT without gatewayClient secret" schema "$V
 privateKeyJWT: {enabled: true}"
@@ -187,5 +193,16 @@ yqeq "rbac: issue only for the bound SA" "$RB" 'select(.kind=="Role") | .rules[0
 yqeq "rbac: matching RoleBinding namespace" "$RB" 'select(.kind=="RoleBinding") | .metadata.namespace' "$ns"
 yqeq "rbac: RoleBinding refs Role" "$RB" 'select(.kind=="RoleBinding") | .roleRef.name' ocb-broker
 yqeq "rbac: subject is Gateway SA" "$RB" 'select(.kind=="RoleBinding") | .subjects[0].name' openshell
+
+# Policy-only Broker active discovery derives path authority from Vault roles.
+helm template ocb "$CHART" -f "$CHART/examples/workspace-policy-values.yaml" \
+  --set activeHCV.enabled=true --set activeHCV.pollInterval=5s \
+  --set gatewayClient.existingSecret=operator-tls --set gateway.fsGroup=65532 --set-json 'vault.allowedPrefixes=[]' \
+  --show-only templates/configmap.yaml >"$tmp/active-policy.yaml"
+yq '.data."credential-bridge.yaml"' "$tmp/active-policy.yaml" >"$tmp/active-config.yaml"
+yqeq 'active policy-only Broker accepts empty legacy prefixes' "$tmp/active-config.yaml" '.activeHCV.enabled' 'true'
+yqeq 'active Broker rendered authority remains policyOnly' "$tmp/active-config.yaml" '.broker.policyOnly' 'true'
+yqeq 'active Broker preserves explicitly empty prefixes' "$tmp/active-config.yaml" '.vault.allowedPrefixes | length' '0'
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

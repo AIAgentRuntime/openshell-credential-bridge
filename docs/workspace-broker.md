@@ -107,3 +107,38 @@ You are done with configuration. There is no Bridge endpoint to call and no toke
 Use a test database first. Start a fresh application request and check whether the connection succeeds. Keep passwords out of logs and screenshots. Saving the provider checks the reference format and workspace. Vault checks access when Gateway actually requests the credential.
 
 If a read fails, verify the workspace, case of the field name and the `/data/` segment. Ask the platform team to check the [login and read permissions](gateway-install-verification.md). Send the error code and time of the request. Keep sensitive paths, tokens and values out of support tickets.
+
+## Private-key JWT sources
+
+Explicit policy-only broker mode supports `privateKeyJWT.enabled` through the existing Gateway
+client-mTLS discovery path. Each discovered workspace uses its approved broker
+binding and current registration. Unknown workspaces and unavailable or replaced
+registrations fail closed; there is no default Vault identity fallback.
+
+Policy-only Vault broker private-key sources use the explicitly configured
+workspace identity and its Vault ACLs rather than `vault.allowedPrefixes`. A
+KV path grant includes every field in that object; configure exact path grants.
+Legacy/static sources retain their prefix protection. Mapping broker mode with PKJWT is rejected:
+existing mappings also refresh fields into tenant runtime values, so private PEM
+sources must not be added there merely to authorize PKJWT reads. There is no
+private-key mapping bypass or new mapping category. The source is read fresh through the broker
+resolver, bypassing any configured request TTL and stale fallback. Configuring
+a source prefix does not grant Vault permission. File-backed and legacy non-broker sources retain
+their existing constraints. No system RPC identity is inferred: providers without
+a concrete workspace cannot use broker private-key sources.
+
+Refresh occurs inclusively at the refresh-before deadline even when PEM is
+unchanged. When the lead covers the token lifetime, the next deadline uses half
+the returned lifetime to avoid repeated sibling exchanges. A failed exchange
+keeps the old memory token usable only until its original hard expiry. Exchange
+and pending publication retries use bounded backoff, clamped to a still-valid
+token's expiry. Publication tracks both token value and expiry, and stale RPC
+completions cannot overwrite a replacement binding or a newer output.
+
+Synthetic outputs remain owner-bound, expiring process memory. They are not
+written to Vault or routed through VaultInject. Automatic ordinary HCV refresh
+is a separate opt-in feature; see [active HCV refresh](../README.md#active-hcv-binding-refresh-local-protocol-extension)
+for its local Gateway dependency, TTL/stale rules and compatibility boundary.
+VaultInject authorization is unchanged. Tests use fake identities, in-memory
+storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
+Vault, Gateway or identity-provider deployment.
