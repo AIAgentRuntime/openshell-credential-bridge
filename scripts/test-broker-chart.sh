@@ -110,8 +110,11 @@ reject "empty bindings" schema "$V
 broker: {enabled: true, bindings: {}}
 tenant: {admin: {existingSecret: t}}"
 helm template ocb "$CHART" -f "$CHART/examples/workspace-policy-values.yaml" \
-  --set privateKeyJWT.enabled=true --set gatewayClient.existingSecret=gc --set gateway.fsGroup=65532 >"$tmp/policy-pkjwt.yaml"
+  --set privateKeyJWT.enabled=true --set gatewayClient.existingSecret=gc --set gateway.fsGroup=65532 \
+  --set vault.allowedPrefixes[0].mount=secret --set vault.allowedPrefixes[0].prefix=private-keys/ >"$tmp/policy-pkjwt.yaml"
 yqeq "policy with PKJWT" "$tmp/policy-pkjwt.yaml" "$CFG | .privateKeyJWT.enabled" true
+yqeq "PKJWT source mount" "$tmp/policy-pkjwt.yaml" "$CFG | .vault.allowedPrefixes[0].mount" secret
+yqeq "PKJWT source prefix" "$tmp/policy-pkjwt.yaml" "$CFG | .vault.allowedPrefixes[0].prefix" private-keys/
 reject "mapping broker with PKJWT" schema "$V
 broker: {enabled: true, bindings: {team-a: {sa: s, role: r}}}
 privateKeyJWT: {enabled: true}

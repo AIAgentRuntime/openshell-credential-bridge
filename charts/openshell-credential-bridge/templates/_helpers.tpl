@@ -117,7 +117,7 @@ reader:
       {{- toYaml .Values.reader.files.mappings | nindent 6 }}
 {{- end }}
 vault:
-  {{- if not $brokerEnabled }}
+  {{- if or (not $brokerEnabled) .Values.privateKeyJWT.enabled }}
   allowedPrefixes:
     {{- toYaml .Values.vault.allowedPrefixes | nindent 4 }}
   {{- end }}
