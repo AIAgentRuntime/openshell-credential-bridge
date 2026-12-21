@@ -199,7 +199,13 @@ func NewControllerWithRegistry(registrations []Registration, workspaces []Worksp
 	defaultSource := "vault"
 	registry := make(map[registrationKey]Registration, len(registrations))
 	for _, registration := range registrations {
-		if registration.SourceMode == "vault" || registration.SourceMode == "files" {
+		if registration.SourceMode == "" {
+			registration.SourceMode = "vault"
+		}
+		if registration.SourceMode != "" && registration.SourceMode != "vault" {
+			return nil, errors.New("private_key_jwt sources require workspace Vault Broker")
+		}
+		if registration.SourceMode == "vault" {
 			defaultSource = registration.SourceMode
 		}
 		if registration.ProfileID == "" || registration.PrivateKeyRef == "" || registration.AccessTokenRef == "" || registration.TokenEndpoint == "" || registration.ClientID == "" || registration.CredentialKey == "" {
@@ -268,6 +274,9 @@ func NewControllerWithRegistry(registrations []Registration, workspaces []Worksp
 // Gateway client performs all-workspaces discovery, while named workspace
 // operations are selected from each discovered Provider instance.
 func NewControllerWithGateway(client Gateway, providerPollInterval time.Duration, reader Reader, defaultSource string, logger *slog.Logger, observer *observe.Observer, tokens *tokenregistry.Registry) (*Controller, error) {
+	if defaultSource != "" && defaultSource != "vault" {
+		return nil, errors.New("private_key_jwt sources require workspace Vault Broker")
+	}
 	if client == nil || providerPollInterval <= 0 {
 		return nil, errors.New("private_key_jwt Gateway client and provider poll interval are required")
 	}
@@ -277,7 +286,7 @@ func NewControllerWithGateway(client Gateway, providerPollInterval time.Duration
 	}
 	controller.gateway = client
 	controller.providerPollInterval = providerPollInterval
-	if defaultSource == "files" || defaultSource == "vault" {
+	if defaultSource == "vault" {
 		controller.defaultSource = defaultSource
 	}
 	return controller, nil

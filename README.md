@@ -4,9 +4,9 @@ Give OpenShell the **location** of a password in HashiCorp Vault. When an applic
 
 | I want to… | Start here |
 | --- | --- |
-| See it working on the existing lab cluster | [Run four checks on 190](docs/policy-lab.md) |
+| Run an isolated acceptance check | [Use the Broker test matrix](docs/policy-lab.md) |
 | Use a Vault field in my application | [Set one provider credential](docs/workspace-broker.md) |
-| Keep running sandboxes current when Vault rotates | [Push Vault changes to provider credentials](docs/use-case-vault-inject.md) |
+| Keep running sandboxes current when Vault rotates | [Enable active HCV reconciliation](#active-hcv-binding-refresh-local-protocol-extension) |
 | Install OCB alongside OpenShell Gateway | [Follow the Helm guide](charts/openshell-credential-bridge/README.md) |
 | Find out which names to put in the configuration | [Send this checklist to the Vault team](docs/enterprise-hcv-tenancy.md) |
 | Fix a failed read | [Check the deployment](docs/gateway-install-verification.md) |
@@ -29,9 +29,8 @@ Enable the broker and give it one identity per workspace. This is the identity s
 broker:
   enabled: true
   audience: vault
-tenant:
-  workspaces:
-    - workspace: t-00000-os-1-rt
+  bindings:
+    t-00000-os-1-rt:
       sa: vault-sa
       role: runtime-one-reader
 ```
@@ -54,8 +53,7 @@ The [architecture guide](docs/design.md) explains these boundaries. See the [doc
 
 `activeHCV.enabled: true` enables automatic discovery of committed Bridge
 credential handles in explicitly configured broker workspaces. It requires
-`broker.enabled: true`, `broker.policyOnly: true`, Vault reader mode, and
-`vaultInject.enabled: false`. Configure
+`broker.enabled: true` and explicit workspace bindings. Configure
 `activeHCV.pollInterval` explicitly (1s–24h). `broker.requestTTL` defaults to
 `0` for fresh request reads; a positive duration opts into bounded caching.
 The poll interval is independent of request TTL; reconciliation bypasses TTL.
@@ -75,7 +73,7 @@ publication bookkeeping only after a complete scoped snapshot. Every
 publication rechecks the immutable provider identity and exact discovered
 resource version and uses CAS. Inventory is never a Vault scan. The watcher
 excludes profile-owned PKJWT outputs even before registry initialization and
-never handles managed values or file readers.
+never handles managed values.
 
 Cold discovery performs one controlled generation publication. Successful
 publication state is separate from request caching; unchanged values are read
@@ -93,10 +91,16 @@ It never advances freshness. Authentication, permission, missing-value and
 non-transient failures fail closed. Background and PKJWT reads always bypass
 this fallback. This does not promise immediate runtime revocation.
 
-Policy-only Broker active HCV and PKJWT Vault inputs use the explicitly selected
-workspace role's Vault ACLs rather than `vault.allowedPrefixes`. Configure each
-role for its exact KV data paths: a Vault KV path grant includes all fields in
-that object. Exact Broker mappings still restrict fields. Legacy/static/files
-and mapping-mode signing/active reads retain their prefix or file constraints.
-Unknown workspaces have no default identity fallback. PKJWT input and active
-watcher reads remain force-fresh; explicit Vault denials cannot use stale values.
+All HCV reads, including ordinary references, active refresh and PKJWT signing
+inputs, use the explicit workspace Broker role's Vault ACLs. A KV document/path
+grant includes all sibling fields in that object. Field selectors and transforms
+choose data; they are not Bridge authorization rules. Unknown workspaces have
+no default, system, static-role or ambient identity fallback.
+
+This is a breaking HCV configuration change. Read prefixes, field mappings,
+static role maps/projected Vault login tokens, files-backed HCV, mapping-driven
+VaultInject and the mapping management API/CLI have been removed. Old config
+keys are rejected; there are no compatibility aliases or replacement locator
+schemes. Every `hcv:` locator requires a live configured Broker identity.
+Independently existing non-HCV managed/bootstrap storage remains available with
+`storage.allowManaged: true`, including when Broker is disabled.

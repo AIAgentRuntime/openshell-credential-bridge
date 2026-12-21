@@ -43,7 +43,7 @@ Gateway and the Bridge communicate over a private Unix socket. There is no user-
 | Handle ownership and reference records | Bridge SQLite volume by default, or PostgreSQL | Existing references still work with the matching store and encryption key |
 | Store encryption key | Kubernetes Secret mounted into the Bridge | Reuse the same Secret |
 
-The broker bypasses the value cache on Gateway requests. Reusing a valid Vault session saves a login. It does not reuse an earlier password. A fresh read can see rotation immediately. Applications that already received credentials may need their own refresh or restart.
+The broker defaults to fresh Gateway requests (`broker.requestTTL: 0s`). Reusing a valid Vault session saves a login. Opt-in positive request TTL can reuse a scoped value; optional transient stale fallback ends at original fetch + TTL + grace. Fresh active/PKJWT reads bypass both. A fresh read can observe rotation. Applications that already received credentials may need their own refresh or restart.
 
 The driver also has an in-memory storage option for local tests. It loses handle records on restart. The Helm chart supports SQLite and PostgreSQL. The [retained lab](policy-lab.md) uses persistent SQLite.
 

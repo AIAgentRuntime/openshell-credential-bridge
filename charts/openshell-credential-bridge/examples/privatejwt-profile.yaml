@@ -14,7 +14,7 @@
 #   openshell.ai/credential-bridge/v1/credentials.<name>.kind
 #   ...private_key_ref, access_token_ref, client_id
 #   optional: audience (default token_url), assertion_ttl (default 120s),
-#             source (vault|files), source_poll_interval, token_timeout,
+#             source (vault only), source_poll_interval, token_timeout,
 #             insecure_skip_verify (boolean, default false; MITM-risky TLS skip for this credential's token HTTP client only)
 # Opt-in requires refresh.strategy=external AND credentials.<name>.kind=private_jwt_refresh.
 # There is no profile-wide kind. Unknown annotations are ignored.

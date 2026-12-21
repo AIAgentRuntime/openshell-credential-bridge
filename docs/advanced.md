@@ -17,20 +17,12 @@ Set `driver.image.repository` to the repository and `driver.image.tag` to the ta
 
 ## Choose the right example
 
-All paths in this table refer to the [chart examples](../charts/openshell-credential-bridge/examples/README.md). Start with a single mode. The settings for static identities and field registration are intentionally separate from the workspace-based installation.
-
-| Requirement | Starting point | Important boundary |
-| --- | --- | --- |
-| One service account per workspace | `workspace-policy-values.yaml` | Native Kubernetes TokenRequest and Vault policies. No management listener. |
-| One Gateway account trusted by Vault | `bridge-values.yaml` | Static mode uses configured path restrictions and the Gateway's projected JWT. |
-| Several Vault roles trust the same Gateway account | `workspace-identities-values.yaml` | A caller with that account may sign in under any role that trusts it. Review fallback access. |
-| Explicit field registration | `broker-values.yaml` | Requires a protected management API. See [registration mode](tenant-api-testing.md). |
-| Push Vault changes into running sandboxes | `vault-inject-values.yaml` | Requires the management API and Gateway client mTLS. See the [vault inject walkthrough](use-case-vault-inject.md). |
-| Vault Agent or CSI supplies files | `files-vault-agent-values.yaml` or `files-csi-values.yaml` | Uses exact file mappings. Incompatible with the Vault broker. |
-| OAuth token exchange | `privatejwt-values.yaml` | Requires a provider profile and Gateway client authentication. Incompatible with the workspace broker. |
-| PostgreSQL | `postgres-values.yaml` | Use only the database settings when adapting the workspace example. |
-
-The [raw deployment templates](../deploy/README.md) illustrate the static setup. They are maintained separately from the Helm walkthrough.
+All HCV deployments use explicit workspace Broker bindings and Vault role ACLs.
+Start with `workspace-policy-values.yaml` or `broker-values.yaml`. Use
+`privatejwt-values.yaml` for Broker-backed token exchange and adapt only the
+database settings from `postgres-values.yaml` when needed. The default
+`activeHCV.enabled: false` works without the companion inventory extension;
+opt-in active refresh requires that local OpenShell interface.
 
 ## Storage choices
 
@@ -41,15 +33,6 @@ A standalone driver can use an in-memory SQLite database for disposable tests. E
 ## Managed credentials
 
 By default the walkthrough accepts Vault references. If your Gateway needs to store ordinary credentials such as SSH host keys, review `storage.allowManaged` separately. Enabling it allows encrypted storage of ordinary values supplied by Gateway. Keep business secrets in Vault and submit only their references.
-
-## Mounted credential files
-
-Use an image that supports the file reader. The same provider reference syntax works with a file for each field. The Bridge reads the file again on each request and preserves the bytes, including a trailing newline. It does not contact Vault or fall back to another source in this mode.
-
-1. Choose [Secrets Store CSI](../charts/openshell-credential-bridge/examples/files-csi-values.yaml) with its [SecretProviderClass](../charts/openshell-credential-bridge/examples/files-csi-secretproviderclass.yaml), or a [Vault Agent sidecar](../charts/openshell-credential-bridge/examples/files-vault-agent-values.yaml) with its [Agent configuration](../charts/openshell-credential-bridge/examples/files-vault-agent-configmap.yaml).
-2. Set `reader.backend` to `files`. Map each mount, logical path and field to a file beneath an approved mount root. Use a mount name without an internal or final `/data` segment. The parser splits on the first `/data/`.
-3. Mount the credential directory read-only in the Bridge. Avoid `subPath` on rotating credential files. For Vault Agent, keep the producer before OCB and wait for the first nonempty file before starting OCB.
-4. Test both a valid read and rotation. Missing, empty, oversized, invalid UTF-8 and non-regular files fail. Paths that escape an approved root fail. A response over 16 MiB or beyond the shared response budget returns `ResourceExhausted`.
 
 ## PostgreSQL
 
@@ -65,24 +48,6 @@ Set `storage.backend` to `postgres` and `storage.postgres.existingSecret` to the
 Run the one-time initialization Job for a fresh schema. It needs permission to create tables. Runtime needs permission to read and update the records. Keep both tables in the same schema and use the same logical database for every connection. Use a direct connection or session pooling because initialization uses a session-level advisory lock. Transaction pooling is unsupported.
 
 The driver checks the schema and encryption key at startup. Restore the complete store with its original key if validation fails. There is no automatic migration from SQLite.
-
-## Vault inject (provider refresh)
-
-`vaultInject.enabled` lets a tenant mapping entry name one or more Gateway provider
-credentials (`mapping[].inject`: provider name and credential key). The mapping's
-existing rotation loop reads the Vault field; when the value changes (and once on
-first observation after onboarding or restart), Bridge calls Gateway
-`UpdateProvider` with only the entry's derived `hcv:<mount>/data/<logical>#<key>`
-reference over the client-mTLS Gateway connection, after dropping that reference
-from the workspace's read cache. Gateway re-stores the reference through the
-credential driver, advances the provider revision and re-delivers the credential
-to attached sandboxes; with `stable_placeholder: true` the sandbox placeholder is
-unchanged and the next resolution reads the new Vault value. No resolved value is
-sent to Gateway. A failed push is retried on the next mapping rotation tick.
-Targets require the Gateway client configuration (`gateway.*`) and
-`reader.backend: vault`; the tenant namespace is the workspace. The
-[step-by-step walkthrough](use-case-vault-inject.md) provisions a test tenant and
-verifies the flow by hand.
 
 ## Bridge-managed `private_key_jwt` profiles
 
@@ -158,7 +123,7 @@ in profile `annotations` under prefix `openshell.ai/credential-bridge/v1/`:
 | `credentials.<name>.assertion_algorithm` | Optional; `RS256` (default) or `PS256` |
 | `credentials.<name>.certificate_thumbprint` | Required for `PS256`; unpadded base64url SHA-256 of registered certificate DER; rejected with RS256 |
 | `credentials.<name>.assertion_ttl` | Optional; default `120s` |
-| `credentials.<name>.source` | Optional `vault` or `files` |
+| `credentials.<name>.source` | Optional `vault`; other sources are rejected |
 | `credentials.<name>.source_poll_interval` | Private-key reread cadence |
 | `credentials.<name>.token_timeout` | Token HTTP timeout |
 | `credentials.<name>.insecure_skip_verify` | Optional boolean; default `false`. When `true`, only this credential's OAuth token HTTP client skips TLS CA and hostname verification. Gateway mTLS and Vault TLS are unchanged. This is MITM-risky; prefer a trusted CA. |
@@ -166,7 +131,7 @@ in profile `annotations` under prefix `openshell.ai/credential-bridge/v1/`:
 For Microsoft Entra application certificate credentials, upload the public X.509
 certificate to the application's **Certificates & secrets > Certificates** and
 keep its matching RSA private key (at least 2048 bits, PKCS#1 or PKCS#8 PEM) in
-the existing Vault KV reader or mounted-file reader. Vault Transit is not used.
+the explicitly selected workspace Broker Vault role. Vault Transit is not used.
 Set these per-credential annotations (replace `access_token` with the credential
 name), alongside the existing `kind`, `client_id`, `private_key_ref`, and
 `access_token_ref` annotations:
@@ -210,8 +175,8 @@ import is create-only, and `openshell profile update` needs `resource_version`).
 Helm `privateKeyJWT.providerPollInterval` (default `60s`) is the global Gateway
 `ListProviders` discovery interval. `access_token_ref` is the stable hcv identity for
 the in-memory registry; Bridge does not rewrite it. On a cache miss or after restart, the registry refreshes the token
-synchronously; if no binding is registered, normal hcv resolution remains the
-fallback. Each changed token is held transiently, installed in the owner-bound
+synchronously; a locator not owned by a registered synthetic output is an ordinary HCV read
+and still requires the same live workspace Broker identity and Vault ACLs. Each changed token is held transiently, installed in the owner-bound
 in-memory registry, and published through CAS `UpdateProvider` using only expiry
 and a random, non-secret controller-owned delivery-generation nonce. Source-change
 fingerprints stay internal and are never logged, metered, sent to Gateway, or
@@ -223,3 +188,11 @@ OpenShell v0.1.11 does not expose a runtime-capability query. The external
 enabled as an explicit deployment prerequisite; Bridge does not claim to detect
 it automatically. No Vault write allowlist is required for privatejwt, and Vault
 KV history is not modified by the controller.
+
+## Low-level operator code
+
+The internal Vault transport and field-writer helpers retain their independently
+scoped caller contracts and tests. They are not exposed through a Bridge RPC,
+management listener or CLI and do not authorize HCV reads. Static role/JWT file
+settings are not accepted by the Bridge configuration loader. The runtime always
+obtains HCV credentials through explicit workspace Broker TokenRequests.

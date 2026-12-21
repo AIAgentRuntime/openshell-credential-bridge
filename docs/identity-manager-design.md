@@ -17,7 +17,7 @@ For example, two namespaces can each contain an account named `vault-sa`. Their 
 
 - **Kubernetes login token.** The [token client](../internal/kubejwt/kubejwt.go) reads the Gateway Pod's current projected token on each login and requests a workspace token for one audience. It requests 900 seconds. Kubernetes decides the actual lifetime.
 - **Vault session.** The [Vault client](../internal/vault/client.go) schedules a new broker login after about two thirds of the Vault token lifetime or ten minutes, whichever is earlier. This rechecks delegated Kubernetes permissions. The Bridge can reuse the current session for multiple reads.
-- **KV value.** Each Gateway resolution reads the selected document again. A failed read returns an error. A password from an earlier read is never used as a fallback.
+- **KV value.** Request TTL defaults to zero. Positive `broker.requestTTL` enables bounded per-workspace caching; optional `staleIfError` applies only after actual transient failures and never extends the original deadline. Authentication, permission and other hard failures evict/fail closed. Active and PKJWT reads always bypass both TTL and stale fallback.
 - **Workspace binding.** Update Helm values and roll out the Gateway using the [upgrade steps](../charts/openshell-credential-bridge/README.md#add-or-remove-a-workspace). Removing the entry prevents further resolution through that workspace after rollout.
 
 ## Revoke access

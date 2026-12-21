@@ -1,44 +1,34 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestBrokerBoundary(t *testing.T) {
 	c := defaults()
-	c.Reader.Backend = "vault"
-	c.Server.AdminAddress = "127.0.0.1:9092"
-	c.Broker = Broker{Enabled: true, Audience: "vault", Bindings: map[string]Binding{"team-a": {SA: "vault-sa", Role: "team-a-reader"}}}
-	if err := c.validateBroker(); err != nil {
+	c.Vault.Address = "https://vault.example.com"
+	c.Broker = Broker{Enabled: true, Audience: "vault", Bindings: map[string]Binding{"team-a": {SA: "vault-sa", Role: "reader"}}}
+	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	c.PrivateKeyJWT.Enabled = true
-	if c.validateBroker() == nil {
-		t.Fatal("mapping broker accepted PKJWT")
-	}
-	c.Broker.PolicyOnly = true
-	c.Server.AdminAddress = ""
-	if err := c.validateBroker(); err != nil {
-		t.Fatal(err)
-	}
-	c.PrivateKeyJWT.Enabled = false
-	c.Broker.PolicyOnly = false
-	c.Server.AdminAddress = "127.0.0.1:9092"
-	for name, change := range map[string]func(*Config){
-		"files":            func(v *Config) { v.Reader.Backend = "files" },
-		"fallback":         func(v *Config) { v.Vault.Auth.Roles = map[string]string{"team-a": "another"} },
-		"unbound":          func(v *Config) { v.Broker.Bindings = nil },
-		"missing audience": func(v *Config) { v.Broker.Audience = "" },
-		"invalid target":   func(v *Config) { v.Broker.Bindings = map[string]Binding{"../x": {SA: "vault-sa", Role: "reader"}} },
-		"invalid SA":       func(v *Config) { v.Broker.Bindings = map[string]Binding{"team-a": {SA: "../default", Role: "reader"}} },
-		"no role":          func(v *Config) { v.Broker.Bindings = map[string]Binding{"team-a": {SA: "vault-sa"}} },
-		"directory":        func(v *Config) { v.Broker.TokenDirectory = "tokens" },
-		"no admin":         func(v *Config) { v.Server.AdminAddress = "" },
-	} {
+	for name, edit := range map[string]func(*Config){"bindings": func(c *Config) { c.Broker.Bindings = nil }, "audience": func(c *Config) { c.Broker.Audience = "" }, "workspace": func(c *Config) { c.Broker.Bindings = map[string]Binding{"../bad": {SA: "sa", Role: "r"}} }, "role": func(c *Config) { c.Broker.Bindings = map[string]Binding{"team-a": {SA: "sa"}} }, "SA": func(c *Config) { c.Broker.Bindings = map[string]Binding{"team-a": {SA: "../bad", Role: "r"}} }, "stale without ttl": func(c *Config) { c.Broker.StaleIfError = time.Second }} {
 		t.Run(name, func(t *testing.T) {
 			v := c
-			change(&v)
-			if v.validateBroker() == nil {
-				t.Fatal("unsafe configuration accepted")
+			edit(&v)
+			if v.Validate() == nil {
+				t.Fatal("unsafe Broker configuration accepted")
 			}
 		})
+	}
+}
+func TestRemovedHCVConfigurationIsRejected(t *testing.T) {
+	for _, doc := range []string{"vault: {writeAllowedPrefixes: []}", "vault: {allowedPrefixes: []}", "vault: {auth: {role: ambient}}", "vault: {auth: {roles: {a: ambient}}}", "vault: {auth: {jwtPath: /run/jwt}}", "reader: {backend: files}", "vaultInject: {enabled: true}", "broker: {policyOnly: true}", "broker: {tokenDirectory: /run/tokens}", "server: {adminAddress: '127.0.0.1:9092'}", "tenant: {mappings: []}"} {
+		if _, err := loadText(t, doc); err == nil {
+			t.Fatalf("removed contract accepted: %s", doc)
+		}
+	}
+	if _, err := loadText(t, "storage: {allowManaged: true}"); err != nil {
+		t.Fatal("non-HCV managed mode rejected", err)
 	}
 }

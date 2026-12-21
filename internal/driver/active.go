@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+
 	model "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
@@ -53,20 +54,11 @@ func (d *Driver) ReadActiveReference(ctx context.Context, owner storage.Owner, h
 	if memoryOwned() {
 		return "", status.Error(codes.FailedPrecondition, "memory output is not an ordinary HCV input")
 	}
-	// Only trusted policy-only Broker identities replace the legacy prefix gate.
 	plain, transform, err := splitTransform(reference)
 	if err != nil {
 		return "", err
 	}
-	var ref backend.Reference
-	if d.options.PolicyOnlyBroker {
-		if d.options.AuthorizeField == nil {
-			return "", status.Error(codes.PermissionDenied, "active Broker authorization unavailable")
-		}
-		ref, err = d.authorizeField(plain, owner.Workspace)
-	} else {
-		ref, err = AuthorizeReference(plain, owner.Workspace, d.options.AllowedPrefixes, d.options.WorkspacePrefixes)
-	}
+	ref, err := d.authorizeField(plain, owner.Workspace)
 	if err != nil {
 		return "", err
 	}
@@ -86,14 +78,4 @@ func (d *Driver) ReadActiveReference(ctx context.Context, owner storage.Owner, h
 		return "", status.Error(codes.Unavailable, "active HCV read incomplete")
 	}
 	return transform.apply(values[0])
-}
-
-// AuthorizeActiveReference preserves provider field transforms while checking
-// the exact underlying locator with the established strict prefix policy.
-func AuthorizeActiveReference(value, workspace string, allowed []backend.Prefix, workspacePrefixes func(string) ([]backend.Prefix, bool)) (backend.Reference, error) {
-	plain, _, err := splitTransform(value)
-	if err != nil {
-		return backend.Reference{}, err
-	}
-	return AuthorizeReference(plain, workspace, allowed, workspacePrefixes)
 }

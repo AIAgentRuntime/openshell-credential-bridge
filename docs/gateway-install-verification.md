@@ -24,12 +24,12 @@ A successful probe confirms that the private socket responds. It does not perfor
 ## 2. Did the broker load the right workspace?
 
 ```bash
-helm get manifest bridge -n "$NS" | grep -A 12 'policyOnly:'
+helm get manifest bridge -n "$NS" | grep -A 12 'broker:'
 kubectl -n "$NS" get "$KIND" "$WORKLOAD" \
   -o jsonpath='{.spec.template.spec.serviceAccountName}{"\n"}'
 ```
 
-Expect `policyOnly: true` and the intended workspace entry. Check the actual Pod service account against the RoleBinding subject. Verify the account-specific TokenRequest permission using [step 3](../charts/openshell-credential-bridge/README.md#3-grant-access-to-one-service-account).
+Expect `broker.enabled: true` and the intended workspace entry. Check the actual Pod service account against the RoleBinding subject. Verify the account-specific TokenRequest permission using [step 3](../charts/openshell-credential-bridge/README.md#3-grant-access-to-one-service-account).
 
 ## 3. Can the application really read the field?
 

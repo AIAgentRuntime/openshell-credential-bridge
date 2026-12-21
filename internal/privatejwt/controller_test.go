@@ -151,15 +151,6 @@ func (w *fakeControllerWriter) Write(_ context.Context, _, reference, value stri
 	return nil
 }
 
-func (w *fakeControllerWriter) latest() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.values) == 0 {
-		return ""
-	}
-	return w.values[len(w.values)-1]
-}
-
 type fakeSandbox struct {
 	value string
 }
@@ -413,43 +404,6 @@ func TestNewControllerAppliesRefreshBeforeDefault(t *testing.T) {
 	registration := controller.registrations[registrationKey{profileID: "profile", registrationID: "service-auth"}]
 	if registration.RefreshBefore != defaultRefreshBefore {
 		t.Fatalf("refreshBefore = %s, want %s", registration.RefreshBefore, defaultRefreshBefore)
-	}
-}
-
-func TestControllerUsesExplicitFilesSourceMode(t *testing.T) {
-	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile()}
-	reader := &fakeControllerReader{values: []string{"key-a"}}
-	writer := &fakeControllerWriter{}
-	controller, err := NewController([]Registration{testRegistration("files")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
-	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
-	if len(reader.modes) != 1 || reader.modes[0] != "files" {
-		t.Fatalf("source modes = %v, want [files]", reader.modes)
-	}
-}
-
-func TestControllerFilesSourceRotationUsesMemoryToken(t *testing.T) {
-	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile()}
-	reader := &fakeControllerReader{values: []string{"key-a", "key-b"}}
-	writer := &fakeControllerWriter{}
-	controller, err := NewController([]Registration{testRegistration("files")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
-	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
-	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-a" {
-		t.Fatalf("memory output after first exchange = %q, want access-key-a", got)
-	}
-	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
-	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-b" {
-		t.Fatalf("memory output after rotation = %q, want access-key-b", got)
-	}
-	if len(writer.values) != 0 || len(gatewayFake.updates) != 2 {
-		t.Fatalf("memory writes/updates = %d/%d, want 0/2", len(writer.values), len(gatewayFake.updates))
 	}
 }
 

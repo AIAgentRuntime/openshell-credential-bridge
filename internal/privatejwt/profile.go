@@ -154,8 +154,8 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 		return Contract{}, err
 	}
 	source := strings.ToLower(get("source"))
-	if source != "" && source != "vault" && source != "files" {
-		return Contract{}, errors.New("source must be vault or files")
+	if source != "" && source != "vault" {
+		return Contract{}, errors.New("source must be vault (workspace Broker)")
 	}
 	assertionTTL, err := parseDuration(get("assertion_ttl"), DefaultAssertionTTL)
 	if err != nil {

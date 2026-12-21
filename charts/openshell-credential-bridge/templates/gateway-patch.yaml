@@ -2,16 +2,16 @@
 Strategic-merge patches consumed by the Gateway chart's post-renderer.
 */ -}}
 {{- if .Values.render.gatewayPatch }}
-{{- $vaultReader := eq (include "bridge.readerBackend" .) "vault" }}
+{{- $vaultReader := .Values.broker.enabled }}
 {{- /* helm evaluates every ternary branch eagerly, so guard the include instead. */ -}}
 {{- $caName := "" }}
 {{- if $vaultReader }}{{- $caName = include "bridge.caConfigMapName" . }}{{- end }}
 {{- $privateJWT := .Values.privateKeyJWT.enabled }}
-{{- $gatewayClient := or $privateJWT .Values.vaultInject.enabled .Values.activeHCV.enabled }}
+{{- $gatewayClient := or $privateJWT .Values.activeHCV.enabled }}
 {{- $broker := $.Values.broker | default dict }}
 {{- $brokerEnabled := $broker.enabled | default false }}
 {{- if $gatewayClient }}
-{{- if not .Values.gatewayClient.existingSecret }}{{ fail "gatewayClient.existingSecret is required when privateKeyJWT.enabled or vaultInject.enabled is true" }}{{ end }}
+{{- if not .Values.gatewayClient.existingSecret }}{{ fail "gatewayClient.existingSecret is required for privateKeyJWT or activeHCV" }}{{ end }}
 {{- if not .Values.gateway.fsGroup }}{{ fail "gateway.fsGroup is required with gatewayClient.existingSecret" }}{{ end }}
 {{- if and .Values.gatewayClient.serverCA.existingSecret .Values.gatewayClient.serverCA.existingConfigMap }}{{ fail "gatewayClient.serverCA.existingSecret and existingConfigMap are mutually exclusive" }}{{ end }}
 {{- end }}
@@ -54,11 +54,6 @@ spec:
           volumeMounts:
             - name: credential-bridge-socket
               mountPath: /socket
-        {{- if eq (include "bridge.readerBackend" $) "files" }}
-        {{- with $.Values.reader.files.initContainers }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-        {{- end }}
         - name: credential-bridge
           image: {{ include "bridge.image" $ | quote }}
           imagePullPolicy: {{ $.Values.driver.image.pullPolicy }}
@@ -91,22 +86,12 @@ spec:
             - name: credential-bridge-socket
               mountPath: /run/openshell
               subPath: openshell
-            {{- if and $vaultReader (not $brokerEnabled) }}
-            - name: credential-bridge-vault-token
-              mountPath: /var/run/secrets/credential-bridge
-              readOnly: true
-            {{- end }}
             {{- if $brokerEnabled }}
             # The broker mints per-workspace tokens through the Kubernetes API
             # with the Gateway Pod's projected identity (token + CA + namespace).
             - name: credential-bridge-gateway-api
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
-            {{- if $broker.existingSecret }}
-            - name: credential-bridge-broker-tokens
-              mountPath: /etc/ocb-workspaces
-              readOnly: true
-            {{- end }}
             {{- end }}
             {{- include "bridge.storageMounts" $ | nindent 12 }}
             {{- if $gatewayClient }}
@@ -117,11 +102,6 @@ spec:
             - name: credential-bridge-gateway-server-ca
               mountPath: /run/secrets/gateway-server-ca
               readOnly: true
-            {{- end }}
-            {{- end }}
-            {{- if eq (include "bridge.readerBackend" $) "files" }}
-            {{- with $.Values.reader.files.volumeMounts }}
-            {{- toYaml . | nindent 12 }}
             {{- end }}
             {{- end }}
             {{- if $caName }}
@@ -143,16 +123,6 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
-        {{- if and $vaultReader (not $brokerEnabled) }}
-        - name: credential-bridge-vault-token
-          projected:
-            defaultMode: 0440
-            sources:
-              - serviceAccountToken:
-                  path: token
-                  audience: {{ $.Values.vault.auth.jwtAudience | quote }}
-                  expirationSeconds: 3600
-        {{- end }}
         # Only broker mode also mounts the API identity on the OCB sidecar.
         - name: credential-bridge-gateway-api
           projected:
@@ -169,13 +139,6 @@ spec:
                     - path: namespace
                       fieldRef:
                         fieldPath: metadata.namespace
-        {{- if and $brokerEnabled $broker.existingSecret }}
-        # Per-workspace onboarding bearer tokens, keys named by workspace.
-        - name: credential-bridge-broker-tokens
-          secret:
-            secretName: {{ $broker.existingSecret | quote }}
-            defaultMode: 0440
-        {{- end }}
         {{- include "bridge.storageVolumes" $ | nindent 8 }}
         {{- if $gatewayClient }}
         - name: credential-bridge-gateway-client-tls
@@ -207,11 +170,6 @@ spec:
             items:
               - key: {{ $.Values.gatewayClient.serverCA.key | quote }}
                 path: ca.crt
-        {{- end }}
-        {{- end }}
-        {{- if eq (include "bridge.readerBackend" $) "files" }}
-        {{- with $.Values.reader.files.volumes }}
-        {{- toYaml . | nindent 8 }}
         {{- end }}
         {{- end }}
         {{- if $caName }}

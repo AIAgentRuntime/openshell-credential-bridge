@@ -4,13 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	model "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
-	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
-	"google.golang.org/protobuf/proto"
 	"io"
 	"log/slog"
 	"testing"
+
+	model "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
+	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 type uncertainGateway struct {
@@ -62,7 +62,7 @@ func TestUncertainBThenSourceReturnsConfirmedA(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := &uncertainGateway{fakeGateway: fakeGateway{binding: &pb.ActiveCredentialBinding{Workspace: "ws", ProviderId: "id", Provider: "provider", CredentialKey: "KEY", ProviderResourceVersion: 1, Handle: &model.CredentialHandle{Driver: "credential-bridge", Handle: "opaque"}}}, labels: map[string]string{}, label: "A"}
 			d := &fakeDriver{value: "A"}
-			c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+			c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 			c.Reconcile(t.Context())
 			key := bindingKey(f.binding)
 			a := sha256.Sum256([]byte("A"))
@@ -129,7 +129,7 @@ func (f *uncertainGateway) ListActiveBindings(context.Context, string, string, s
 func TestUncertainPublicationConcurrentRebindCannotBeOverwritten(t *testing.T) {
 	f := &uncertainGateway{fakeGateway: fakeGateway{binding: &pb.ActiveCredentialBinding{Workspace: "ws", ProviderId: "id", Provider: "provider", CredentialKey: "KEY", ProviderResourceVersion: 1, Handle: &model.CredentialHandle{Driver: "credential-bridge", Handle: "opaque"}}}, labels: map[string]string{}, label: "A"}
 	d := &fakeDriver{value: "A"}
-	c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	c.Reconcile(t.Context())
 	oldKey := bindingKey(f.binding)
 	d.value = "B"

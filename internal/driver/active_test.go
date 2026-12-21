@@ -3,14 +3,15 @@ package driver
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tokenregistry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"testing"
-	"time"
 )
 
 func TestActiveReferenceExactOwnerAndReferenceType(t *testing.T) {
@@ -113,43 +114,5 @@ func TestActiveReadRejectsBindingBecomingMemoryOwnedInFlight(t *testing.T) {
 	_, err = resolver.Resolve(t.Context(), []backend.Reference{{Mount: "secret", Path: "team/a", Key: "key"}})
 	if err != nil || reads != 2 || mints != 0 {
 		t.Fatal("in-flight memory output left cached KV data or minted")
-	}
-}
-
-func TestActivePolicyOnlyBrokerUsesExactIdentityAndLegacyKeepsPrefixes(t *testing.T) {
-	role := &identityResolver{name: "role-a", allowed: "outside/granted", value: "A"}
-	d := testDriver(t, nil, false)
-	d.options.Resolvers = func(ws string) Resolver {
-		if ws == "tenant-a" {
-			return role
-		}
-		return nil
-	}
-	d.options.AuthorizeField = func(ws string, ref backend.Reference) bool {
-		return ws == "tenant-a" && ref.Mount == "secret" && ref.Path == "outside/granted" && ref.Key == "pat"
-	}
-	locator := "hcv:secret/data/outside/granted#pat"
-	req := storeFor(t, d, "tenant-a", "KEY", locator)
-	owner := storage.Owner{Workspace: req.Workspace, ProviderID: req.ProviderId, Provider: req.Provider, CredentialKey: req.CredentialKey}
-	if _, err := d.ReadActiveReference(t.Context(), owner, req.Handle, locator); err == nil || role.calls != 0 {
-		t.Fatal("legacy/mapping prefix gate bypassed")
-	}
-	d.options.PolicyOnlyBroker = true
-	if v, err := d.ReadActiveReference(t.Context(), owner, req.Handle, locator); err != nil || v != "A" || role.calls != 1 {
-		t.Fatal("trusted policy-only identity not selected")
-	}
-	owner.Workspace = "default"
-	if _, err := d.ReadActiveReference(t.Context(), owner, req.Handle, locator); err == nil {
-		t.Fatal("owner fallback accepted")
-	}
-	owner.Workspace = req.Workspace
-	d.options.Resolvers = nil
-	if _, err := d.ReadActiveReference(t.Context(), owner, req.Handle, locator); err == nil || role.calls != 1 {
-		t.Fatal("missing selected identity fell back")
-	}
-	d.options.AuthorizeField = nil
-	d.options.AllowedPrefixes = []backend.Prefix{{Mount: "secret", Prefix: "outside/"}}
-	if _, err := d.ReadActiveReference(t.Context(), owner, req.Handle, locator); err == nil || role.calls != 1 {
-		t.Fatal("policy-only flag without Broker authorizer accepted")
 	}
 }

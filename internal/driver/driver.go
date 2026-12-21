@@ -36,25 +36,12 @@ type Resolver interface {
 }
 
 type Options struct {
-	// PolicyOnlyBroker delegates Vault path authority to an explicitly selected
-	// workspace identity. Active reads still require AuthorizeField + Resolvers.
-	PolicyOnlyBroker bool
-	AuthorizeField   func(string, backend.Reference) bool
-	Logger           *slog.Logger
-	AllowedPrefixes  []backend.Prefix
-	AllowManaged     bool
-	// Resolvers gives a workspace its own Vault identity and cache. A workspace
-	// it does not recognize uses the default resolver passed to New.
-	//
-	// Optional and consulted per call, so a late registrant (an API-onboarded
-	// tenant) takes effect without rebuilding the driver. The lookup must be
-	// safe for concurrent use; returning nil means "use the default".
-	Resolvers func(workspace string) Resolver
-	// WorkspacePrefixes narrows reference authorization per workspace, e.g.
-	// to the prefixes derived from that workspace's onboarded tenant
-	// mappings. When it returns false the workspace is unconstrained beyond
-	// AllowedPrefixes.
-	WorkspacePrefixes func(workspace string) ([]backend.Prefix, bool)
+	Logger       *slog.Logger
+	AllowManaged bool
+	// BrokerResolvers returns only explicitly configured workspace Broker identities.
+	// Nil means denied, never a default identity or ambient reader.
+	BrokerResolvers func(string) Resolver
+
 	// MemoryTokens contains only explicitly registered private_key_jwt bindings.
 	// Ordinary references continue through the configured resolver.
 	MemoryTokens *tokenregistry.Registry
@@ -62,25 +49,22 @@ type Options struct {
 
 type Driver struct {
 	pb.UnimplementedCredentialDriverServer
-	resolver Resolver
-	store    storage.ObjectStore
-	codec    *crypto.Codec
-	options  Options
+	store   storage.ObjectStore
+	codec   *crypto.Codec
+	options Options
 }
 
-func New(resolver Resolver, store storage.ObjectStore, codec *crypto.Codec, options Options) *Driver {
-	return &Driver{resolver: resolver, store: store, codec: codec, options: options}
+func New(store storage.ObjectStore, codec *crypto.Codec, options Options) *Driver {
+	return &Driver{store: store, codec: codec, options: options}
 }
 
 // resolverFor selects the identity a workspace resolves under. Each identity
 // owns a separate cache, so one workspace never reads another's cached value.
 func (d *Driver) resolverFor(workspace string) Resolver {
-	if d.options.Resolvers != nil {
-		if r := d.options.Resolvers(workspace); r != nil {
-			return r
-		}
+	if workspace != "" && d.options.BrokerResolvers != nil {
+		return d.options.BrokerResolvers(workspace)
 	}
-	return d.resolver
+	return nil
 }
 
 func (d *Driver) GetCapabilities(_ context.Context, req *pb.GetCredentialDriverCapabilitiesRequest) (*pb.GetCredentialDriverCapabilitiesResponse, error) {
@@ -211,7 +195,9 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 			// An out-of-scope old reference may still be replaced or deleted.
 			ref, err := ParseReference(previous)
 			if err == nil {
-				d.resolverFor(owner.Workspace).Forget(ref)
+				if r := d.resolverFor(owner.Workspace); r != nil {
+					r.Forget(ref)
+				}
 			}
 		}
 		return &pb.StoreCredentialResponse{Handle: d.makeHandle(key, owner)}, nil
@@ -267,7 +253,9 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 			return nil, rpcError(err)
 		}
 		if key.ObjectType == storage.TypeReference {
-			d.resolverFor(owner.Workspace).Forget(ref)
+			if r := d.resolverFor(owner.Workspace); r != nil {
+				r.Forget(ref)
+			}
 		}
 		return &pb.DeleteCredentialResponse{}, nil
 	}
@@ -362,7 +350,11 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 	}
 	for _, workspace := range order {
 		b := batches[workspace]
-		values, err := d.resolverFor(workspace).Resolve(ctx, b.refs)
+		resolver := d.resolverFor(workspace)
+		if resolver == nil {
+			return nil, status.Error(codes.PermissionDenied, "workspace Broker identity required")
+		}
+		values, err := resolver.Resolve(ctx, b.refs)
 		if err != nil {
 			return nil, rpcError(err)
 		}

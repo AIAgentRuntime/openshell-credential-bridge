@@ -16,6 +16,7 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/kubejwt"
 )
 
 // Keep the SDK, request instrumentation and lifecycle intact. Only replace
@@ -142,8 +143,8 @@ func TestKubernetesReadOnlyRole(t *testing.T) {
 	}
 }
 
-// The denied reference must pass OCB's global allowlist, so a local prefix
-// rejection cannot masquerade as a successful Vault isolation check.
+// Both canaries reach the selected role so a local Bridge restriction cannot
+// masquerade as a successful Vault document-isolation check.
 func verifyReadOnlyFields(t *testing.T, c *Client, allowed, denied backend.Reference) {
 	t.Helper()
 	resolver, err := cache.New(c, c.cfg.Namespace, cache.Options{})
@@ -167,22 +168,26 @@ func TestLiveKubernetesReadOnlyRole(t *testing.T) {
 		t.Skip("requires mounted OCB_LIVE_CONFIG")
 	}
 	cfg, err := config.Load(path)
-	if err != nil || cfg.Reader.Backend != "vault" {
-		t.Fatal("expected a valid Vault reader configuration")
+	if err != nil || !cfg.Broker.Enabled {
+		t.Fatal("expected an explicit workspace Broker configuration")
 	}
 	workspace := os.Getenv("OCB_LIVE_WORKSPACE")
 	if workspace == "" {
 		t.Fatal("OCB_LIVE_WORKSPACE required")
 	}
-	if role, ok := cfg.Vault.Auth.Roles[workspace]; ok {
-		cfg.Vault.Auth.Role = role
-	} else {
-		t.Log("using default role")
+	binding, ok := cfg.Broker.Bindings[workspace]
+	if !ok {
+		t.Fatal("workspace Broker binding required")
+	}
+	cfg.Vault.Auth.Role = binding.Role
+	issuer, err := kubejwt.New(cfg.Broker.Audience)
+	if err != nil {
+		t.Fatal("Broker TokenRequest caller unavailable")
 	}
 	ref := func(name string) backend.Reference {
-		r, err := hcv.AuthorizeReference(os.Getenv(name), workspace, cfg.Vault.AllowedPrefixes, nil)
+		r, err := hcv.ParseReference(os.Getenv(name))
 		if err != nil {
-			t.Fatalf("%s must be a valid reference inside the global allowlist", name)
+			t.Fatalf("%s must be a canonical HCV locator", name)
 		}
 		return r
 	}
@@ -190,7 +195,10 @@ func TestLiveKubernetesReadOnlyRole(t *testing.T) {
 	if allowed.Mount == denied.Mount && allowed.Path == denied.Path {
 		t.Fatal("canaries must use distinct documents")
 	}
-	c := newClient(t, cfg.Vault)
+	c, err := New(cfg.Vault, WithJWTSource(func(ctx context.Context) (string, error) { return issuer.Token(ctx, workspace, binding.SA) }))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Check(t.Context()); err != nil {
 		t.Fatalf("Kubernetes login failed: %v", err)
 	}

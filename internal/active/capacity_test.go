@@ -32,7 +32,7 @@ func TestPublicationCapacityIndependentWorkspacesAndDistinctKeys(t *testing.T) {
 		t.Run(fmt.Sprint("overlap=", overlap), func(t *testing.T) {
 			g := &capacityGateway{bindings: map[string][]*pb.ActiveCredentialBinding{}}
 			d := &fakeDriver{value: "A"}
-			c := &Controller{PolicyOnlyBroker: true, Gateway: g, Driver: d, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), published: map[string][32]byte{}, pending: map[string]pendingPublication{}}
+			c := &Controller{Gateway: g, Driver: d, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), published: map[string][32]byte{}, pending: map[string]pendingPublication{}}
 			digest := sha256.Sum256([]byte("A"))
 			add := func(ws string, n int, published bool) {
 				for i := 0; i < n; i++ {
@@ -83,7 +83,7 @@ func TestOversizedWorkspaceSnapshotPreservesPublicationState(t *testing.T) {
 	}
 	d := &fakeDriver{value: "A"}
 	key := bindingKey(capacityBinding("a", 30000))
-	c := &Controller{PolicyOnlyBroker: true, Gateway: g, Driver: d, Workspaces: []string{"a"}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), published: map[string][32]byte{key: {}}, pending: map[string]pendingPublication{key: {generation: "uncertain"}}}
+	c := &Controller{Gateway: g, Driver: d, Workspaces: []string{"a"}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), published: map[string][32]byte{key: {}}, pending: map[string]pendingPublication{key: {generation: "uncertain"}}}
 	c.Reconcile(t.Context())
 	if d.reads != 0 || g.writes != 0 || len(c.published) != 1 || len(c.pending) != 1 {
 		t.Fatal("oversized snapshot read, published or pruned prior state")

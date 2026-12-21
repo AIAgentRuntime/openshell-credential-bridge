@@ -12,7 +12,7 @@ Have the following ready.
 
 - Kubernetes 1.29 or newer with native sidecars enabled, a default StorageClass and a Gateway that already admits the intended workspace.
 - Bash, Helm **3** with `--post-renderer-args`, kubectl with Kustomize, OpenSSL and [yq v4](https://github.com/mikefarah/yq). Run commands from the repository root in the same Bash session. The post-renderer runs the executable named `helm`.
-- A Bridge image built from this checkout or a release supporting `tenant.workspaces`. [Build one if needed](../../docs/advanced.md#build-a-bridge-image). Check that your worker can pull it.
+- A Bridge image built from this checkout or a release supporting Broker-only HCV. [Build one if needed](../../docs/advanced.md#build-a-bridge-image). Check that your worker can pull it.
 - The [Vault team's answers](../../docs/enterprise-hcv-tenancy.md). The target namespace and its service account must already exist. The Gateway Pod needs network access to DNS, the Kubernetes API and Vault.
 
 ## 1. Find your Gateway
@@ -76,29 +76,28 @@ If required, add `vault.namespace` for Vault Enterprise or `vault.auth.mount` fo
 kubectl -n "$NS" create configmap ocb-vault-ca --from-file=ca.crt=./ca.crt
 ```
 
-Keep `storage.encryption.existingSecret` at `bridge-kek` for this walkthrough. Skip the management API, field registration and static role settings. Confirm that Helm renders both the identity list and the Gateway patch before changing the workload.
+Keep `storage.encryption.existingSecret` at `bridge-kek` for this walkthrough. There is no management API, field registration or static-role mode. Confirm that Helm renders both the identity list and the Gateway patch before changing the workload.
 
 ```bash
 helm lint "$CHART" -f broker.yaml
-helm template bridge "$CHART" -n "$NS" -f broker.yaml | grep -A 10 'policyOnly:'
+helm template bridge "$CHART" -n "$NS" -f broker.yaml | grep -A 10 'broker:'
 helm template bridge "$CHART" -n "$NS" -f broker.yaml --set render.gatewayPatch=true \
   --show-only templates/gateway-patch.yaml | grep -E 'kind: (Deployment|StatefulSet)|image:'
 ```
 
-Expect `policyOnly: true`, your workspace identity and your image. This checks configuration syntax. It does not contact Vault.
+Expect `broker.enabled: true`, your workspace binding and your image. This checks configuration syntax. It does not contact Vault.
 
 ## 3. Grant access to one service account
 
 The Gateway needs permission to request a temporary token for the selected workspace account. The chart leaves that permission to the cluster administrator.
 
-The following commands read the **first** workspace from your file and generate a [Role and RoleBinding](examples/broker-rbac.yaml) for review. The index starts at zero.
+The following commands read one explicitly selected workspace from your file and generate a [Role and RoleBinding](examples/broker-rbac.yaml) for review. Choose its exact map key.
 
 ```bash
-INDEX=0
+export WS=tenant-a # Replace with the exact broker.bindings key.
 export NS
 export GW_SA="$(kubectl -n "$NS" get "$KIND" "$WORKLOAD" -o jsonpath='{.spec.template.spec.serviceAccountName}')"
-export WS="$(yq -r ".tenant.workspaces[$INDEX].workspace" broker.yaml)"
-export SA="$(yq -r ".tenant.workspaces[$INDEX].sa" broker.yaml)"
+export SA="$(yq -r '.broker.bindings[strenv(WS)].sa' broker.yaml)"
 kubectl -n "$WS" get serviceaccount "$SA"
 kubectl -n "$NS" get serviceaccount "$GW_SA"
 yq '.metadata.namespace = strenv(WS) |
@@ -151,7 +150,7 @@ Look for both Gateway and `credential-bridge` to be ready. A Gateway with no oth
 
 ## Add or remove a workspace
 
-For a new workspace, append another `workspace`, `sa`, `role` entry under `tenant.workspaces`. Repeat step 3 with the new index. For removal, block access in Gateway and Vault first and remove the entry. Review the matching RoleBinding separately.
+For a new workspace, add an explicit namespace key under `broker.bindings` with its `sa` and `role`. Repeat step 3 for that namespace. For removal, block access in Gateway and Vault first and remove the entry. Review the matching RoleBinding separately.
 
 Apply the updated values and repeat **step 5**. Use the same file and post-renderer on future Gateway upgrades so the sidecar stays attached. Skip key creation and initialization.
 
@@ -159,4 +158,4 @@ Apply the updated values and repeat **step 5**. Use the same file and post-rende
 helm upgrade bridge "$CHART" -n "$NS" -f broker.yaml --wait
 ```
 
-For storage alternatives and older deployments, see [advanced options](../../docs/advanced.md).
+For storage alternatives and token exchange, see [advanced options](../../docs/advanced.md).

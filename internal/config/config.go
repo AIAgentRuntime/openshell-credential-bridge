@@ -16,22 +16,18 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"go.yaml.in/yaml/v3"
 )
 
 // Config contains only deployment configuration, never Vault credentials.
 type Config struct {
 	Broker        Broker              `yaml:"broker"`
-	Reader        Reader              `yaml:"reader"`
 	Vault         Vault               `yaml:"vault"`
 	Server        Server              `yaml:"server"`
-	Cache         Cache               `yaml:"cache"`
 	Storage       Storage             `yaml:"storage"`
 	ActiveHCV     ActiveHCVConfig     `yaml:"activeHCV"`
 	Gateway       GatewayClientConfig `yaml:"gateway"`
 	PrivateKeyJWT PrivateKeyJWTConfig `yaml:"privateKeyJWT"`
-	VaultInject   VaultInjectConfig   `yaml:"vaultInject"`
 }
 
 // ActiveHCVConfig opts in to automatic committed-binding discovery.
@@ -62,39 +58,14 @@ type PrivateKeyJWTConfig struct {
 	GatewayCredentialRuntime bool          `yaml:"gatewayCredentialRuntime"`
 }
 
-// VaultInjectConfig enables pushing mapped Vault value changes into Gateway
-// provider credentials through the Gateway control API.
-type VaultInjectConfig struct {
-	Enabled bool `yaml:"enabled"`
-}
-
-type Reader struct {
-	Backend string      `yaml:"backend"`
-	Files   FilesReader `yaml:"files"`
-}
-
-type FilesReader struct {
-	MountRoots []string      `yaml:"mountRoots"`
-	Mappings   []FileMapping `yaml:"mappings"`
-}
-
-type FileMapping struct {
-	Mount string `yaml:"mount"`
-	Path  string `yaml:"path"`
-	Key   string `yaml:"key"`
-	File  string `yaml:"file"`
-}
-
 type Vault struct {
-	Address              string           `yaml:"address"`
-	Namespace            string           `yaml:"namespace"`
-	AllowedPrefixes      []backend.Prefix `yaml:"allowedPrefixes"`
-	WriteAllowedPrefixes []backend.Prefix `yaml:"writeAllowedPrefixes"`
-	Auth                 Auth             `yaml:"auth"`
-	TLS                  TLS              `yaml:"tls"`
-	Timeout              time.Duration    `yaml:"timeout"`
-	FailFast             bool             `yaml:"failFast"`
-	Retry                Retry            `yaml:"retry"`
+	Address   string        `yaml:"address"`
+	Namespace string        `yaml:"namespace"`
+	Auth      Auth          `yaml:"auth"`
+	TLS       TLS           `yaml:"tls"`
+	Timeout   time.Duration `yaml:"timeout"`
+	FailFast  bool          `yaml:"failFast"`
+	Retry     Retry         `yaml:"retry"`
 }
 
 // Retry bounds the shared authentication backoff, including jitter.
@@ -106,14 +77,11 @@ type Retry struct {
 }
 
 type Auth struct {
-	Method  string `yaml:"method"`
-	Mount   string `yaml:"mount"`
-	Role    string `yaml:"role"`
-	JWTPath string `yaml:"jwtPath"`
-	// Roles maps a workspace to the Vault role it authenticates as, so Vault
-	// enforces per-workspace authorization with its own policies. A workspace
-	// absent from the map uses Role.
-	Roles map[string]string `yaml:"roles"`
+	Method string `yaml:"method"`
+	Mount  string `yaml:"mount"`
+	// Runtime-only low-level transport fields, never accepted from configuration.
+	Role    string `yaml:"-"`
+	JWTPath string `yaml:"-"`
 }
 
 type TLS struct {
@@ -123,18 +91,7 @@ type TLS struct {
 type Server struct {
 	SocketPath     string `yaml:"socketPath"`
 	MetricsAddress string `yaml:"metricsAddress"`
-	// AdminAddress serves the tenant-mapping management API. Empty disables it.
-	AdminAddress string `yaml:"adminAddress"`
-	// AdminTokenFile is a read-only file whose content is the bearer token
-	// required by the management API. Required when AdminAddress is set;
-	// startup fails when it is missing or empty (fail closed).
-	AdminTokenFile string `yaml:"adminTokenFile"`
 	LogLevel       string `yaml:"logLevel"`
-}
-
-type Cache struct {
-	TTL        time.Duration `yaml:"ttl"`
-	MaxEntries int           `yaml:"maxEntries"`
 }
 
 type Storage struct {
@@ -164,11 +121,8 @@ func defaults() Config {
 			Retry: Retry{InitialInterval: time.Second, MaxInterval: time.Minute, Multiplier: 2, Jitter: 0.2},
 			Auth: Auth{
 				Method: "kubernetes", Mount: "kubernetes",
-				JWTPath: "/var/run/secrets/kubernetes.io/serviceaccount/token",
 			}},
-		Reader: Reader{Backend: "vault"},
 		Server: Server{SocketPath: "/run/openshell/credential-bridge.sock", MetricsAddress: "127.0.0.1:9090", LogLevel: "info"},
-		Cache:  Cache{TTL: time.Minute, MaxEntries: 256},
 		Storage: Storage{
 			Backend: "sqlite", SQLite: SQLite{Path: "/data/credentials.db"},
 			Encryption: Encryption{KEKFile: "/etc/credentials/kek", KEKID: "v1"},
@@ -196,10 +150,6 @@ func Load(path string) (Config, error) {
 	if err := document.Content[0].Decode(&cfg); err != nil {
 		return Config{}, errors.New("invalid configuration document")
 	}
-	// Vault.Validate requires a role. Broker identity creation always replaces this sentinel.
-	if cfg.Broker.Enabled && cfg.Vault.Auth.Role == "" {
-		cfg.Vault.Auth.Role = "broker-disabled-default"
-	}
 	cfg.PrivateKeyJWT.applyDefaults()
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
@@ -216,24 +166,12 @@ func (c Config) Validate() error {
 	if err := c.validateBroker(); err != nil {
 		return err
 	}
-	switch c.Reader.Backend {
-	case "vault":
-		if len(c.Reader.Files.MountRoots) != 0 || len(c.Reader.Files.Mappings) != 0 {
-			return errors.New("reader.files requires reader.backend files")
-		}
+	if c.Broker.Enabled || c.Vault.Address != "" {
 		if err := c.Vault.Validate(); err != nil {
 			return err
 		}
-	case "files":
-		if err := c.Reader.Files.Validate(); err != nil {
-			return err
-		}
-		if err := validateAllowedPrefixes(c.Vault.AllowedPrefixes); err != nil {
-			return err
-		}
-	default:
-		return errors.New("reader.backend must be vault or files")
 	}
+
 	switch c.Server.LogLevel {
 	case "debug", "info", "warn", "error":
 	default:
@@ -248,15 +186,6 @@ func (c Config) Validate() error {
 		if err != nil || portErr != nil || n < 1 || n > 65535 || net.ParseIP(host) == nil {
 			return errors.New("server.metricsAddress must be an IP:port or empty to disable")
 		}
-	}
-	if c.Server.AdminAddress != "" && !absoluteFile(c.Server.AdminTokenFile) {
-		return errors.New("server.adminTokenFile must be set when adminAddress is: the management API never runs unauthenticated")
-	}
-	if c.Cache.TTL < 0 {
-		return errors.New("cache.ttl must not be negative")
-	}
-	if c.Cache.TTL > 0 && c.Cache.MaxEntries <= 0 {
-		return errors.New("cache.maxEntries must be positive when caching is enabled")
 	}
 	if !absoluteFile(c.Storage.Encryption.KEKFile) {
 		return errors.New("storage.encryption.kekFile must be an absolute file path")
@@ -289,81 +218,29 @@ func (c Config) Validate() error {
 	if err := c.PrivateKeyJWT.Validate(); err != nil {
 		return err
 	}
-	if c.VaultInject.Enabled && c.Reader.Backend != "vault" {
-		return errors.New("vaultInject.enabled requires reader.backend vault")
-	}
 	return c.validatePrivateKeyJWTBoundary()
 }
 
 func (c Config) validatePrivateKeyJWTBoundary() error {
 	if c.ActiveHCV.Enabled {
-		if !c.Broker.Enabled || !c.Broker.PolicyOnly || c.Reader.Backend != "vault" || c.VaultInject.Enabled {
-			return errors.New("activeHCV requires policy-only Vault broker and vaultInject disabled")
+		if !c.Broker.Enabled {
+			return errors.New("activeHCV requires a workspace Vault broker")
 		}
 		if c.ActiveHCV.PollInterval < time.Second || c.ActiveHCV.PollInterval > 24*time.Hour {
 			return errors.New("activeHCV.pollInterval must be between 1s and 24h")
 		}
 	}
-	if !c.PrivateKeyJWT.Enabled && !c.VaultInject.Enabled && !c.ActiveHCV.Enabled {
+	if !c.PrivateKeyJWT.Enabled && !c.ActiveHCV.Enabled {
 		return nil
+	}
+	if c.PrivateKeyJWT.Enabled && !c.Broker.Enabled {
+		return errors.New("privateKeyJWT requires a workspace Vault broker")
 	}
 	if c.PrivateKeyJWT.Enabled && (c.PrivateKeyJWT.GatewayCredentialDriver != "credential-bridge" || !c.PrivateKeyJWT.GatewayCredentialRuntime) {
 		return errors.New("privateKeyJWT.enabled requires gatewayCredentialDriver=credential-bridge and gatewayCredentialRuntime=true")
 	}
 	if err := c.Gateway.Validate(); err != nil {
 		return fmt.Errorf("gateway: %w", err)
-	}
-	return nil
-}
-
-func (f FilesReader) Validate() error {
-	if len(f.MountRoots) == 0 {
-		return errors.New("reader.files.mountRoots must not be empty")
-	}
-	roots := make(map[string]bool, len(f.MountRoots))
-	for _, root := range f.MountRoots {
-		if !absoluteFile(root) || roots[root] {
-			return errors.New("reader.files.mountRoots must contain distinct absolute directory paths")
-		}
-		roots[root] = true
-	}
-	if len(f.Mappings) == 0 {
-		return errors.New("reader.files.mappings must not be empty")
-	}
-	mapped := make(map[string]bool, len(f.Mappings))
-	for _, mapping := range f.Mappings {
-		if !safePath(mapping.Mount) || !safePath(mapping.Path) || !safeSegment(mapping.Key) || !absoluteFile(mapping.File) {
-			return errors.New("reader.files.mappings requires safe mount, path and key values and an absolute file path")
-		}
-		if strings.Contains(mapping.Mount, "/data/") || strings.HasSuffix(mapping.Mount, "/data") {
-			return errors.New("reader.files.mappings.mount cannot contain /data/ or end with /data; use a different mount name because hcv references split at the first /data/")
-		}
-		id := mapping.Mount + "\x00" + mapping.Path + "\x00" + mapping.Key
-		if mapped[id] {
-			return errors.New("reader.files.mappings must not contain duplicate references")
-		}
-		mapped[id] = true
-		inside := false
-		for root := range roots {
-			rel, err := filepath.Rel(root, mapping.File)
-			if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-				inside = true
-				break
-			}
-		}
-		if !inside {
-			return errors.New("reader.files mapping file must be below a configured mount root")
-		}
-	}
-	return nil
-}
-
-func validateAllowedPrefixes(prefixes []backend.Prefix) error {
-	for _, scope := range prefixes {
-		prefix := strings.TrimSuffix(scope.Prefix, "/")
-		if !safePath(scope.Mount) || (scope.Prefix != "" && scope.Prefix != "*" && !safePath(prefix)) {
-			return errors.New("vault.allowedPrefixes requires a safe mount and an exact path, directory prefix, empty string or *")
-		}
 	}
 	return nil
 }
@@ -413,12 +290,6 @@ func (v Vault) Validate() error {
 	if v.Namespace != "" && !safePath(v.Namespace) {
 		return errors.New("vault.namespace must be a safe relative path")
 	}
-	if err := validateAllowedPrefixes(v.AllowedPrefixes); err != nil {
-		return err
-	}
-	if err := validateAllowedPrefixes(v.WriteAllowedPrefixes); err != nil {
-		return err
-	}
 	if v.Timeout <= 0 {
 		return errors.New("vault.timeout must be positive")
 	}
@@ -433,23 +304,6 @@ func (v Vault) Validate() error {
 	}
 	if !safePath(v.Auth.Mount) {
 		return errors.New("vault.auth.mount must be a safe relative path")
-	}
-	if v.Auth.Role == "" || strings.TrimSpace(v.Auth.Role) != v.Auth.Role || strings.ContainsFunc(v.Auth.Role, unicode.IsControl) {
-		return errors.New("vault.auth.role is required and must not contain surrounding whitespace or control characters")
-	}
-	if len(v.Auth.Roles) > maxWorkspaceRoles {
-		return errors.New("vault.auth.roles has too many entries")
-	}
-	for workspace, role := range v.Auth.Roles {
-		if !validIdentity(workspace) {
-			return errors.New("vault.auth.roles keys must be nonempty workspaces without control characters")
-		}
-		if role == "" || strings.TrimSpace(role) != role || strings.ContainsFunc(role, unicode.IsControl) {
-			return errors.New("vault.auth.roles values must be nonempty roles without surrounding whitespace or control characters")
-		}
-	}
-	if !absoluteFile(v.Auth.JWTPath) {
-		return errors.New("vault.auth.jwtPath must be an absolute file path")
 	}
 	if v.TLS.CAFile != "" && !absoluteFile(v.TLS.CAFile) {
 		return errors.New("vault.tls.caFile must be an absolute file path")
@@ -524,10 +378,6 @@ func pathRune(r rune) bool {
 	return asciiAlphaNumeric(r) || r == '-' || r == '_' || r == '.'
 }
 
-func safeSegment(s string) bool {
-	return !strings.Contains(s, "/") && safePath(s)
-}
-
 // maxWorkspaceRoles bounds the identity map so one document cannot ask the
 // driver to hold an unbounded number of Vault sessions.
 const maxWorkspaceRoles = 256
@@ -586,20 +436,15 @@ func matchesSchema(node *yaml.Node, typ reflect.Type) bool {
 		if node.Kind != yaml.MappingNode {
 			return false
 		}
-		// An omitted prefix must not silently grant access to an entire mount.
-		hasPrefix := typ != reflect.TypeFor[backend.Prefix]()
 		for i := 0; i < len(node.Content); i += 2 {
 			key, value := node.Content[i], node.Content[i+1]
 			if key.Kind != yaml.ScalarNode || key.Tag != "!!str" {
 				return false
 			}
-			if key.Value == "prefix" {
-				hasPrefix = true
-			}
 			found := false
 			for j := range typ.NumField() {
 				field := typ.Field(j)
-				if field.Tag.Get("yaml") == key.Value {
+				if field.Tag.Get("yaml") != "-" && field.Tag.Get("yaml") == key.Value {
 					if !matchesSchema(value, field.Type) {
 						return false
 					}
@@ -611,7 +456,7 @@ func matchesSchema(node *yaml.Node, typ reflect.Type) bool {
 				return false
 			}
 		}
-		return hasPrefix
+		return true
 	}
 	if node.Kind != yaml.ScalarNode {
 		return false

@@ -41,8 +41,8 @@ you create the provider.
 ```
 
 Each template reads one field and applies up to eight filters in order. OCB checks access to `api_key`, runs the filters, and gives the text to
-Gateway when it requests the credential. In registration mode, register the
-plain key `api_key`.
+Gateway when it requests the credential. The selected workspace Vault role
+authorizes the document, including its sibling fields.
 
 The template must start with one field. Usually this is `.Data.data.field`.
 If the field name has characters such as `-`, start with `index` instead:
@@ -110,22 +110,13 @@ If a read fails, verify the workspace, case of the field name and the `/data/` s
 
 ## Private-key JWT sources
 
-Explicit policy-only broker mode supports `privateKeyJWT.enabled` through the existing Gateway
-client-mTLS discovery path. Each discovered workspace uses its approved broker
-binding and current registration. Unknown workspaces and unavailable or replaced
-registrations fail closed; there is no default Vault identity fallback.
-
-Policy-only Vault broker private-key sources use the explicitly configured
-workspace identity and its Vault ACLs rather than `vault.allowedPrefixes`. A
-KV path grant includes every field in that object; configure exact path grants.
-Legacy/static sources retain their prefix protection. Mapping broker mode with PKJWT is rejected:
-existing mappings also refresh fields into tenant runtime values, so private PEM
-sources must not be added there merely to authorize PKJWT reads. There is no
-private-key mapping bypass or new mapping category. The source is read fresh through the broker
-resolver, bypassing any configured request TTL and stale fallback. Configuring
-a source prefix does not grant Vault permission. File-backed and legacy non-broker sources retain
-their existing constraints. No system RPC identity is inferred: providers without
-a concrete workspace cannot use broker private-key sources.
+Private-key JWT uses the same explicit workspace Broker identity as ordinary
+HCV reads. Sources must be Vault-backed `hcv:` locators. Every signing input is
+read fresh, bypassing request TTL and stale fallback. Absent/wrong workspace,
+invalid selectors, unavailable bindings and Vault denials fail closed. There is
+no static/files/system identity fallback or field registration step. Vault ACLs
+are document/path granular, so sibling fields of an authorized document can be
+selected. Keep signing material in a suitably isolated Vault document.
 
 Refresh occurs inclusively at the refresh-before deadline even when PEM is
 unchanged. When the lead covers the token lifetime, the next deadline uses half
@@ -139,6 +130,6 @@ Synthetic outputs remain owner-bound, expiring process memory. They are not
 written to Vault or routed through VaultInject. Automatic ordinary HCV refresh
 is a separate opt-in feature; see [active HCV refresh](../README.md#active-hcv-binding-refresh-local-protocol-extension)
 for its local Gateway dependency, TTL/stale rules and compatibility boundary.
-VaultInject authorization is unchanged. Tests use fake identities, in-memory
+The former mapping-driven injection and management API are removed. Tests use fake identities, in-memory
 storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
 Vault, Gateway or identity-provider deployment.

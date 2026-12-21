@@ -63,8 +63,8 @@ spec:
             - name: credential-bridge-socket
               mountPath: /run/openshell
               subPath: openshell
-            - name: credential-bridge-vault-token
-              mountPath: /var/run/secrets/credential-bridge
+            - name: credential-bridge-gateway-api
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
             - name: credential-bridge-config
               mountPath: /etc/openshell
@@ -91,14 +91,6 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 1Mi
-        - name: credential-bridge-vault-token
-          projected:
-            defaultMode: 0440
-            sources:
-              - serviceAccountToken:
-                  path: token
-                  audience: vault # Must match the Vault Kubernetes auth role.
-                  expirationSeconds: 3600
         - name: credential-bridge-gateway-api
           projected:
             sources:

@@ -149,3 +149,18 @@ func TestParseContractsProtoCloneIndependent(t *testing.T) {
 		t.Fatal("clone mutated base")
 	}
 }
+
+func TestRejectRemovedFilesAndStaticHCVSources(t *testing.T) {
+	for _, source := range []string{"files", "static"} {
+		profile := testProfile()
+		name := profile.Credentials[0].GetName()
+		profile.Annotations[credentialAnnotation(name, "source")] = source
+		contracts, rejected := ParseContracts(profile)
+		if len(contracts) != 0 || len(rejected) == 0 {
+			t.Fatal("removed non-Broker HCV source accepted")
+		}
+		if _, err := NewController([]Registration{testRegistration(source)}, nil, &fakeControllerReader{}, nil, nil, nil); err == nil {
+			t.Fatal("non-Broker registration accepted")
+		}
+	}
+}

@@ -55,10 +55,8 @@ func identityDriver(t *testing.T, resolvers func(string) Resolver) *Driver {
 			t.Error(err)
 		}
 	})
-	fallback := &identityResolver{name: "default", allowed: "team/none", value: "default-value"}
-	return New(fallback, db, codec, Options{
-		AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}},
-		Resolvers:       resolvers,
+	return New(db, codec, Options{
+		BrokerResolvers: resolvers,
 	})
 }
 
@@ -140,44 +138,11 @@ func TestIdentityCannotBorrowAnotherWorkspaceAuthorization(t *testing.T) {
 }
 
 // A workspace with no mapping keeps using the default identity.
-func TestUnmappedWorkspaceUsesTheDefaultIdentity(t *testing.T) {
-	t.Parallel()
-	codec, err := crypto.New(make([]byte, 32), "exercise")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db, err := gormstore.Open(t.Context(), filepath.Join(t.TempDir(), "credentials.db"), codec.Tag("storage-key-check", "exercise"), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	fallback := &identityResolver{name: "default", allowed: "team/a", value: "default-value"}
-	d := New(fallback, db, codec, Options{
-		AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}},
-		Resolvers: func(ws string) Resolver {
-			if ws == "tenant-a" {
-				return &identityResolver{allowed: "team/other"}
-			}
-			return nil
-		},
-	})
-	req := storeFor(t, d, "unmapped", "KEY", "hcv:secret/data/team/a#pat")
-	resp, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{
-		Credentials: []*pb.ResolveCredentialRequest{req},
-	})
-	if err != nil {
-		t.Fatalf("unmapped workspace: %v", err)
-	}
-	if resp.Credentials[0].Value != "default-value" || fallback.calls != 1 {
-		t.Fatalf("default identity not used: %q calls=%d", resp.Credentials[0].Value, fallback.calls)
-	}
-}
 
 // Deleting forgets in the owning workspace's cache, not the default's.
 func TestDeleteForgetsInTheOwningIdentityCache(t *testing.T) {
 	t.Parallel()
 	a := &identityResolver{name: "role-a", allowed: "team/a", value: "value-a"}
-	fallback := &identityResolver{name: "default", allowed: "team/none"}
 	codec, err := crypto.New(make([]byte, 32), "exercise")
 	if err != nil {
 		t.Fatal(err)
@@ -187,9 +152,8 @@ func TestDeleteForgetsInTheOwningIdentityCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	d := New(fallback, db, codec, Options{
-		AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}},
-		Resolvers: func(ws string) Resolver {
+	d := New(db, codec, Options{
+		BrokerResolvers: func(ws string) Resolver {
 			if ws == "tenant-a" {
 				return a
 			}
@@ -204,9 +168,6 @@ func TestDeleteForgetsInTheOwningIdentityCache(t *testing.T) {
 	}
 	if len(a.forgot) != 1 {
 		t.Fatalf("owning identity cache not invalidated: %v", a.forgot)
-	}
-	if len(fallback.forgot) != 0 {
-		t.Fatal("the default cache was invalidated for another workspace")
 	}
 }
 
@@ -249,43 +210,5 @@ func TestSeparateCachesPerWorkspace(t *testing.T) {
 	}
 	if reads != 2 {
 		t.Fatalf("expected one read per workspace cache, got %d", reads)
-	}
-}
-
-func TestBrokerUsesRequestIdentityWithoutPrefixes(t *testing.T) {
-	a := &identityResolver{allowed: "finance/prod/payroll", value: "first"}
-	b := &identityResolver{allowed: "other/redis", value: "second"}
-	d := identityDriver(t, func(ws string) Resolver {
-		switch ws {
-		case "a":
-			return a
-		case "b":
-			return b
-		}
-		return nil
-	})
-	d.options.AllowedPrefixes = nil
-	d.options.AuthorizeField = func(string, backend.Reference) bool { return true }
-	d.options.WorkspacePrefixes = func(string) ([]backend.Prefix, bool) {
-		t.Fatal("broker inferred a directory from a workspace")
-		return nil, true
-	}
-	for _, ws := range []string{"", "unknown"} {
-		if _, err := d.authorizedReference("hcv:global/kv/data/finance/prod/payroll#password", ws); status.Code(err) != codes.PermissionDenied {
-			t.Fatal("unbound workspace accepted")
-		}
-	}
-	if _, err := d.authorizedReference("hcv:global/kv/data/../db#password", "a"); status.Code(err) != codes.InvalidArgument {
-		t.Fatal("invalid path accepted")
-	}
-	reqA := storeFor(t, d, "a", "A", "hcv:global/kv/data/finance/prod/payroll#password")
-	reqB := storeFor(t, d, "b", "B", "hcv:secret/data/other/redis#password")
-	resp, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{reqA, reqB}})
-	if err != nil || len(resp.Credentials) != 2 || resp.Credentials[0].Value != "first" || resp.Credentials[1].Value != "second" {
-		t.Fatal("request identity routing failed")
-	}
-	cross := storeFor(t, d, "a", "C", "hcv:secret/data/other/redis#password")
-	if _, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{cross}}); status.Code(err) != codes.PermissionDenied || a.calls != 2 || b.calls != 1 {
-		t.Fatal("wrong identity on denied read")
 	}
 }

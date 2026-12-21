@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -94,7 +93,15 @@ func testDriver(t *testing.T, r Resolver, allowManaged bool) *Driver {
 			t.Error(err)
 		}
 	})
-	return New(r, db, codec, Options{AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}}, AllowManaged: allowManaged})
+	if r == nil {
+		r = &identityResolver{allowed: "no-grant"}
+	}
+	return New(db, codec, Options{BrokerResolvers: func(ws string) Resolver {
+		if ws == "tenant" {
+			return r
+		}
+		return nil
+	}, AllowManaged: allowManaged})
 }
 
 func stored(t *testing.T, d *Driver, key, reference string) *pb.ResolveCredentialRequest {
@@ -176,9 +183,7 @@ func TestReferenceLifecycle(t *testing.T) {
 }
 
 func TestMemoryTokenBindingResolvesWithoutBackendAndSingleflight(t *testing.T) {
-	for _, broker := range []bool{false, true} {
-		t.Run(fmt.Sprint("broker=", broker), func(t *testing.T) { testMemoryTokenBinding(t, broker) })
-	}
+	testMemoryTokenBinding(t, true)
 }
 
 func testMemoryTokenBinding(t *testing.T, broker bool) {
@@ -193,8 +198,7 @@ func testMemoryTokenBinding(t *testing.T, broker bool) {
 	}
 	d := testDriver(t, r, true)
 	if broker {
-		d.options.Resolvers = func(string) Resolver { return r }
-		d.options.AuthorizeField = func(ws string, _ backend.Reference) bool { return ws == "tenant" }
+		d.options.BrokerResolvers = func(string) Resolver { return r }
 	}
 
 	registry := tokenregistry.New()

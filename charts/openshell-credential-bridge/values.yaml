@@ -1,49 +1,14 @@
 nameOverride: ""
 fullnameOverride: ""
 
-reader:
-  # -- vault (default) reads Vault KV v2 directly. files reads only exact mapped
-  # fields from read-only volumes and does not create a Vault client.
-  backend: vault
-  files:
-    # -- Absolute directories that form the file-reader trust boundary.
-    mountRoots: []
-    # -- Exact hcv identity to one file. File bytes are returned unchanged.
-    mappings: []
-    # -- Volumes mounted only into credential-bridge unless also referenced by
-    # an explicitly configured file-sidecar below.
-    volumes: []
-    volumeMounts: []
-    # -- Optional native sidecars placed before credential-bridge in
-    # initContainers, for example a Vault Agent with restartPolicy: Always.
-    initContainers: []
-
 vault:
   # -- REQUIRED. Vault address, for example https://vault.example.com:8200.
   address: ""
   # -- Vault Enterprise namespace. Empty for Community Edition.
   namespace: ""
-  # -- Driver-readable Vault KV v2 mounts (including multi-segment mounts) and
-  # logical paths. private_key_jwt input and stable output bindings must be listed
-  # here; files mode additionally requires exact private-key file mappings.
-  # "" or "*" allows every path on that exact mount; trailing "/" allows a
-  # directory; otherwise matches an exact path. Partial globs are unsupported.
-  # Quote "" and "*" in YAML. Only for non-broker mode. Empty denies all static reads.
-  allowedPrefixes: []
-  # -- Legacy KV v2 write paths. Retained for compatibility; private_key_jwt
-  # uses an in-memory token registry and does not write access tokens to Vault.
-  writeAllowedPrefixes: []
   auth:
     # -- Kubernetes auth mount path.
     mount: kubernetes
-    # -- Required for static Vault access. Omit in broker mode.
-    role: ""
-    # -- Audience configured on the existing Vault role, not the Kubernetes API audience.
-    jwtAudience: vault
-    # -- Map a workspace to its own Vault role so Vault enforces per-workspace
-    # authorization with its own policies. A workspace absent here uses role
-    # above. Each mapped role needs its own Vault policy and role binding.
-    roles: {}
   tls:
     # -- Existing ConfigMap holding a private Vault CA bundle. Empty uses the
     # image's system roots unless caPEM is set.
@@ -62,11 +27,6 @@ vault:
     maxInterval: 60s
     multiplier: 2
     jitter: 0.2
-
-cache:
-  # -- 0s disables caching. Expired values are never served.
-  ttl: 60s
-  maxEntries: 256
 
 gatewayClient:
   # -- Local Gateway sidecar HTTPS authority.
@@ -97,13 +57,6 @@ activeHCV:
   enabled: false
   # -- Fresh background polling, independent of request TTL.
   pollInterval: 60s
-
-vaultInject:
-  # -- Push mapped Vault value changes into Gateway provider credentials through
-  # -- the Gateway control API. Requires gatewayClient.existingSecret and
-  # -- gateway.fsGroup. Targets are configured per tenant mapping entry in
-  # -- PUT /api/v1/tenants (mapping[].inject) and refreshed on its rotation.
-  enabled: false
 
 privateKeyJWT:
   # -- Enable Gateway-discovered private_key_jwt refresh. Parameters come from
@@ -178,45 +131,15 @@ gateway:
   # with it (templates/_helpers.tpl, bridge.securityContext).
   fsGroup: null
 
-# Opt-in cross-namespace broker: the Bridge requests workload JWTs for Vault login.
+# The sole HCV authentication mode. Disabled supports only non-HCV managed storage.
 broker:
-  # -- Strict fresh reads by default; positive durations opt into request caching.
-  requestTTL: 0s
-  # -- Optional bounded transient-error fallback for ordinary requests only.
-  staleIfError: 0s
-  # -- With the Vault reader, enable this and set tenant.workspaces.
-  # Leave static roles, privateKeyJWT and registration tokens disabled.
   enabled: false
-  # -- Audience of the per-workspace Vault Kubernetes login tokens.
   audience: vault
-  # -- Registration mode only. Map a workspace (target namespace) to
-  # {sa, role} bindings. Both sa and role are mandatory per entry. Grant the
-  # Bridge the matching serviceaccounts/token create per target namespace by
-  # hand; see examples/broker-rbac.yaml.
+  requestTTL: 0s
+  staleIfError: 0s
+  # Explicit workspace namespace -> service account and Vault role.
+  # Vault ACLs authorize whole KV documents, including sibling fields.
   bindings: {}
-  # -- Optional existing Secret of per-workspace onboarding bearer tokens,
-  # keyed by workspace name. When set, it mounts read-only at
-  # /etc/ocb-workspaces and the driver config gains broker.tokenDirectory.
-  existingSecret: ""
-
-# For workspace identities, start with examples/workspace-policy-values.yaml.
-tenant:
-  # -- List of {workspace, sa, role}. Uses Vault policies directly, without
-  # a management API, registration tokens, mappings or path prefixes.
-  workspaces: []
-  # Reserved for compatibility. No template reads this field.
-  # Leave empty for workspace identities.
-  mappings: []
-  admin:
-    # -- Existing Secret holding the bearer token the management API requires.
-    # The driver refuses to start with adminAddress set and no token file, and
-    # the API answers 401 everywhere without one, so both are set together.
-    existingSecret: ""
-    # -- Key in existingSecret holding the token.
-    tokenKey: token
-    # -- Listener inside the Pod network namespace, reachable only from the
-    # Pod and its sidecars. Keep it off the Gateway container's port space.
-    address: "127.0.0.1:9092"
 
 render:
   # -- Render the Gateway Pod patch. Used only by post-renderer/inject-sidecar.sh

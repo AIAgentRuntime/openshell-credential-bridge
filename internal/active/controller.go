@@ -5,16 +5,16 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"log/slog"
+	"strings"
+	"time"
+
 	model "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
 	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/privatejwt"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"google.golang.org/grpc/status"
-	"log/slog"
-	"strings"
-	"time"
 )
 
 type pendingPublication struct {
@@ -35,13 +35,11 @@ type ReferenceDriver interface {
 }
 
 type Controller struct {
-	PolicyOnlyBroker bool
-	Gateway          Gateway
-	Driver           ReferenceDriver
-	Workspaces       []string
-	AllowedPrefixes  []backend.Prefix
-	Interval         time.Duration
-	Logger           *slog.Logger
+	Gateway    Gateway
+	Driver     ReferenceDriver
+	Workspaces []string
+	Interval   time.Duration
+	Logger     *slog.Logger
 	// Only successful publications seed this baseline, never ordinary cache reads.
 	published map[string][32]byte
 	pending   map[string]pendingPublication
@@ -170,13 +168,7 @@ func (c *Controller) reconcileBinding(ctx context.Context, b *pb.ActiveCredentia
 			return
 		}
 	}
-	if c.PolicyOnlyBroker {
-		// The driver authenticates the stored owner and workspace identity;
-		// Vault supplies path ACLs. Keep canonical syntax/transform validation.
-		if _, err := driver.ParseReference(reference); err != nil {
-			return
-		}
-	} else if _, err := driver.AuthorizeActiveReference(reference, b.GetWorkspace(), c.AllowedPrefixes, nil); err != nil {
+	if _, err := driver.ParseReference(reference); err != nil {
 		return
 	}
 	readKey := b.GetWorkspace() + "/" + reference

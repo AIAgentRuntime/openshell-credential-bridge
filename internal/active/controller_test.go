@@ -3,14 +3,14 @@ package active
 import (
 	"context"
 	"errors"
-	model "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
-	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/privatejwt"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"io"
 	"log/slog"
 	"testing"
+
+	model "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
+	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/privatejwt"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 )
 
 type fakeGateway struct {
@@ -72,7 +72,7 @@ func (f *fakeDriver) ReadActiveReference(context.Context, storage.Owner, *model.
 func TestColdPublicationPendingBaselineChangeAndRestart(t *testing.T) {
 	f := &fakeGateway{binding: &pb.ActiveCredentialBinding{Workspace: "ws", ProviderId: "id", Provider: "provider", CredentialKey: "KEY", ProviderResourceVersion: 1, Handle: &model.CredentialHandle{Driver: "credential-bridge", Handle: "opaque"}}}
 	d := &fakeDriver{value: "A"}
-	c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	c.Reconcile(t.Context())
 	c.Reconcile(t.Context())
 	if f.writes != 1 || d.reads != 2 {
@@ -131,7 +131,7 @@ func TestColdDiscoveryExcludesPKJWTOutputWithoutRegistry(t *testing.T) {
 	}
 	f := &fakeGateway{profile: profile, binding: &pb.ActiveCredentialBinding{Workspace: "ws", ProviderId: "id", Provider: "provider", CredentialKey: "ALIAS", ProviderResourceVersion: 1, Handle: &model.CredentialHandle{Driver: "credential-bridge", Handle: "opaque"}}}
 	d := &fakeDriver{value: "must-not-read"}
-	c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	c.Reconcile(t.Context())
 	if d.reads != 0 || f.writes != 0 {
 		t.Fatal("cold synthetic output entered ordinary Vault refresh")
@@ -146,7 +146,7 @@ func TestColdDiscoveryExcludesPKJWTOutputWithoutRegistry(t *testing.T) {
 func TestIncompleteInventoryDoesNotWarmOrPublish(t *testing.T) {
 	f := &fakeGateway{partial: true, binding: &pb.ActiveCredentialBinding{Workspace: "ws", ProviderId: "id", Provider: "provider", CredentialKey: "KEY", ProviderResourceVersion: 1, Handle: &model.CredentialHandle{Driver: "credential-bridge", Handle: "opaque"}}}
 	d := &fakeDriver{value: "A"}
-	c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	c.Reconcile(t.Context())
 	if d.reads != 0 || f.writes != 0 {
 		t.Fatal("partial snapshot caused warming/publication")
@@ -155,20 +155,5 @@ func TestIncompleteInventoryDoesNotWarmOrPublish(t *testing.T) {
 	c.Reconcile(t.Context())
 	if d.reads != 1 || f.writes != 1 {
 		t.Fatal("complete snapshot did not recover automatically")
-	}
-}
-
-func TestActiveControllerPolicyOnlyBrokerDoesNotRequireLegacyPrefixes(t *testing.T) {
-	f := &fakeGateway{binding: &pb.ActiveCredentialBinding{Workspace: "ws", ProviderId: "id", Provider: "provider", CredentialKey: "KEY", ProviderResourceVersion: 1, Handle: &model.CredentialHandle{Driver: "credential-bridge", Handle: "opaque"}}}
-	d := &fakeDriver{value: "A"}
-	c := &Controller{Gateway: f, Driver: d, Workspaces: []string{"ws"}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	c.Reconcile(t.Context())
-	if d.reads != 0 || f.writes != 0 {
-		t.Fatal("legacy controller lost prefix gate")
-	}
-	c.PolicyOnlyBroker = true
-	c.Reconcile(t.Context())
-	if d.reads != 1 || f.writes != 1 {
-		t.Fatal("authenticated policy-only path retained prefix gate")
 	}
 }

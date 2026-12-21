@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -42,13 +41,12 @@ func TestProviderTemplate(t *testing.T) {
 	if out, err := d.ResolveCredentials(t.Context(), req); out != nil || status.Code(err) != codes.FailedPrecondition || strings.Contains(err.Error(), "sentinel") {
 		t.Fatal("expected redacted whole batch failure")
 	}
-	d.options.Resolvers = func(string) Resolver { return r }
-	d.options.AuthorizeField = func(ws string, ref backend.Reference) bool { return ws == "tenant" && ref.Key == "api_key" }
+	d.options.BrokerResolvers = func(string) Resolver { return r }
 	if _, err := d.authorizedReference(prefix+"{{ .Data.data.api_key | base64Decode }}", "tenant"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.authorizedReference(prefix+"{{ .Data.data.other | base64Decode }}", "tenant"); status.Code(err) != codes.PermissionDenied {
-		t.Fatal("unauthorized key accepted")
+	if _, err := d.authorizedReference(prefix+"{{ .Data.data.other | base64Decode }}", "tenant"); err != nil {
+		t.Fatal("canonical sibling selector rejected despite document-level role authority")
 	}
 }
 
