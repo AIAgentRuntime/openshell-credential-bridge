@@ -114,6 +114,58 @@ yqeq "active enabled" "$tmp/active.yaml" "$CFG | .activeHCV.enabled" true
 yqeq "PKJWT coexistence" "$tmp/active.yaml" "$CFG | .privateKeyJWT.enabled" true
 yqeq "exact chart omits prefixes even with active and PKJWT" "$tmp/active.yaml" "$CFG | .vault.allowedPrefixes" null
 yqeq "exact chart omits mappings" "$tmp/active.yaml" "$CFG | .broker.mappings" null
+# Preserve storage/bootstrap and Gateway client regressions independently of HCV authorization.
+for example in bridge postgres; do
+  helm template ocb "$CHART" -f "$CHART/examples/$example-values.yaml" --set render.gatewayPatch=true >"$tmp/$example-patch.yaml"
+  yqeq "$example: both workload patches retain fsGroup" "$tmp/$example-patch.yaml" 'select(.kind=="Deployment" or .kind=="StatefulSet") | .spec.template.spec.securityContext.fsGroup' $'65532\n65532'
+done
+helm template ocb "$CHART" -f "$tmp/off.yaml" --set storage.initialize=true >"$tmp/bootstrap.yaml"
+yqeq "bootstrap Job rendered" "$tmp/bootstrap.yaml" 'select(.kind=="Job") | .spec.template.spec.containers[0].args[-1]' --init-storage
+yqeq "bootstrap uses sidecar fsGroup" "$tmp/bootstrap.yaml" 'select(.kind=="Job") | .spec.template.spec.securityContext.fsGroup' 65532
+helm template ocb "$CHART" -f "$tmp/off.yaml" --set storage.persistence.storageClass=fast-ssd >"$tmp/pvc.yaml"
+yqeq "SQLite PVC storageClass" "$tmp/pvc.yaml" 'select(.kind=="PersistentVolumeClaim") | .spec.storageClassName' fast-ssd
+helm template ocb "$CHART" -f "$tmp/off.yaml" --set storage.existingClaim=bridge-data --set render.gatewayPatch=true >"$tmp/existing-patch.yaml"
+yqeq "SQLite existing claim mounted" "$tmp/existing-patch.yaml" 'select(.kind=="Deployment") | .spec.template.spec.volumes[] | select(.persistentVolumeClaim) | .persistentVolumeClaim.claimName' bridge-data
+helm template ocb "$CHART" -f "$tmp/off.yaml" --set storage.existingClaim=bridge-data >"$tmp/existing.yaml"
+hasnt "existing claim creates no PVC" '^kind: PersistentVolumeClaim$' "$tmp/existing.yaml"
+helm template ocb "$CHART" -f "$CHART/examples/postgres-values.yaml" --set storage.initialize=true >"$tmp/postgres-bootstrap.yaml"
+hasnt "Postgres bootstrap creates no PVC" '^kind: PersistentVolumeClaim$' "$tmp/postgres-bootstrap.yaml"
+yqeq "Postgres bootstrap Job rendered" "$tmp/postgres-bootstrap.yaml" 'select(.kind=="Job") | .spec.template.spec.containers[0].args[-1]' --init-storage
+hasnt "Postgres Gateway mounts no SQLite data" 'mountPath: /data' "$tmp/postgres-patch.yaml"
+
+PJ="$CHART/examples/privatejwt-values.yaml"
+helm template ocb "$CHART" -f "$PJ" >"$tmp/pkjwt.yaml"
+yqeq "PKJWT default provider polling" "$tmp/pkjwt.yaml" "$CFG | .privateKeyJWT.providerPollInterval" 60s
+helm template ocb "$CHART" -f "$PJ" --set privateKeyJWT.providerPollInterval=15s >"$tmp/pkjwt-override.yaml"
+yqeq "PKJWT provider polling override" "$tmp/pkjwt-override.yaml" "$CFG | .privateKeyJWT.providerPollInterval" 15s
+for bad in providerPollInterval=15 providerPollIntervall=15s; do
+  if err="$(helm template ocb "$CHART" -f "$PJ" --set "privateKeyJWT.$bad" 2>&1)"; then ng "PKJWT rejects $bad";
+  elif [[ "$err" == *"${bad%%=*}"* ]]; then ok "PKJWT rejects $bad"; else ng "PKJWT rejection identifies $bad"; fi
+done
+reject "unknown top-level value" typoTopLevel "$V
+typoTopLevel: 1"
+yqeq "PKJWT client certificate path" "$tmp/pkjwt.yaml" "$CFG | .gateway.clientCertFile" /run/secrets/gateway/tls.crt
+for source in bundled secret configmap; do
+  args=()
+  [[ "$source" != secret ]] || args+=(--set gatewayClient.serverCA.existingSecret=gateway-server-ca)
+  [[ "$source" != configmap ]] || args+=(--set gatewayClient.serverCA.existingConfigMap=gateway-server-ca)
+  helm template ocb "$CHART" -f "$PJ" --set render.gatewayPatch=true --show-only templates/gateway-patch.yaml "${args[@]}" >"$tmp/tls-$source.yaml"
+  yqeq "$source TLS: Deployment and StatefulSet" "$tmp/tls-$source.yaml" '.kind' $'Deployment\nStatefulSet'
+  yqeq "$source TLS: client Secret" "$tmp/tls-$source.yaml" 'select(.kind=="Deployment") | .spec.template.spec.volumes[] | select(.name=="credential-bridge-gateway-client-tls") | .secret.secretName' openshell-credential-bridge-operator-tls
+  yqeq "$source TLS: directory mount without subPath" "$tmp/tls-$source.yaml" 'select(.kind=="Deployment") | .spec.template.spec.initContainers[] | select(.name=="credential-bridge") | .volumeMounts[] | select(.name=="credential-bridge-gateway-client-tls") | .subPath' null
+  yqeq "$source TLS: read-only client mount" "$tmp/tls-$source.yaml" 'select(.kind=="Deployment") | .spec.template.spec.initContainers[] | select(.name=="credential-bridge") | .volumeMounts[] | select(.name=="credential-bridge-gateway-client-tls") | .mountPath + "@" + (.readOnly | tostring)' /run/secrets/gateway@true
+  expected=0; [[ "$source" != bundled ]] || expected=1
+  yqeq "$source TLS: client CA key conditional" "$tmp/tls-$source.yaml" 'select(.kind=="Deployment") | .spec.template.spec.volumes[] | select(.name=="credential-bridge-gateway-client-tls") | .secret.items | map(select(.key=="ca.crt")) | length' "$expected"
+  if [[ "$source" != bundled ]]; then
+    field=secret.secretName; [[ "$source" != configmap ]] || field=configMap.name
+    yqeq "$source TLS: separate server CA" "$tmp/tls-$source.yaml" "select(.kind==\"Deployment\") | .spec.template.spec.volumes[] | select(.name==\"credential-bridge-gateway-server-ca\") | .$field" gateway-server-ca
+  fi
+  has "$source TLS: local startup probe" "probe-socket" "$tmp/tls-$source.yaml"
+done
+hasnt "no client TLS mount without Gateway client features" credential-bridge-gateway-client-tls "$tmp/off-patch.yaml"
+if err="$(helm template ocb "$CHART" -f "$PJ" --set gatewayClient.existingSecret= 2>&1)"; then ng "PKJWT requires client Secret";
+elif [[ "$err" == *gatewayClient.existingSecret* ]]; then ok "PKJWT requires client Secret"; else ng "PKJWT missing Secret error"; fi
+
 # post-renderer against minimal Gateway Deployment / StatefulSet samples
 gwmanifest(){
   local extra=""
