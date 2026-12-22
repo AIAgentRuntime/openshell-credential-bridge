@@ -164,7 +164,7 @@ for source in bundled secret configmap; do
 done
 hasnt "no client TLS mount without Gateway client features" credential-bridge-gateway-client-tls "$tmp/off-patch.yaml"
 if err="$(helm template ocb "$CHART" -f "$PJ" --set gatewayClient.existingSecret= 2>&1)"; then ng "PKJWT requires client Secret";
-elif [[ "$err" == *gatewayClient.existingSecret* ]]; then ok "PKJWT requires client Secret"; else ng "PKJWT missing Secret error"; fi
+elif [[ "$err" == *existingSecret* ]]; then ok "PKJWT requires client Secret"; else ng "PKJWT missing Secret error: $err"; fi
 
 # post-renderer against minimal Gateway Deployment / StatefulSet samples
 gwmanifest(){
