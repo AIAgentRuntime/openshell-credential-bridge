@@ -3,6 +3,7 @@ package tenants
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
@@ -62,6 +63,9 @@ func TestConfiguredBrokerDocumentAuthorityAndNoFallback(t *testing.T) {
 	if err != nil || len(values) != 2 || values[0] != "A" || values[1] != "B" {
 		t.Fatal("role-granted sibling fields rejected", err)
 	}
+	if stats := m.Stats(); stats.Miss == 0 {
+		t.Fatalf("request cache was not counted: %+v", stats)
+	}
 	refs[0].Path = "seeded-denied"
 	if _, err := r.Resolve(t.Context(), refs[:1]); !errors.Is(err, backend.ErrForbidden) {
 		t.Fatal("role-denied path allowed")
@@ -91,11 +95,16 @@ func TestBrokerCloseDiscardsInFlightRead(t *testing.T) {
 	}
 }
 func TestBrokerInitializationFailsClosed(t *testing.T) {
+	const secret = "ambient-jwt-must-not-leak"
 	for _, enabled := range []bool{false, true} {
 		ids := &fakeEnsurer{id: &roleIdentity{}, fail: true}
-		m := New(ids, identity.Spec{}, config.Broker{Enabled: enabled, Audience: "vault", Bindings: map[string]config.Binding{"team-a": {SA: "sa", Role: "r"}}})
-		if m.Start(t.Context()) == nil || m.Resolver("team-a") != nil {
+		m := New(ids, identity.Spec{JWT: secret}, config.Broker{Enabled: enabled, Audience: "vault", Bindings: map[string]config.Binding{"team-a": {SA: "sa", Role: "r"}}})
+		err := m.Start(t.Context())
+		if err == nil || m.Resolver("team-a") != nil {
 			t.Fatal("failed identity initialized fallback")
+		}
+		if enabled && (!strings.Contains(err.Error(), "team-a") || !strings.Contains(err.Error(), "fixture denied") || strings.Contains(err.Error(), secret)) {
+			t.Fatal(err)
 		}
 	}
 }

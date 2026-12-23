@@ -182,6 +182,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			}
 			vc := cfg.Vault
 			vc.Auth.Role = spec.Role
+			vc.Auth.JWTPath = "" // Broker login is TokenRequest-only; never a mounted file.
 			return vault.New(vc, vault.WithJWTSource(func(ctx context.Context) (string, error) {
 				return issuer.Token(ctx, spec.TokenNamespace, spec.ServiceAccount)
 			}))
@@ -270,8 +271,8 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	}
 	return server.Serve(ctx, cfg.Server.SocketPath, service, 30*time.Second, logger, func() []slog.Attr {
 		s := cache.Stats{}
-		if idMgr != nil {
-			s = idMgr.Stats()
+		if tenantMgr != nil {
+			s = tenantMgr.Stats()
 		}
 		return []slog.Attr{slog.Uint64("cache_hit", s.Hit), slog.Uint64("cache_miss", s.Miss)}
 	}, observer, func() {

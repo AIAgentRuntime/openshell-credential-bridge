@@ -69,12 +69,22 @@ never renders), so its name carries the change.
 {{- fail "broker.enabled requires 1-256 explicit workspace bindings" }}
 {{- end }}
 {{- range $workspace, $binding := $broker.bindings }}
-{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $workspace)) (gt (len $workspace) 63) (not $binding.sa) (not $binding.role) }}
-{{- fail "broker binding requires a workspace namespace, service account and Vault role" }}
+{{- $sa := $binding.sa | default "" }}
+{{- $role := $binding.role | default "" }}
+{{- $saOK := and (le (len $sa) 253) (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $sa) }}
+{{- $roleOK := and (gt (len $role) 0) (le (len $role) 512) (eq $role ($role | trim)) (not (regexMatch "[\x00-\x1F\x7F]" $role)) }}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" $workspace)) (gt (len $workspace) 63) (not $saOK) (not $roleOK) }}
+{{- fail "invalid broker workspace, service account or Vault role" }}
 {{- end }}
+{{- end }}
+{{- $addr := required "vault.address is required for Broker" .Values.vault.address }}
+{{- $https := and (hasPrefix "https://" $addr) (not (contains " " $addr)) (not (contains "@" $addr)) (not (contains "?" $addr)) (not (contains "#" $addr)) }}
+{{- $loopback := or (regexMatch "^http://(localhost|127[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3})(:[0-9]+)?$" $addr) (eq $addr "http://[::1]") (hasPrefix "http://[::1]:" $addr) }}
+{{- if not (or $https $loopback) }}
+{{- fail "vault.address must be https, or http only on loopback" }}
 {{- end }}
 vault:
-  address: {{ required "vault.address is required for Broker" .Values.vault.address | quote }}
+  address: {{ $addr | quote }}
   namespace: {{ .Values.vault.namespace | quote }}
   auth:
     method: kubernetes

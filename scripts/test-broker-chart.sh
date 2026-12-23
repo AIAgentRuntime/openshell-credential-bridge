@@ -101,6 +101,12 @@ broker: {enabled: true, bindings: {a: {role: r}}}"
 reject "missing binding role" 'role' "$V
 vault: {address: https://vault.test}
 broker: {enabled: true, bindings: {a: {sa: s}}}"
+reject "unsafe service account" 'pattern' "$V
+vault: {address: https://vault.test}
+broker: {enabled: true, bindings: {team-a: {sa: '../bad', role: reader}}}"
+reject "non-loopback vault http" 'address' "$V
+vault: {address: http://vault.test:8200}
+broker: {enabled: true, bindings: {team-a: {sa: vault-sa, role: reader}}}"
 reject "active without Broker" 'broker' "$V
 activeHCV: {enabled: true}
 gatewayClient: {existingSecret: tls}

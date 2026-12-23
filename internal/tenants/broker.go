@@ -5,6 +5,7 @@ package tenants
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
@@ -66,13 +67,13 @@ func (m *Manager) Start(ctx context.Context) error {
 		id, err := m.ids.Ensure(ctx, s)
 		if err != nil {
 			discard()
-			return errors.New("workspace Broker identity initialization failed")
+			return fmt.Errorf("workspace %s Broker identity initialization failed: %w", ws, err)
 		}
 		r, err := cache.New(id, s.Namespace, cache.Options{TTL: m.config.RequestTTL, StaleIfError: m.config.StaleIfError, MaxEntries: 256})
 		if err != nil {
 			_ = m.ids.Revoke(id.ID())
 			discard()
-			return err
+			return fmt.Errorf("workspace %s Broker cache initialization failed: %w", ws, err)
 		}
 		next[ws] = &registration{id: id, resolver: r}
 	}
@@ -81,6 +82,20 @@ func (m *Manager) Start(ctx context.Context) error {
 	}
 	m.registrations = next
 	return nil
+}
+
+// Stats reports the cache that serves workspace reads. Identity session
+// caches are not on this path and must not be presented as request counters.
+func (m *Manager) Stats() cache.Stats {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var s cache.Stats
+	for _, r := range m.registrations {
+		part := r.resolver.Stats()
+		s.Hit += part.Hit
+		s.Miss += part.Miss
+	}
+	return s
 }
 func (m *Manager) Resolver(workspace string) *WorkspaceResolver {
 	m.mu.RLock()

@@ -302,6 +302,8 @@ func (c *Client) login(ctx context.Context) (*tokenState, error) {
 	}
 	// Recreate the auth method on every login: projected SA JWTs rotate and
 	// the SDK's auth object snapshots the file contents during construction.
+	// A configured token source is exclusive. Broker always sets one and clears
+	// JWTPath; a failed TokenRequest must not fall back to a mounted file.
 	jwt := c.jwt
 	if c.jwtSource != nil {
 		jwt, err = c.jwtSource(ctx)
