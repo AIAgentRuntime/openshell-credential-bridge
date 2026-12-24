@@ -24,8 +24,9 @@ owners/handles, no-Broker denial, synthetic-output exclusion/coexistence and exp
 For live acceptance, create a new disposable kind cluster with a TLS Vault,
 real TokenRequest/TokenReview, separate namespace/SA-bound roles, and explicit
 KV data-path grants. Use only the immutable candidate commit, its exact chart,
-and an official v0.1.11-compatible Gateway. Keep `broker.checkInterval` zero or
-omitted; positive values must fail validation, including with operator mTLS.
+and the unmodified official v0.1.11 Gateway/Supervisor. With `checkInterval: 0s`
+request caching needs no operator connection. Test positive checks separately
+with the native stable-placeholder Profile and local Gateway operator mTLS.
 Do not post-render authentication keys away. Confirm that emitted configuration
 contains explicit Broker bindings and no removed HCV authorization keys.
 
@@ -40,7 +41,14 @@ Due PKJWT signing-key reads must observe fresh denial without stale fallback.
 For ordinary HCV, change only a Vault field A→B and request a fresh Resolve.
 With request TTL zero it must return B; with a positive TTL test the original
 fixed deadline before expecting B. An already-running application may retain A:
-Bridge has no ordinary HCV change-notification watcher on the official API.
+With checks disabled there is no background notification. For positive checks,
+start a process with native stable placeholders before rotating A→B; verify
+same-process current resolution, same-value dedup, strict failure/no mutation,
+cold normal-delivery recovery and separate accepted/applied receipts. The
+[observer tests](../internal/active/controller_test.go) exercise real Driver/cache
+paths against fake metadata/delivery APIs; they do not replace a live stock
+Gateway test or prove HA. Historical hints can poll/nudge unnecessarily or miss
+an unknown current reference; metadata-only mutation never writes an old value.
 Do not claim same-process rotation acceptance from a successful Resolve alone.
 Test PKJWT outputs independently from
 ordinary HCV, including owner isolation, same-string changed-expiry refresh,

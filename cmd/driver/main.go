@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/active"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
@@ -214,7 +215,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		return r
 	}
 	var gatewayClient *gateway.Client
-	if cfg.PrivateKeyJWT.Enabled {
+	if cfg.PrivateKeyJWT.Enabled || cfg.Broker.CheckInterval > 0 {
 		gatewayClient, err = gateway.Dial(ctx, gateway.Config{
 			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
 			ClientCertFile: cfg.Gateway.ClientCertFile, ClientKeyFile: cfg.Gateway.ClientKeyFile,
@@ -248,8 +249,23 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		}()
 	}
 	memoryTokens := tokenregistry.New()
-	service := driver.New(store, codec, driver.Options{Logger: logger, AllowManaged: cfg.Storage.AllowManaged, BrokerResolvers: workspaceResolver, MemoryTokens: memoryTokens})
+	var hcvController *active.Controller
+	if cfg.Broker.CheckInterval > 0 {
+		workspaces := make([]string, 0, len(cfg.Tenant.Workspaces))
+		for _, workspace := range cfg.Tenant.Workspaces {
+			workspaces = append(workspaces, workspace.Workspace)
+		}
+		hcvController = &active.Controller{Gateway: gatewayClient, Workspaces: workspaces, Interval: cfg.Broker.CheckInterval, Logger: logger}
+	}
+	var hcvObserver driver.HCVObserver
+	if hcvController != nil {
+		hcvObserver = hcvController
+	}
+	service := driver.New(store, codec, driver.Options{HCVObserver: hcvObserver, Logger: logger, AllowManaged: cfg.Storage.AllowManaged, BrokerResolvers: workspaceResolver, MemoryTokens: memoryTokens})
 
+	if hcvController != nil {
+		hcvController.Driver = service
+	}
 	var privateController *privatejwt.Controller
 	if cfg.PrivateKeyJWT.Enabled {
 		privateController, err = privatejwt.NewControllerWithGateway(gatewayClient,
@@ -267,6 +283,9 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		return []slog.Attr{slog.Uint64("cache_hit", s.Hit), slog.Uint64("cache_miss", s.Miss)}
 	}, observer, func() {
 		logger.Info("credential driver ready", "broker_enabled", cfg.Broker.Enabled)
+		if hcvController != nil {
+			workers.Go(func() { hcvController.Run(ctx) })
+		}
 		if privateController != nil {
 			workers.Go(func() { privateController.Run(ctx) })
 		}

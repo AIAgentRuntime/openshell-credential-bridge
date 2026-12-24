@@ -22,7 +22,7 @@ broker:
   enabled: true
   audience: vault
   requestTTL: 0s # 0 disables ordinary HCV value caching; expired failures never serve stale.
-  checkInterval: 0s # Only 0s or omission: official OpenShell v0.1.11 has no HCV binding inventory API.
+  checkInterval: 0s # 0s off; positive 1s-24h requires local Gateway mTLS and native stable placeholders.
 tenant:
   workspaces:
     - workspace: tenant-a

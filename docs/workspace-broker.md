@@ -127,9 +127,10 @@ token's expiry. Publication tracks both token value and expiry, and stale RPC
 completions cannot overwrite a replacement binding or a newer output.
 
 Synthetic outputs remain owner-bound, expiring process memory. They are not
-written to Vault or routed through VaultInject. Ordinary HCV is resolved on request; it does not automatically notify running
-sandboxes after Vault changes. `broker.checkInterval` must be zero or omitted
-with the official v0.1.11 API; see [refresh compatibility](../README.md#refresh-and-official-openshell-compatibility).
+written to Vault or routed through VaultInject. Ordinary HCV resolves on request. Optional positive `broker.checkInterval`
+uses native stable placeholders and observed-source metadata nudges with one
+local Gateway/Bridge pair; it is not a committed-handle inventory. With zero or
+omission there is no background notification; see [refresh compatibility](../README.md#refresh-and-official-openshell-compatibility).
 The former mapping-driven injection and management API are removed. Tests use fake identities, in-memory
 storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
 Vault, Gateway or identity-provider deployment.

@@ -15,7 +15,9 @@ PKJWT reads, TTL/error and revocation boundaries.
 
 Inspect the actual mounted config and image before interpreting results. The
 exact chart must render Broker bindings without read prefixes or field mappings.
-Official OpenShell v0.1.11 has no committed HCV binding inventory API; keep
-`broker.checkInterval` zero or omitted. Positive values must fail validation.
+For request-only reads keep `broker.checkInterval` zero or omitted. Optional
+positive checks require native stable placeholders from process bootstrap and
+a local authenticated Gateway client; see the acceptance matrix for the
+observation-triggered reconciliation boundary. No custom inventory API is used.
 Keep test material private and remove only the
 resources owned by the isolated run.

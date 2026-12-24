@@ -7,7 +7,7 @@ Strategic-merge patches consumed by the Gateway chart's post-renderer.
 {{- $caName := "" }}
 {{- if $vaultReader }}{{- $caName = include "bridge.caConfigMapName" . }}{{- end }}
 {{- $privateJWT := .Values.privateKeyJWT.enabled }}
-{{- $gatewayClient := $privateJWT }}
+{{- $gatewayClient := or $privateJWT (not (regexMatch "^(0|(0+([.]0+)?(h|m|s))+)$" .Values.broker.checkInterval)) }}
 {{- $broker := $.Values.broker | default dict }}
 {{- $brokerEnabled := $broker.enabled | default false }}
 {{- if $gatewayClient }}

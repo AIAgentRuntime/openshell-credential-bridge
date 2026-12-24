@@ -11,4 +11,6 @@ ACLs grant entire KV documents including sibling fields.
 exchange; [privatejwt-profile.yaml](privatejwt-profile.yaml) contains only public
 profile metadata and locators. The Postgres example changes storage independently.
 Do not combine unrelated example files. The [Helm guide](../README.md) describes
-installation and the official-API refresh limits (`checkInterval` must be zero).
+installation and the official-API observation limits. `hcv-refresh-values.yaml`
+and `hcv-refresh-profile.yaml` illustrate optional single-pair checks with native
+stable placeholders; enable the Profile setting before process startup.

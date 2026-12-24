@@ -130,9 +130,9 @@ broker:
   # -- Ordinary HCV value cache (0s disables, max 24h). Expired reads go to
   # -- Vault; failures never return an expired value. Hits do not extend TTL.
   requestTTL: 0s
-  # -- Reserved for background checks. Only 0s (or omission) is supported:
-  # -- official OpenShell v0.1.11 has no committed HCV binding inventory API.
-  # -- Nonzero values fail validation; ordinary requestTTL and PKJWT remain available.
+  # -- Optional observed HCV reconciliation, 0s off or 1s-24h. Requires one local
+  # -- Gateway/Bridge pair, Gateway mTLS and native stable_placeholder on static
+  # -- Profile keys before sandbox bootstrap. Metadata-only nudges, not inventory.
   checkInterval: 0s
 
 # The only user-facing workspace -> SA -> Vault role identity source.

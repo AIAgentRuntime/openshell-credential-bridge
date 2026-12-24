@@ -61,10 +61,19 @@ never renders), so its name carries the change.
 {{- define "bridge.config" -}}
 {{- $storageBackend := include "bridge.storageBackend" . -}}
 {{- $broker := .Values.broker -}}
-{{- if not (regexMatch "^(0|(0+([.]0+)?(h|m|s))+)$" $broker.checkInterval) }}
-{{- fail "broker.checkInterval is unsupported with official OpenShell v0.1.11: no committed HCV binding inventory API; use 0s or omit it" }}
-{{- end }}
-{{- if hasKey .Values "activeHCV" }}{{ fail "activeHCV is removed; official OpenShell v0.1.11 does not support HCV background checks" }}{{ end }}
+{{- $checks := not (regexMatch "^(0|(0+([.]0+)?(h|m|s))+)$" $broker.checkInterval) -}}
+{{- $cadence := .Values.broker.checkInterval -}}
+{{- if and $checks (not (regexMatch "^([0-9]+([.][0-9]+)?(h|m|s))+$" $cadence)) }}{{ fail "broker.checkInterval must be 0s or a positive duration between 1s and 24h" }}{{ end }}
+{{- $seconds := 0.0 -}}
+{{- range $part := regexFindAll "[0-9]+([.][0-9]+)?[hms]" $cadence -1 -}}
+{{- $unit := regexFind "[hms]$" $part -}}
+{{- $scale := 1 -}}
+{{- if eq $unit "h" }}{{ $scale = 3600 }}{{ else if eq $unit "m" }}{{ $scale = 60 }}{{ end -}}
+{{- $seconds = addf $seconds (mulf ($part | trimSuffix $unit | float64) $scale) -}}
+{{- end -}}
+{{- if or (gt $seconds 86400.0) (and $checks (lt $seconds 1.0)) }}{{ fail "broker.checkInterval must be 0s or between 1s and 24h" }}{{ end }}
+{{- if and $checks (not $broker.enabled) }}{{ fail "broker.checkInterval requires broker.enabled" }}{{ end }}
+{{- if hasKey .Values "activeHCV" }}{{ fail "activeHCV is removed; use broker.checkInterval" }}{{ end }}
 {{- if hasKey $broker "staleIfError" }}{{ fail "broker.staleIfError is removed; expired reads fail closed" }}{{ end }}
 {{- if hasKey .Values.privateKeyJWT "providerPollInterval" }}{{ fail "privateKeyJWT.providerPollInterval is removed; scheduling is internal" }}{{ end }}
 {{- if and .Values.privateKeyJWT.enabled (not $broker.enabled) }}
@@ -126,9 +135,9 @@ server:
   logLevel: {{ .Values.driver.logLevel | quote }}
   socketPath: /run/openshell/credential-bridge.sock
   metricsAddress: {{ .Values.driver.metricsAddress | quote }}
-{{- if .Values.privateKeyJWT.enabled }}
+{{- if or .Values.privateKeyJWT.enabled $checks }}
 {{- if not .Values.gatewayClient.existingSecret }}
-{{- fail "gatewayClient.existingSecret is required for privateKeyJWT" }}
+{{- fail "gatewayClient.existingSecret is required for privateKeyJWT or broker.checkInterval" }}
 {{- end }}
 {{- if not .Values.gateway.fsGroup }}
 {{- fail "gateway.fsGroup is required with gatewayClient.existingSecret" }}

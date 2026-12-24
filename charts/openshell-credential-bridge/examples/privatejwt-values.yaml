@@ -24,7 +24,7 @@ broker:
   # Ordinary HCV request caching only: 0s always reads Vault; errors never serve stale.
   requestTTL: 0s
   # Official OpenShell v0.1.11 has no committed HCV binding inventory API.
-  # Keep 0s or omit; nonzero background checks are rejected. PKJWT is independent.
+  # 0s disables ordinary HCV checks. PKJWT scheduling is independent.
   checkInterval: 0s
 tenant:
   workspaces:

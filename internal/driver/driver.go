@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"unicode"
 
 	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
@@ -36,6 +37,8 @@ type Resolver interface {
 }
 
 type Options struct {
+	// HCVObserver receives only completed ordinary reference batches.
+	HCVObserver  HCVObserver
 	Logger       *slog.Logger
 	AllowManaged bool
 	// BrokerResolvers returns only explicitly configured workspace Broker identities.
@@ -49,9 +52,11 @@ type Options struct {
 
 type Driver struct {
 	pb.UnimplementedCredentialDriverServer
-	store   storage.ObjectStore
-	codec   *crypto.Codec
-	options Options
+	store          storage.ObjectStore
+	codec          *crypto.Codec
+	options        Options
+	lifecycle      sync.RWMutex
+	lifecycleEpoch uint64
 }
 
 func New(store storage.ObjectStore, codec *crypto.Codec, options Options) *Driver {
@@ -191,6 +196,7 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 		if err := d.put(ctx, key, owner, ref.Reference, req.Value, condition); err != nil {
 			return nil, rpcError(err)
 		}
+		d.invalidateHCV(key)
 		if kind == storage.TypeReference {
 			// An out-of-scope old reference may still be replaced or deleted.
 			ref, err := ParseReference(previous)
@@ -229,6 +235,7 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 	for range 4 {
 		obj, err := d.get(ctx, key, owner)
 		if status.Code(err) == codes.NotFound {
+			d.invalidateHCV(key)
 			return &pb.DeleteCredentialResponse{}, nil
 		}
 		if err != nil {
@@ -252,6 +259,7 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 		if err != nil {
 			return nil, rpcError(err)
 		}
+		d.invalidateHCV(key)
 		if key.ObjectType == storage.TypeReference {
 			if r := d.resolverFor(owner.Workspace); r != nil {
 				r.Forget(ref)
@@ -263,6 +271,9 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 }
 
 func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredentialsRequest) (*pb.ResolveCredentialsResponse, error) {
+	d.lifecycle.RLock()
+	epoch := d.lifecycleEpoch
+	d.lifecycle.RUnlock()
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "credential request required")
 	}
@@ -301,6 +312,7 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 	}
 	batches := make(map[string]*referenceBatch)
 	var order []string
+	var observations []HCVObservation
 	for i, q := range queries {
 		obj, err := d.get(ctx, q.key, q.owner)
 		if err != nil {
@@ -338,6 +350,7 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 					continue
 				}
 			}
+			observations = append(observations, HCVObservation{Key: q.key, Owner: obj.Owner, ResourceVersion: obj.ResourceVersion, Reference: value})
 			b := batches[q.owner.Workspace]
 			if b == nil {
 				b = &referenceBatch{}
@@ -375,6 +388,14 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			result.Credentials[at].Value = value
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, rpcError(err)
+	}
+	d.lifecycle.RLock()
+	if d.options.HCVObserver != nil && d.lifecycleEpoch == epoch {
+		d.options.HCVObserver.ObserveHCV(observations)
+	}
+	d.lifecycle.RUnlock()
 	return result, nil
 }
 

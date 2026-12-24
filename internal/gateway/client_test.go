@@ -118,7 +118,7 @@ func (f *fakeOpenShell) UpdateProvider(ctx context.Context, req *openshell.Updat
 		f.provider.Metadata.ResourceVersion++
 	}
 	response := &openshell.ProviderResponse{
-		Provider:   &datamodel.Provider{Metadata: proto.Clone(f.provider.Metadata).(*datamodel.ObjectMeta), Type: f.provider.Type, Credentials: map[string]string{"ACCESS_TOKEN": "<redacted>"}},
+		Provider:   &datamodel.Provider{Metadata: proto.Clone(f.provider.Metadata).(*datamodel.ObjectMeta), Type: f.provider.Type, Config: proto.Clone(f.provider).(*datamodel.Provider).Config, Credentials: map[string]string{"ACCESS_TOKEN": "<redacted>"}},
 		MutationId: "mutation-1",
 	}
 	if !f.sameReferenceNoop && !f.noDeliveryOnce {

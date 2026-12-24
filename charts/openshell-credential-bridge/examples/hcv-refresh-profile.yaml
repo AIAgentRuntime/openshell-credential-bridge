@@ -1,0 +1,21 @@
+# Official OpenShell v0.1.11 native Profile. No custom fields or source annotation.
+# Create Provider credentials separately using canonical hcv: locators, e.g.
+# API_TOKEN=hcv:secret/data/team-a/app#token. Vault role ACL grants the whole document.
+# stable_placeholder must be true BEFORE the sandbox process first receives env.
+# This logical opt-in does not certify the Provider's hidden handle is HCV.
+id: hcv-static
+display_name: HCV static service
+category: data
+credentials:
+  - name: api_token
+    env_vars: [API_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    stable_placeholder: true
+endpoints:
+  - host: api.example.com
+    port: 443
+    protocol: rest
+    access: read-only
+    enforcement: enforce

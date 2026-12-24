@@ -210,7 +210,7 @@ func (c *Config) Validate() error {
 }
 
 func (c Config) validatePrivateKeyJWTBoundary() error {
-	if !c.PrivateKeyJWT.Enabled {
+	if !c.PrivateKeyJWT.Enabled && c.Broker.CheckInterval == 0 {
 		return nil
 	}
 	if c.PrivateKeyJWT.Enabled && !c.Broker.Enabled {

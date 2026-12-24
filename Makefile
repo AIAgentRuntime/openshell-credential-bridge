@@ -1,4 +1,4 @@
-PACKAGES := ./internal/cache ./internal/config ./internal/crypto ./internal/driver ./internal/identity ./internal/kubejwt ./internal/tenants ./internal/observe ./internal/server ./internal/storage/gormstore ./internal/vault
+PACKAGES := ./internal/active ./internal/cache ./internal/config ./internal/crypto ./internal/driver ./internal/identity ./internal/kubejwt ./internal/tenants ./internal/observe ./internal/server ./internal/storage/gormstore ./internal/vault
 MODULE := github.com/AIAgentRuntime/openshell-credential-bridge
 PROTO_MAP := credential_driver:credentials datamodel:datamodel extension:extension openshell:openshell options:options sandbox:sandbox
 VERSION ?= $(shell cat VERSION)
@@ -28,7 +28,7 @@ test-integration:
 generate:
 	protoc -I proto --go_out=. --go_opt=module=$(MODULE) --go-grpc_out=. --go-grpc_opt=module=$(MODULE) $(foreach pair,$(PROTO_MAP),--go_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1 --go-grpc_opt=M$(word 1,$(subst :, ,$(pair))).proto=$(MODULE)/gen/$(word 2,$(subst :, ,$(pair)))/v1) proto/*.proto
 broker-check:
-	go test -race -count=1 ./internal/config ./internal/kubejwt ./internal/tenants ./internal/vault ./internal/driver
+	go test -race -count=1 ./internal/active ./internal/config ./internal/kubejwt ./internal/tenants ./internal/vault ./internal/driver
 	bash scripts/test-broker-chart.sh
 chart-check:
 	@for example in charts/openshell-credential-bridge/examples/*-values.yaml; do \

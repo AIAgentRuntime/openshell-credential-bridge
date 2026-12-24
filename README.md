@@ -61,22 +61,56 @@ RPC or companion Gateway build is required or called.
   Zero always reads Vault. A hit lasts only until fetch time + TTL. At expiry,
   Bridge reads Vault; unchanged data advances the successful fetch time, changed
   data replaces the value. Any failed expired read returns an error, never stale data.
-- `broker.checkInterval` must be `0s` or omitted. Nonzero values are explicitly
-  rejected in both runtime config and Helm: official OpenShell v0.1.11 does not
-  expose a committed HCV binding inventory API. Public Provider reads redact
-  storage handles, and local staged writes cannot prove a current committed
-  binding. Bridge does not substitute privileged value export, scan local
-  objects, infer callback authority, or silently enable a weaker watcher.
+- `broker.checkInterval` (default `0s`, or `1s`–`24h`) enables observation-triggered
+  HCV reconciliation through official metadata APIs. It requires the authenticated
+  local Gateway client and native `credentials[].stable_placeholder: true` on
+  static HCV keys. No additional source annotation or cadence is required.
 - ProviderProfile `credentials[].refresh.refresh_before` (default `60s`) remains
   the PKJWT access-token refresh lead. A valid token outside its lead window does
   not read the signing key. When due, Bridge fetches the key fresh and exchanges
   a new token, then publishes metadata using existing official Gateway APIs.
 
-Ordinary request TTL needs no Gateway client. A later Resolve can observe a Vault
-rotation, but it does not itself notify an already-running sandbox or replace
-values already installed there. No automatic ordinary HCV watcher is present.
-PKJWT retains its separate Gateway CredentialRuntime/external-driver and client
-mTLS prerequisites. Gateway acceptance does not prove Supervisor application.
+Ordinary request TTL needs no Gateway client. With checks disabled, a later
+Resolve can observe a Vault rotation but does not notify an already-running
+sandbox. With checks enabled, Bridge records only complete successful ordinary
+HCV Resolve batches, verifies the current logical Provider/Profile opt-in, and
+strictly reads each observed source using its workspace Broker. A changed value
+causes a CAS update containing only a random non-secret config marker. Gateway
+then resolves its own current committed credentials. No old reference, value or
+expiry is sent back. Normal Resolve never advances the publication baseline;
+unchanged values do not repeatedly publish, and failed reads never publish.
+
+This is a **single local Gateway/Bridge pair** mechanism, not a hidden-handle
+inventory. Fresh reads warm the same workspace cache used by that Gateway, so
+positive request TTL remains useful. A remote target, load balancing or multiple
+active pairs can retain peer caches; sharing PostgreSQL does not solve that.
+Public metadata redacts handles: a retained historical observation may cause an
+extra authorized read/nudge or miss an unknown current source. It cannot restore
+an old credential through the metadata-only update. Store/Delete, local object
+version and owner/profile/key checks retire known invalid observations. Provider
+UID is checked before/after mutation; official name/RV CAS cannot atomically
+exclude a delete/recreate ABA between the final read and server admission, so a
+same-name replacement with a coincident RV could receive a harmless marker nudge.
+Do not treat hints as authoritative current-binding or revocation evidence.
+
+An empty observation index uses at most one accepted cold marker per Provider
+UID/profile contract to ask Gateway to resolve normally. Failed cold delivery
+recovers through official Gateway rebuild/backoff; no-target providers may wait
+until a normal bootstrap Resolve. After restart there is no installed baseline,
+so the first successful fresh observation may conservatively nudge once. Partial
+metadata listings never prune or mutate. Pending retries keep their original
+UUID, generation and CAS revision; obsolete intents are discarded.
+
+Set `stable_placeholder: true` **before starting the sandbox process**. Enabling
+it later does not rewrite the process's old placeholder: controlled relaunch is
+required. CredentialRuntime/Supervisor, not POSIX environment mutation, updates
+the stable resolution. Static managed/inline keys may receive the one cold
+logical opt-in nudge but never enter the HCV polling index. PKJWT and other
+refresh-owned keys are excluded from HCV checks. PKJWT retains its separate
+CredentialRuntime/external-driver and mTLS prerequisites. Acceptance is not
+Supervisor application; use delivery receipts separately. See the
+[values](charts/openshell-credential-bridge/examples/hcv-refresh-values.yaml) and
+[native Profile](charts/openshell-credential-bridge/examples/hcv-refresh-profile.yaml).
 
 PKJWT uses the authenticated issuer response's bounded positive `expires_in`,
 including for opaque tokens; decoding an unsigned JWT is not signature validation
@@ -96,8 +130,7 @@ until that fixed deadline if this replica has not observed a hard denial.
 
 The former `broker.staleIfError`, `activeHCV`,
 `privateKeyJWT.providerPollInterval`, and profile `source_poll_interval` are removed
-and rejected. Keep `broker.checkInterval: 0s` or omit it; positive intervals are
-unsupported. Gateway acceptance still does not prove sandbox application;
+and rejected. `broker.checkInterval: 0s` or omission disables the optional checks. Gateway acceptance still does not prove sandbox application;
 already-installed values are not stripped by Bridge when a future read fails.
 
 All HCV reads, including ordinary references and PKJWT signing

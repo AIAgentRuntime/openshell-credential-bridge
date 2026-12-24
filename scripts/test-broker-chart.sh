@@ -178,13 +178,21 @@ reject "retired active config" activeHCV "$V
 activeHCV: {enabled: true}"
 reject "retired active cadence block" activeHCV "$V
 activeHCV: {pollInterval: 10s}"
-for cadence in -1s 0.5s 10s 1h 24h1s bad; do
-  reject "official rejects background cadence $cadence" 'official OpenShell v0.1.11' "$(<"$tmp/on.yaml")
-broker: {enabled: true, checkInterval: $cadence}"
+for cadence in -1s 0.5s 24h1s bad; do
+  reject "rejects invalid background cadence $cadence" 'broker.checkInterval' "$(<"$tmp/on.yaml")
+broker: {enabled: true, checkInterval: $cadence}
+gatewayClient: {existingSecret: operator-tls}
+gateway: {fsGroup: 65532}"
 done
-# Even a fully configured operator connection cannot supply an absent official RPC.
-if err="$(helm template ocb "$CHART" -f "$PJ" --set broker.checkInterval=10s 2>&1 >/dev/null)"; then ng "PKJWT mTLS cannot enable unsupported checks";
-elif [[ "$err" == *"official OpenShell v0.1.11"* ]]; then ok "PKJWT mTLS cannot enable unsupported checks"; else ng "unsupported checks diagnostic"; fi
+# Positive checks use the official metadata API and the existing operator TLS.
+helm template ocb "$CHART" -f "$PJ" --set broker.checkInterval=10s >"$tmp/checks.yaml"
+yqeq "positive checks coexist with PKJWT" "$tmp/checks.yaml" "$CFG | .broker.checkInterval" 10s
+helm template ocb "$CHART" -f "$tmp/on.yaml" --set broker.checkInterval=10s --set gatewayClient.existingSecret=operator-tls --set gateway.fsGroup=65532 --set render.gatewayPatch=true >"$tmp/checks-only.yaml"
+yqeq "checks alone render operator TLS" "$tmp/checks-only.yaml" "$CFG | .gateway.clientCertFile" /run/secrets/gateway/tls.crt
+yqeq "checks alone do not enable PKJWT" "$tmp/checks-only.yaml" "$CFG | .privateKeyJWT" null
+has "checks alone mount operator TLS" credential-bridge-gateway-client-tls "$tmp/checks-only.yaml"
+if err="$(helm template ocb "$CHART" -f "$tmp/on.yaml" --set broker.checkInterval=10s 2>&1 >/dev/null)"; then ng "checks require mTLS";
+elif [[ "$err" == *existingSecret* ]]; then ok "checks require mTLS"; else ng "checks missing TLS diagnostic"; fi
 for zero in 0 0s 0h 0m0s; do
   helm template ocb "$CHART" -f "$tmp/on.yaml" --set-string "broker.checkInterval=$zero" >"$tmp/zero.yaml"
   yqeq "zero $zero needs no Gateway client" "$tmp/zero.yaml" "$CFG | .gateway" null

@@ -130,6 +130,53 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "broker": {
+            "required": [
+              "checkInterval"
+            ],
+            "properties": {
+              "checkInterval": {
+                "not": {
+                  "pattern": "^(0|(0+([.]0+)?(h|m|s))+)$"
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "broker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "broker": {
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          },
+          "gatewayClient": {
+            "properties": {
+              "existingSecret": {
+                "minLength": 1
+              }
+            }
+          },
+          "gateway": {
+            "properties": {
+              "fsGroup": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "properties": {
@@ -142,7 +189,7 @@
         "requestTTL": {
           "type": "string"
         },
-        "checkInterval": { "type": "string", "description": "Only 0s or omission is supported: official OpenShell v0.1.11 has no committed HCV binding inventory API." },
+        "checkInterval": { "type": "string", "description": "0s disables observed HCV reconciliation; positive 1s-24h requires the local Gateway mTLS client and native stable_placeholder opt-in." },
         "enabled": {
           "type": "boolean"
         },

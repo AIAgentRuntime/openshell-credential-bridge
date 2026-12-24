@@ -21,9 +21,11 @@ All HCV deployments use explicit workspace Broker bindings and Vault role ACLs.
 Start with `workspace-policy-values.yaml` or `broker-values.yaml`. Use
 `privatejwt-values.yaml` for Broker-backed token exchange and adapt only the
 database settings from `postgres-values.yaml` when needed. The default
-`broker.checkInterval: 0s` (or omission) uses only official OpenShell v0.1.11
-APIs. Positive intervals are rejected because the official API does not expose
-committed HCV binding metadata; no companion interface or watcher is included.
+`broker.checkInterval: 0s` disables optional observation-triggered HCV checks.
+A positive interval uses official OpenShell v0.1.11 metadata APIs and native
+`stable_placeholder` opt-in with the local Gateway client mTLS. See the
+[contract and single-pair limits](../README.md#refresh-and-official-openshell-compatibility);
+no companion interface or modified OpenShell build is required.
 
 ## Storage choices
 
