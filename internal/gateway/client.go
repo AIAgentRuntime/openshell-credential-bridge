@@ -15,6 +15,7 @@ import (
 
 	datamodel "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
 	openshell "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -67,6 +68,19 @@ type Publication struct {
 	MutationID         string
 	ResourceVersion    uint64
 	TargetReceiptCount int
+	Targets            []DeliveryTarget
+}
+
+const MaxLoggedDeliveryTargets = 16
+
+// DeliveryTarget contains only scoped acceptance identity, never a proto payload.
+type DeliveryTarget struct {
+	SandboxID               string `json:"sandbox_id"`
+	Sandbox                 string `json:"sandbox"`
+	ReceiptID               string `json:"receipt_id"`
+	ProviderResourceVersion uint64 `json:"provider_resource_version"`
+	ProviderEnvRevision     uint64 `json:"provider_env_revision"`
+	ConfigRevision          uint64 `json:"config_revision"`
 }
 
 // Client is one local Gateway control-plane connection. Workspace identity is
@@ -364,7 +378,21 @@ func publicationFromResponse(target Target, previousVersion uint64, response *op
 	if provider.GetMetadata().GetResourceVersion() <= previousVersion {
 		return Publication{}, fmt.Errorf("%w: Gateway did not advance provider resource version", ErrUncertain)
 	}
-	return Publication{MutationID: response.GetMutationId(), ResourceVersion: provider.GetMetadata().GetResourceVersion(), TargetReceiptCount: len(response.GetTargetReceipts())}, nil
+	publication := Publication{MutationID: response.GetMutationId(), ResourceVersion: provider.GetMetadata().GetResourceVersion(), TargetReceiptCount: len(response.GetTargetReceipts())}
+	for i, receipt := range response.GetTargetReceipts() {
+		if i >= MaxLoggedDeliveryTargets {
+			break
+		}
+		if receipt == nil || receipt.GetWorkspace() != target.Workspace || receipt.GetProvider() != target.ProviderName || receipt.GetMutationId() != response.GetMutationId() {
+			continue
+		}
+		desired := receipt.GetDesired()
+		if desired == nil || (desired.GetProviderId() != "" && desired.GetProviderId() != target.ProviderID) {
+			continue
+		}
+		publication.Targets = append(publication.Targets, DeliveryTarget{SandboxID: observe.SafeLabel(desired.GetSandboxId()), Sandbox: observe.SafeLabel(desired.GetSandbox()), ReceiptID: observe.SafeLabel(receipt.GetReceiptId()), ProviderResourceVersion: desired.GetProviderResourceVersion(), ProviderEnvRevision: desired.GetProviderEnvRevision(), ConfigRevision: desired.GetConfigRevision()})
+	}
+	return publication, nil
 }
 
 func isOwnedDeliveryGeneration(value string) bool {

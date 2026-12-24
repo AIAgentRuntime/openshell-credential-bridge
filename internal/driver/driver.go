@@ -294,15 +294,17 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 	// Group by workspace: each workspace reads under its own Vault identity, so
 	// one batch cannot borrow another workspace's authorization.
 	type referenceBatch struct {
-		refs       []backend.Reference
-		indices    []int
-		transforms []fieldTransform
+		refs           []backend.Reference
+		indices        []int
+		transforms     []fieldTransform
+		memoryBindings []string
 	}
 	batches := make(map[string]*referenceBatch)
 	var order []string
 	for i, q := range queries {
 		obj, err := d.get(ctx, q.key, q.owner)
 		if err != nil {
+			d.logHandleResolveFailure(ctx, q.owner, req.Credentials[i].RequestId, err)
 			return nil, err
 		}
 		value, err := d.decode(obj)
@@ -315,19 +317,21 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			if err != nil {
 				return nil, err
 			}
+			memoryBinding := "disabled"
 			if d.options.MemoryTokens != nil {
+				memoryBinding = "unmatched"
 				owner := tokenregistry.Owner{Workspace: q.owner.Workspace, ProviderID: q.owner.ProviderID, Provider: q.owner.Provider, CredentialKey: q.owner.CredentialKey}
 				profileID := d.options.MemoryTokens.ProfileID(owner, value)
-				memory, matched, err := d.options.MemoryTokens.Lookup(ctx, owner, value)
+				memory, matched, memoryState, err := d.options.MemoryTokens.LookupObserved(ctx, owner, value)
 				if matched {
 					if profileID == "" {
 						profileID = d.options.MemoryTokens.ProfileID(owner, value)
 					}
 					if err != nil {
-						d.logMemory("memory_token_resolve_failed", owner, profileID, req.Credentials[i].RequestId, memoryTokenCategory(err))
+						d.logMemory(ctx, "memory_token_resolve_failed", owner, profileID, req.Credentials[i].RequestId, memoryState, err)
 						return nil, memoryTokenError(err)
 					}
-					d.logMemory("memory_token_cache_hit", owner, profileID, req.Credentials[i].RequestId, "")
+					d.logMemory(ctx, "memory_token_cache_hit", owner, profileID, req.Credentials[i].RequestId, memoryState, nil)
 					c.Value = memory.Token
 					c.ExpirationTime = timestamppb.New(memory.ExpiresAt)
 					result.Credentials[i] = c
@@ -343,6 +347,7 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			b.refs = append(b.refs, ref.Reference)
 			b.transforms = append(b.transforms, ref.transform)
 			b.indices = append(b.indices, i)
+			b.memoryBindings = append(b.memoryBindings, memoryBinding)
 		} else {
 			c.Value = value
 		}
@@ -356,6 +361,10 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		}
 		values, err := resolver.Resolve(ctx, b.refs)
 		if err != nil {
+			for i, at := range b.indices {
+				d.logOrdinaryResolveFailure(ctx, queries[at].owner, req.Credentials[at].RequestId, b.refs[i], len(b.refs), b.memoryBindings[i], err)
+			}
+
 			return nil, rpcError(err)
 		}
 		for i, at := range b.indices {
@@ -367,23 +376,6 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		}
 	}
 	return result, nil
-}
-
-func (d *Driver) logMemory(event string, owner tokenregistry.Owner, profileID, requestID, category string) {
-	logger := d.options.Logger
-	if logger == nil {
-		return
-	}
-	attrs := []any{
-		"workspace", owner.Workspace, "provider_id", owner.ProviderID, "provider_name", owner.Provider,
-		"credential_key", owner.CredentialKey, "profile_id", profileID, "request_id", safeRequestID(requestID),
-	}
-	if category != "" {
-		attrs = append(attrs, "error_category", category)
-		logger.Warn("private_key_jwt "+event, attrs...)
-		return
-	}
-	logger.Debug("private_key_jwt "+event, attrs...)
 }
 
 func memoryTokenCategory(err error) string {

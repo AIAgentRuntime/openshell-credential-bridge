@@ -147,3 +147,70 @@ Only the private-key source annotation accepts these wrappers. The synthetic
 field. Reads still use the exact workspace Broker role, bypass request caching,
 and reject invalid decoded text with sanitized errors. A role grant covers the
 whole Vault KV document, including sibling fields; encoding adds no authority.
+
+### Periodic PKJWT token snapshots and replica limits
+
+Each discovered managed credential emits one INFO `private_key_jwt token_scan`
+before the periodic reconcile decides to wait for retry, skip work, reuse a token,
+or exchange it. The initial reconcile also emits this event. `scanned_at` uses the
+controller clock; `token_state` is `missing`, `valid`, or `expired` at that instant.
+Known `expires_at` and `next_refresh_at` are included, and unavailable timestamps
+are omitted. The event identifies workspace, provider, profile and native
+credential. It contains no token, key value, digest, locator or URL.
+
+`snapshot_scope=replica_local` means this Bridge process only. Credentials sharing
+a synthetic output within the process use the same observed shared expiry and
+refresh time. Token memory and singleflight/output locks are process-local; they
+are lost on restart and are not shared by Bridge replicas. A new process can mint
+a cold token only after it has discovered the profile and registered the exact
+owner/reference binding, and only with working Gateway connectivity and authorized
+source access. Broker workspace authentication remains required. Before a matching
+memory binding exists, the ordinary HCV path can attempt to read the synthetic
+output locator and return Vault 404.
+
+Multiple Gateway/Bridge instances also require consistent live Provider/profile
+metadata and bound references, and compatible Bridge handle storage and encryption
+keys for any handles routed between instances. Sharing metadata or a PostgreSQL
+handle store does not share PKJWT tokens or locks. Independent processes may mint
+duplicate tokens and issue competing Provider CAS updates; existing CAS/replay
+handling does not provide a cluster-wide refresh coordinator. IdP-specific
+multiple-token/invalidation behavior still matters. Other credentials and IdPs
+continue through their existing paths. This local diagnostic change implements
+no HA coordination and does not establish production multi-replica end-to-end
+support; the single-active-Gateway recommendation in [design.md](design.md)
+remains. A token snapshot or accepted publication receipt also does not establish
+Supervisor application; use the existing `GetSandboxProviderStatus` receipts for
+that observation.
+
+### Resolve failure boundaries
+
+Driver failure logs identify the caller boundary as `resolve_origin=gateway_rpc`;
+they do not identify a sandbox because ResolveCredentials has no sandbox identity.
+`memory_binding=matched` with `fallback=false` means an owner/reference matched
+this process's PKJWT binding. `memory_state_at_lookup` is observed under the
+registry's original lock, before a failing refresh or wait; it is not an extra
+lookup or a later global-state assertion. A source Vault HTTP 404 can therefore
+appear as `upstream_vault_http_status=404` while the outgoing `grpc_code` is
+`Unavailable`. The driver does not retry that request through ordinary HCV.
+
+An unmatched or disabled registry enters the ordinary resolver. Its batch warning
+includes sanitized request IDs, `candidate_*` locator metadata, `batch_size` and
+`failure_scope=batch`; candidates are not all claimed to have failed. Only a typed
+Vault dependency status permits `vault_http_status`. An enabled lookup that is
+unmatched uses `fallback=true` and `hcv_fallback` (or `vault_fallback` with typed
+Vault status). With the registry disabled, the read is direct: `fallback=false`
+and `hcv_direct` (or `vault_direct` with typed Vault status).
+Missing fields and untyped backend failures do not invent HTTP statuses.
+`memory_binding=disabled` is distinct from `unmatched`, and an arbitrary ordinary
+reference is not labeled PKJWT. A stored handle lookup failure is separately marked
+`input_phase=stored_handle_lookup` with `memory_binding=not_checked` and no fallback.
+
+Source read warnings distinguish a missing document, missing field, invalid data,
+and authorization failure using fixed categories and an actual typed HTTP status
+when available. PKJWT key decoding/PEM parsing and token exchange use separate
+stages. Warning metadata may include canonical mount, logical path and normalized
+field (bounded and validated); protect diagnostic log access accordingly. Raw
+locators, values, SDK response bodies, PEM and token contents are never logged.
+Ordinary batch fields are candidates, not proof that each field failed. Gateway
+publication diagnostics retain only bounded, owner-scoped target identity and
+revision metadata and explicitly report Supervisor application as unobserved.

@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -394,5 +396,37 @@ func TestClientPreflightRejectsBindingAndRefreshOwnership(t *testing.T) {
 				t.Fatalf("error = %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+func TestPublicationExtractsOnlyBoundedScopedTargetMetadata(t *testing.T) {
+	target := fakeTarget()
+	provider := proto.Clone(baseFake().provider).(*datamodel.Provider)
+	provider.Metadata.ResourceVersion++
+	response := &openshell.ProviderResponse{Provider: provider, MutationId: "mutation-1"}
+	for i := 0; i < 20; i++ {
+		response.TargetReceipts = append(response.TargetReceipts, &openshell.ProviderMutationReceipt{ReceiptId: fmt.Sprintf("receipt-%d", i), MutationId: "mutation-1", Provider: target.ProviderName, Workspace: target.Workspace, Desired: &openshell.ProviderDesiredIdentity{SandboxId: fmt.Sprintf("sandbox-id-%d", i), Sandbox: fmt.Sprintf("sandbox-%d", i), ProviderId: target.ProviderID, ProviderResourceVersion: 8, ProviderEnvRevision: 4, ConfigRevision: 3, PolicyHash: "POLICY-SECRET-CANARY", AttachmentEpoch: "UNUSED-SECRET-CANARY"}})
+	}
+	response.TargetReceipts[1].ReceiptId = "https://unsafe.example/?token=SECRET-CANARY"
+	response.TargetReceipts[1].Desired.Sandbox = "name\nSECRET-CANARY"
+	response.TargetReceipts[2].Workspace = "foreign-workspace"
+	publication, err := publicationFromResponse(target, 7, response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if publication.TargetReceiptCount != 20 || len(publication.Targets) != MaxLoggedDeliveryTargets-1 {
+		t.Fatalf("wrong bounded count: %+v", publication)
+	}
+	first := publication.Targets[0]
+	if first.SandboxID != "sandbox-id-0" || first.Sandbox != "sandbox-0" || first.ReceiptID != "receipt-0" || first.ProviderEnvRevision != 4 {
+		t.Fatal(first)
+	}
+	if publication.Targets[1].ReceiptID != "redacted" || publication.Targets[1].Sandbox != "redacted" {
+		t.Fatal("unsafe identity retained")
+	}
+	raw := fmt.Sprintf("%+v", publication)
+	for _, forbidden := range []string{"SECRET-CANARY", "POLICY-SECRET-CANARY", "UNUSED-SECRET-CANARY", "foreign-workspace", "sandbox-id-2 "} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatal("unexpected metadata retained")
+		}
 	}
 }

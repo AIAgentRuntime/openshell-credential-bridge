@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -348,5 +349,42 @@ func TestBatchValidationAndErrors(t *testing.T) {
 	}
 	if resp, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{}); err != nil || len(resp.Credentials) != 0 {
 		t.Fatal("empty batch failed")
+	}
+}
+
+func TestOrdinaryResolveFailureDiagnostics(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		var logs bytes.Buffer
+		r, err := cache.New(readerFunc(func(context.Context, string, string) (map[string]any, error) {
+			if missing {
+				return map[string]any{"other": "TOKEN-CANARY"}, nil
+			}
+			return nil, backend.WithReadStatus(fmt.Errorf("https://invalid.example/?token=TOKEN-CANARY: %w", fmt.Errorf("PEM-TOKEN-CANARY: %w", backend.ErrNotFound)), 404)
+		}), "", cache.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := testDriver(t, r, true)
+		d.options.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		d.options.MemoryTokens = tokenregistry.New()
+		req := stored(t, d, "TOKEN", "hcv:secret/data/team/a/service.principal#base64(access.token)")
+		sibling := stored(t, d, "SIBLING", "hcv:secret/data/team/b/another.doc#sibling.key")
+		if _, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{req, sibling}}); status.Code(err) != codes.NotFound {
+			t.Fatal(err)
+		}
+		reason := "document_not_found"
+		if missing {
+			reason = "field_missing"
+		}
+		for _, want := range []string{`"stage":"ordinary_hcv_read"`, `"memory_binding":"unmatched"`, `"level":"WARN"`, `"candidate_mount":"secret"`, `"candidate_logical_path":"team/a/service.principal"`, `"candidate_field":"access.token"`, `"candidate_field":"sibling.key"`, `"batch_size":2`, `"read_reason":"` + reason + `"`} {
+			if !strings.Contains(logs.String(), want) {
+				t.Fatal(logs.String())
+			}
+		}
+		for _, secret := range []string{"TOKEN-CANARY", "PEM-TOKEN-CANARY", "hcv:", "https://invalid.example", `"field":`, `"logical_path":`} {
+			if strings.Contains(logs.String(), secret) {
+				t.Fatal("sensitive diagnostic")
+			}
+		}
 	}
 }

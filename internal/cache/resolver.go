@@ -295,7 +295,7 @@ func (r *Resolver) resolvePath(ctx context.Context, group pathRequest, refs []ba
 	for _, i := range group.indices {
 		raw, exists := data[refs[i].Key]
 		if !exists {
-			valueErr = backend.ErrNotFound
+			valueErr = errors.Join(backend.ErrNotFound, backend.ErrFieldMissing)
 			break
 		}
 		value, ok := raw.(string)
@@ -460,7 +460,7 @@ func readError(err error) error {
 		backend.ErrTransient,
 	} {
 		if errors.Is(err, category) {
-			return category
+			return backend.WithReadStatus(category, backend.ReadStatus(err))
 		}
 	}
 	return backend.ErrUnavailable
