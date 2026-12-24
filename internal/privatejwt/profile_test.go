@@ -164,3 +164,33 @@ func TestRejectRemovedFilesAndStaticHCVSources(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateKeyTransforms(t *testing.T) {
+	for _, selector := range []string{"private_key", "base64(private_key)", "base64url(private_key)"} {
+		p := testProfile()
+		p.Annotations[credentialAnnotation("access_token", "private_key_ref")] = "hcv:secret/data/keys#" + selector
+		if _, rejected := ParseContracts(p); len(rejected) != 0 {
+			t.Fatal(rejected)
+		}
+	}
+	for _, selector := range []string{"base64(private_key", "base64(base64(private_key))", "hex(private_key)", "base64()", "{{.Data.data.private_key}}", "base64(../key)"} {
+		p := testProfile()
+		p.Annotations[credentialAnnotation("access_token", "private_key_ref")] = "hcv:secret/data/keys#" + selector
+		if _, rejected := ParseContracts(p); len(rejected) == 0 {
+			t.Fatal("invalid transform accepted")
+		}
+	}
+	for _, selector := range []string{"private_key", "base64(private_key)", "base64url(private_key)"} {
+		p := testProfile()
+		p.Annotations[credentialAnnotation("access_token", "private_key_ref")] = "hcv:secret/data/keys#" + selector
+		p.Annotations[credentialAnnotation("access_token", "access_token_ref")] = "hcv:secret/data/keys#private_key"
+		if _, rejected := ParseContracts(p); len(rejected) == 0 {
+			t.Fatal("source/output alias accepted")
+		}
+	}
+	p := testProfile()
+	p.Annotations[credentialAnnotation("access_token", "access_token_ref")] = "hcv:secret/data/output#base64(token)"
+	if _, rejected := ParseContracts(p); len(rejected) == 0 {
+		t.Fatal("output transform accepted")
+	}
+}

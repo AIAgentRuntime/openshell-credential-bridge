@@ -1,19 +1,15 @@
 package driver
 
 import (
-	"bytes"
-	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-// Only provider credentials support transforms. Mapping keys and private JWT
-// locators keep the plain hcv grammar. The caller validates the unwrapped
+// Provider credentials support transforms. The caller validates the unwrapped
 // reference with the shared parser before using it.
 type fieldTransform func(string) ([]byte, error)
 
@@ -41,7 +37,7 @@ func splitTransform(value string) (string, fieldTransform, error) {
 	var transform fieldTransform
 	switch name {
 	case "base64":
-		transform = base64.StdEncoding.Strict().DecodeString
+		transform = hcv.DecodeBase64
 	case "base64url":
 		transform = decodeURL
 	case "hex":
@@ -54,26 +50,6 @@ func splitTransform(value string) (string, fieldTransform, error) {
 	return location + "#" + key, transform, nil
 }
 
-func decodeURL(value string) ([]byte, error) {
-	if strings.Contains(value, "=") {
-		return base64.URLEncoding.Strict().DecodeString(value)
-	}
-	return base64.RawURLEncoding.Strict().DecodeString(value)
-}
-
-func compactJSON(value string) ([]byte, error) {
-	var out bytes.Buffer
-	err := json.Compact(&out, []byte(value))
-	return out.Bytes(), err
-}
-
-func (f fieldTransform) apply(value string) (string, error) {
-	if f == nil {
-		return value, nil
-	}
-	data, err := f(value)
-	if err != nil || len(data) == 0 || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return "", status.Error(codes.FailedPrecondition, "credential field transform failed: expected valid encoded text")
-	}
-	return string(data), nil
-}
+func decodeURL(value string) ([]byte, error)                { return hcv.DecodeURL(value) }
+func compactJSON(value string) ([]byte, error)              { return hcv.CompactJSON(value) }
+func (f fieldTransform) apply(value string) (string, error) { return hcv.Transform(f).Apply(value) }

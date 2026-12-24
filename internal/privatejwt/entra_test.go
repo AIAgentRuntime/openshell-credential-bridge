@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	datamodel "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,92 +22,109 @@ func TestCertificateAssertionExchange(t *testing.T) {
 	pem, key := makeRSAKey(t)
 	now := time.Unix(1700000000, 0)
 	thumb := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	for _, scenario := range []struct{ algorithm, audience string }{{"", ""}, {"RS256", ""}, {"PS256", ""}, {"PS256", "https://custom.example/audience"}} {
-		alg := scenario.algorithm
-		t.Run("algorithm="+alg+"/audience="+scenario.audience, func(t *testing.T) {
-			cfg := Config{Audience: scenario.audience, ClientID: "app-id", AssertionTTL: 120 * time.Second, TokenTimeout: time.Second, AssertionAlgorithm: alg, Scope: "499b84ac-1321-427f-aa17-267ca6975798/.default"}
-			if alg == "PS256" {
-				cfg.CertificateThumbprint = thumb
+	for _, encoding := range []string{"raw", "base64", "base64url"} {
+		keyPEM := pem
+		if encoding != "raw" {
+			stored := base64.StdEncoding.EncodeToString([]byte(pem))
+			if encoding == "base64url" {
+				stored = base64.RawURLEncoding.EncodeToString([]byte(pem))
 			}
-			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if err := r.ParseForm(); err != nil {
-					t.Error(err)
-					return
-				}
-				if r.Method != "POST" || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.Form.Get("grant_type") != "client_credentials" || r.Form.Get("client_id") != cfg.ClientID || r.Form.Get("scope") != cfg.Scope || r.Form.Get("client_assertion_type") != clientAssertionType || r.Form.Has("client_secret") {
-					t.Error("incorrect token request")
-				}
-				parts := strings.Split(r.Form.Get("client_assertion"), ".")
-				if len(parts) != 3 {
-					t.Error("invalid assertion")
-					return
-				}
-				decode := func(part string, out any) {
-					raw, err := base64.RawURLEncoding.DecodeString(part)
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					if err := json.Unmarshal(raw, out); err != nil {
-						t.Error(err)
-					}
-				}
-				var header map[string]string
-				var claims map[string]any
-				decode(parts[0], &header)
-				decode(parts[1], &claims)
-				wantAlg := alg
-				if wantAlg == "" {
-					wantAlg = "RS256"
-				}
-				if header["alg"] != wantAlg || header["typ"] != "JWT" {
-					t.Errorf("header=%v", header)
-				}
-				if claims["iss"] != cfg.ClientID || claims["sub"] != cfg.ClientID || claims["aud"] != func() string {
-					if cfg.Audience != "" {
-						return cfg.Audience
-					}
-					return cfg.TokenEndpoint
-				}() || claims["iat"] != float64(now.Unix()) || claims["exp"] != float64(now.Add(cfg.AssertionTTL).Unix()) || claims["jti"] == "" || claims["jti"] == nil {
-					t.Errorf("claims=%v", claims)
-				}
-				digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-				signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-				if err != nil {
-					t.Error(err)
-				}
-				if alg == "PS256" {
-					if header["x5t#S256"] != thumb || claims["nbf"] != float64(now.Unix()) {
-						t.Errorf("certificate header/claims=%v/%v", header, claims)
-					}
-					err = rsa.VerifyPSS(&key.PublicKey, crypto.SHA256, digest[:], signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
-				} else {
-					if _, ok := header["x5t#S256"]; ok {
-						t.Error("legacy certificate header")
-					}
-					if _, ok := claims["nbf"]; ok {
-						t.Error("legacy nbf changed")
-					}
-					err = rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], signature)
-				}
-				if err != nil {
-					t.Error(err)
-				}
-				_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
-			}))
-			defer server.Close()
-			cfg.TokenEndpoint = server.URL
-			minter, err := NewHTTPMinter(cfg, server.Client())
+			_, transform, err := hcv.SplitPrivateKey("hcv:secret/data/key#" + encoding + "(pem)")
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer minter.Close()
-			minter.clock = func() time.Time { return now }
-			token, err := minter.Mint(context.Background(), pem)
-			if err != nil || token.AccessToken != "token" {
-				t.Fatalf("token=%v err=%v", token, err)
+			keyPEM, err = transform.Apply(stored)
+			if err != nil {
+				t.Fatal(err)
 			}
-		})
+		}
+		for _, scenario := range []struct{ algorithm, audience string }{{"", ""}, {"RS256", ""}, {"PS256", ""}, {"PS256", "https://custom.example/audience"}} {
+			alg := scenario.algorithm
+			t.Run(encoding+"/algorithm="+alg+"/audience="+scenario.audience, func(t *testing.T) {
+				cfg := Config{Audience: scenario.audience, ClientID: "app-id", AssertionTTL: 120 * time.Second, TokenTimeout: time.Second, AssertionAlgorithm: alg, Scope: "499b84ac-1321-427f-aa17-267ca6975798/.default"}
+				if alg == "PS256" {
+					cfg.CertificateThumbprint = thumb
+				}
+				server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if err := r.ParseForm(); err != nil {
+						t.Error(err)
+						return
+					}
+					if r.Method != "POST" || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.Form.Get("grant_type") != "client_credentials" || r.Form.Get("client_id") != cfg.ClientID || r.Form.Get("scope") != cfg.Scope || r.Form.Get("client_assertion_type") != clientAssertionType || r.Form.Has("client_secret") {
+						t.Error("incorrect token request")
+					}
+					parts := strings.Split(r.Form.Get("client_assertion"), ".")
+					if len(parts) != 3 {
+						t.Error("invalid assertion")
+						return
+					}
+					decode := func(part string, out any) {
+						raw, err := base64.RawURLEncoding.DecodeString(part)
+						if err != nil {
+							t.Error(err)
+							return
+						}
+						if err := json.Unmarshal(raw, out); err != nil {
+							t.Error(err)
+						}
+					}
+					var header map[string]string
+					var claims map[string]any
+					decode(parts[0], &header)
+					decode(parts[1], &claims)
+					wantAlg := alg
+					if wantAlg == "" {
+						wantAlg = "RS256"
+					}
+					if header["alg"] != wantAlg || header["typ"] != "JWT" {
+						t.Errorf("header=%v", header)
+					}
+					if claims["iss"] != cfg.ClientID || claims["sub"] != cfg.ClientID || claims["aud"] != func() string {
+						if cfg.Audience != "" {
+							return cfg.Audience
+						}
+						return cfg.TokenEndpoint
+					}() || claims["iat"] != float64(now.Unix()) || claims["exp"] != float64(now.Add(cfg.AssertionTTL).Unix()) || claims["jti"] == "" || claims["jti"] == nil {
+						t.Errorf("claims=%v", claims)
+					}
+					digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+					signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+					if err != nil {
+						t.Error(err)
+					}
+					if alg == "PS256" {
+						if header["x5t#S256"] != thumb || claims["nbf"] != float64(now.Unix()) {
+							t.Errorf("certificate header/claims=%v/%v", header, claims)
+						}
+						err = rsa.VerifyPSS(&key.PublicKey, crypto.SHA256, digest[:], signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+					} else {
+						if _, ok := header["x5t#S256"]; ok {
+							t.Error("legacy certificate header")
+						}
+						if _, ok := claims["nbf"]; ok {
+							t.Error("legacy nbf changed")
+						}
+						err = rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], signature)
+					}
+					if err != nil {
+						t.Error(err)
+					}
+					_, _ = w.Write([]byte(`{"access_token":"token","expires_in":3600}`))
+				}))
+				defer server.Close()
+				cfg.TokenEndpoint = server.URL
+				minter, err := NewHTTPMinter(cfg, server.Client())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer minter.Close()
+				minter.clock = func() time.Time { return now }
+				token, err := minter.Mint(context.Background(), keyPEM)
+				if err != nil || token.AccessToken != "token" {
+					t.Fatalf("token=%v err=%v", token, err)
+				}
+			})
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
@@ -72,4 +73,43 @@ type readerFunc func(context.Context, string, string) (map[string]any, error)
 
 func (f readerFunc) Read(ctx context.Context, m, p string) (map[string]any, error) {
 	return f(ctx, m, p)
+}
+
+func TestPrivateJWTEncodedBrokerSource(t *testing.T) {
+	for _, encoding := range []struct {
+		name string
+		enc  *base64.Encoding
+	}{
+		{"base64", base64.StdEncoding}, {"base64url", base64.RawURLEncoding}, {"base64url", base64.URLEncoding},
+	} {
+		role := &sourceResolver{}
+		reader := privateJWTReader{resolvers: func(ws string) driver.Resolver {
+			if ws == "team-a" {
+				return role
+			}
+			return nil
+		}}
+		locator := "hcv:secret/data/granted#" + encoding.name + "(pem)"
+		for _, pem := range []string{"first PEM\n", "rotated PEM\n"} {
+			role.value = encoding.enc.EncodeToString([]byte(pem))
+			got, err := reader.Read(t.Context(), "team-a", "vault", locator)
+			if err != nil || got != pem {
+				t.Fatal("explicit encoded source failed", err)
+			}
+		}
+		for _, ws := range []string{"", "unknown", "default", "system", "team-b"} {
+			if _, err := reader.Read(t.Context(), ws, "vault", locator); err == nil {
+				t.Fatal("encoded owner fallback")
+			}
+		}
+		for _, mode := range []string{"files", "static", ""} {
+			if _, err := reader.Read(t.Context(), "team-a", mode, locator); err == nil {
+				t.Fatal("encoded non-Broker source")
+			}
+		}
+		role.value = "!invalid!"
+		if _, err := reader.Read(t.Context(), "team-a", "vault", locator); err == nil {
+			t.Fatal("invalid encoding accepted")
+		}
+	}
 }

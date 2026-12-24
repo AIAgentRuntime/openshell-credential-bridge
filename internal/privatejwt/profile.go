@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	openshell "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 )
 
 const (
@@ -126,13 +127,16 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 	privateKeyRef := get("private_key_ref")
 	accessTokenRef := get("access_token_ref")
 	clientID := get("client_id")
-	if _, err := parseHCV(privateKeyRef); err != nil {
+	plainKeyRef, _, err := hcv.SplitPrivateKey(privateKeyRef)
+	if err != nil {
 		return Contract{}, errors.New("private_key_ref is required and invalid")
 	}
-	if _, err := parseHCV(accessTokenRef); err != nil {
+	if _, err := hcv.ParseReference(accessTokenRef); err != nil {
 		return Contract{}, errors.New("access_token_ref is required and invalid")
 	}
-	if privateKeyRef == accessTokenRef {
+	keyRef, _ := hcv.ParseReference(plainKeyRef)
+	outputRef, _ := hcv.ParseReference(accessTokenRef)
+	if keyRef == outputRef {
 		return Contract{}, errors.New("private_key_ref and access_token_ref must differ")
 	}
 	if clientID == "" || len(clientID) > 512 || strings.ContainsFunc(clientID, unicode.IsControl) {
@@ -285,13 +289,6 @@ func parseDuration(raw string, fallback time.Duration) (time.Duration, error) {
 		return 0, errors.New("duration is invalid")
 	}
 	return value, nil
-}
-
-func parseHCV(raw string) (string, error) {
-	if raw == "" || !strings.HasPrefix(raw, "hcv:") || strings.ContainsAny(raw, "\r\n\t ") {
-		return "", errors.New("invalid hcv reference")
-	}
-	return raw, nil
 }
 
 func validHTTPSURL(raw string) bool {

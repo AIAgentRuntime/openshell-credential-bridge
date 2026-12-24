@@ -292,7 +292,11 @@ func (r privateJWTReader) Read(ctx context.Context, workspace, sourceMode, locat
 	if workspace == "" || sourceMode != "vault" || r.resolvers == nil {
 		return "", backend.ErrForbidden
 	}
-	ref, err := hcv.ParseReference(locator)
+	plain, transform, err := hcv.SplitPrivateKey(locator)
+	if err != nil {
+		return "", err
+	}
+	ref, err := hcv.ParseReference(plain)
 	if err != nil {
 		return "", err
 	}
@@ -308,7 +312,7 @@ func (r privateJWTReader) Read(ctx context.Context, workspace, sourceMode, locat
 	if len(values) != 1 || values[0] == "" {
 		return "", errors.New("private_key_jwt source reference returned no value")
 	}
-	return values[0], nil
+	return transform.Apply(values[0])
 }
 
 // idEnsurer adapts the identity manager to the tenants package's interface

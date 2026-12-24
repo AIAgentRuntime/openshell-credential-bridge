@@ -133,3 +133,17 @@ for its local Gateway dependency, TTL/stale rules and compatibility boundary.
 The former mapping-driven injection and management API are removed. Tests use fake identities, in-memory
 storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
 Vault, Gateway or identity-provider deployment.
+
+### Explicit Base64 private-key sources
+
+PKJWT profiles may use `#base64(private_key)` or `#base64url(private_key)` in
+`credentials.<name>.private_key_ref`. Encode the complete PEM once, including its
+BEGIN/END lines and newlines. Standard Base64 requires padding; Base64url accepts
+padded or unpadded input. Plain `#private_key` keeps the PEM unchanged, with no
+automatic decoding. Base64 is an encoding, not encryption.
+
+Only the private-key source annotation accepts these wrappers. The synthetic
+`access_token_ref` must remain canonical and differ from the underlying source
+field. Reads still use the exact workspace Broker role, bypass request caching,
+and reject invalid decoded text with sanitized errors. A role grant covers the
+whole Vault KV document, including sibling fields; encoding adds no authority.
