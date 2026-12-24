@@ -140,11 +140,11 @@ reject "PKJWT without Broker" 'broker' "$V
 privateKeyJWT: {enabled: true}
 gatewayClient: {existingSecret: tls}
 gateway: {fsGroup: 65532}"
-helm template ocb "$CHART" -f "$tmp/on.yaml" --set broker.checkInterval=10s --set privateKeyJWT.enabled=true --set privateKeyJWT.gatewayCredentialDriver=credential-bridge --set privateKeyJWT.gatewayCredentialRuntime=true --set gatewayClient.existingSecret=operator-tls --set gateway.fsGroup=65532 >"$tmp/active.yaml"
-yqeq "active cadence enables background refresh" "$tmp/active.yaml" "$CFG | .broker.checkInterval" 10s
+helm template ocb "$CHART" -f "$tmp/on.yaml" --set broker.checkInterval=0s --set broker.requestTTL=1m --set privateKeyJWT.enabled=true --set privateKeyJWT.gatewayCredentialDriver=credential-bridge --set privateKeyJWT.gatewayCredentialRuntime=true --set gatewayClient.existingSecret=operator-tls --set gateway.fsGroup=65532 >"$tmp/active.yaml"
+yqeq "official background checks stay disabled with PKJWT" "$tmp/active.yaml" "$CFG | .broker.checkInterval" 0s
 yqeq "no separate active configuration" "$tmp/active.yaml" "$CFG | .activeHCV" null
 yqeq "PKJWT coexistence" "$tmp/active.yaml" "$CFG | .privateKeyJWT.enabled" true
-yqeq "exact chart omits prefixes even with active and PKJWT" "$tmp/active.yaml" "$CFG | .vault.allowedPrefixes" null
+yqeq "exact chart omits prefixes with request caching and PKJWT" "$tmp/active.yaml" "$CFG | .vault.allowedPrefixes" null
 yqeq "exact chart omits mappings" "$tmp/active.yaml" "$CFG | .broker.mappings" null
 # Preserve storage/bootstrap and Gateway client regressions independently of HCV authorization.
 for example in bridge postgres; do
@@ -178,13 +178,16 @@ reject "retired active config" activeHCV "$V
 activeHCV: {enabled: true}"
 reject "retired active cadence block" activeHCV "$V
 activeHCV: {pollInterval: 10s}"
-reject "negative check cadence" checkInterval "$V
-broker: {checkInterval: -1s}"
-for cadence in 0.5s 24h1s bad; do
-  reject "invalid check cadence $cadence" checkInterval "$(<"$tmp/on.yaml")
-gatewayClient: {existingSecret: operator-tls}
-gateway: {fsGroup: 65532}
+for cadence in -1s 0.5s 10s 1h 24h1s bad; do
+  reject "official rejects background cadence $cadence" 'official OpenShell v0.1.11' "$(<"$tmp/on.yaml")
 broker: {enabled: true, checkInterval: $cadence}"
+done
+# Even a fully configured operator connection cannot supply an absent official RPC.
+if err="$(helm template ocb "$CHART" -f "$PJ" --set broker.checkInterval=10s 2>&1 >/dev/null)"; then ng "PKJWT mTLS cannot enable unsupported checks";
+elif [[ "$err" == *"official OpenShell v0.1.11"* ]]; then ok "PKJWT mTLS cannot enable unsupported checks"; else ng "unsupported checks diagnostic"; fi
+for zero in 0 0s 0h 0m0s; do
+  helm template ocb "$CHART" -f "$tmp/on.yaml" --set-string "broker.checkInterval=$zero" >"$tmp/zero.yaml"
+  yqeq "zero $zero needs no Gateway client" "$tmp/zero.yaml" "$CFG | .gateway" null
 done
 helm template ocb "$CHART" -f "$tmp/on.yaml" --set broker.checkInterval=0s --set broker.requestTTL=1m >"$tmp/active-off.yaml"
 yqeq "request TTL alone works without Gateway client" "$tmp/active-off.yaml" "$CFG | .broker.requestTTL" 1m

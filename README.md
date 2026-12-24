@@ -6,7 +6,7 @@ Give OpenShell the **location** of a password in HashiCorp Vault. When an applic
 | --- | --- |
 | Run an isolated acceptance check | [Use the Broker test matrix](docs/policy-lab.md) |
 | Use a Vault field in my application | [Set one provider credential](docs/workspace-broker.md) |
-| Keep running sandboxes current when Vault rotates | [Enable active HCV reconciliation](#active-hcv-binding-refresh-local-protocol-extension) |
+| Understand Vault rotation and sandbox delivery | [Read the refresh limits](#refresh-and-official-openshell-compatibility) |
 | Install OCB alongside OpenShell Gateway | [Follow the Helm guide](charts/openshell-credential-bridge/README.md) |
 | Find out which names to put in the configuration | [Send this checklist to the Vault team](docs/enterprise-hcv-tenancy.md) |
 | Fix a failed read | [Check the deployment](docs/gateway-install-verification.md) |
@@ -50,53 +50,33 @@ The [architecture guide](docs/design.md) explains these boundaries. See the [doc
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Apache 2.0 license](LICENSE) · [Attribution](NOTICE)
 
-### Active HCV binding refresh (local protocol extension)
+### Refresh and official OpenShell compatibility
 
-Ordinary HCV refresh uses two global settings together under `broker`; PKJWT
-uses its existing per-profile lead:
+Bridge uses unmodified official OpenShell v0.1.11 protocol sources, pinned to
+`2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2`. The source hashes and generation
+toolchain are recorded in [proto/UPSTREAM](proto/UPSTREAM). No custom inventory
+RPC or companion Gateway build is required or called.
 
-- `broker.requestTTL` (default `0s`, max 24h): ordinary HCV request caching.
+- `broker.requestTTL` (default `0s`, max 24h) controls ordinary HCV request caching.
   Zero always reads Vault. A hit lasts only until fetch time + TTL. At expiry,
   Bridge reads Vault; unchanged data advances the successful fetch time, changed
   data replaces the value. Any failed expired read returns an error, never stale data.
-- `broker.checkInterval` (default `0s`): zero disables background HCV refresh;
-  a positive cadence (1s–24h) enables fresh discovery and reads for committed
-  handles in configured workspaces, independently of request TTL.
-- ProviderProfile `credentials[].refresh.refresh_before` (default `60s`): PKJWT
-  access-token refresh lead. A valid token outside its lead window does not even
-  read the signing key. When due, Bridge fetches the key fresh and exchanges a
-  new token, then publishes generation metadata through the matching Gateway.
+- `broker.checkInterval` must be `0s` or omitted. Nonzero values are explicitly
+  rejected in both runtime config and Helm: official OpenShell v0.1.11 does not
+  expose a committed HCV binding inventory API. Public Provider reads redact
+  storage handles, and local staged writes cannot prove a current committed
+  binding. Bridge does not substitute privileged value export, scan local
+  objects, infer callback authority, or silently enable a weaker watcher.
+- ProviderProfile `credentials[].refresh.refresh_before` (default `60s`) remains
+  the PKJWT access-token refresh lead. A valid token outside its lead window does
+  not read the signing key. When due, Bridge fetches the key fresh and exchanges
+  a new token, then publishes metadata using existing official Gateway APIs.
 
-Existing Gateways remain compatible with `broker.checkInterval: 0s` (the chart
-default); no inventory RPC is called in that mode. Positive cadence requires
-`broker.enabled: true`, explicit `tenant.workspaces`, operator mTLS, and the
-companion OpenShell inventory extension, which is still local and is not claimed
-to be supported by upstream Gateway releases. Request TTL alone needs neither a
-Gateway client nor that inventory API. If a configured Gateway reports
-`Unimplemented`, Bridge logs a clear diagnostic and stops background checks;
-upgrade Gateway and restart Bridge to resume. It does not switch discovery or
-authorization paths.
-
-The matching Gateway must implement `ListActiveCredentialBindings`. This
-operator-mTLS-only metadata API requires a named workspace and driver, returns
-committed opaque handles without values or handle metadata, and paginates a
-60-second snapshot. Lost/expired snapshots return `ABORTED`; restart listing.
-Gateway snapshots are bounded to 10,000 providers and 16 concurrent lists.
-Bridge accepts at most 20,000 bindings per workspace snapshot and prunes
-publication bookkeeping only after a complete scoped snapshot. Every
-publication rechecks the immutable provider identity and exact discovered
-resource version and uses CAS. Inventory is never a Vault scan. The watcher
-excludes profile-owned PKJWT outputs even before registry initialization and
-never handles managed values.
-
-Cold discovery performs one controlled generation publication. Successful
-publication state is separate from request caching; unchanged values are read
-fresh without repeated publications. Generation metadata is random and
-nonsecret; no resolved values enter provider updates. Gateway acceptance does
-not prove supervisor application. Deny/not-found/authentication failures evict
-cached values. Transient failures do not extend cache freshness. Polling and
-control-plane outages leave a detection window; immediate runtime revocation
-is not guaranteed.
+Ordinary request TTL needs no Gateway client. A later Resolve can observe a Vault
+rotation, but it does not itself notify an already-running sandbox or replace
+values already installed there. No automatic ordinary HCV watcher is present.
+PKJWT retains its separate Gateway CredentialRuntime/external-driver and client
+mTLS prerequisites. Gateway acceptance does not prove Supervisor application.
 
 PKJWT uses the authenticated issuer response's bounded positive `expires_in`,
 including for opaque tokens; decoding an unsigned JWT is not signature validation
@@ -116,11 +96,11 @@ until that fixed deadline if this replica has not observed a hard denial.
 
 The former `broker.staleIfError`, `activeHCV`,
 `privateKeyJWT.providerPollInterval`, and profile `source_poll_interval` are removed
-and rejected. Replace the old active block with a positive `broker.checkInterval` or
-`0s` to disable it. Gateway acceptance still does not prove sandbox application;
+and rejected. Keep `broker.checkInterval: 0s` or omit it; positive intervals are
+unsupported. Gateway acceptance still does not prove sandbox application;
 already-installed values are not stripped by Bridge when a future read fails.
 
-All HCV reads, including ordinary references, active refresh and PKJWT signing
+All HCV reads, including ordinary references and PKJWT signing
 inputs, use the explicit workspace Broker role's Vault ACLs. A KV document/path
 grant includes all sibling fields in that object. Field selectors and transforms
 choose data; they are not Bridge authorization rules. Unknown workspaces have

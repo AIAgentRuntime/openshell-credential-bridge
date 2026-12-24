@@ -1,8 +1,3 @@
-{{/* Zero disables active HCV; all positive cadences require the matching Gateway. */}}
-{{- define "bridge.backgroundChecks" -}}
-{{- if not (regexMatch "^(0+([.]0+)?(h|m|s))+$" .Values.broker.checkInterval) -}}true{{- else -}}false{{- end -}}
-{{- end -}}
-
 {{- define "bridge.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
@@ -66,22 +61,14 @@ never renders), so its name carries the change.
 {{- define "bridge.config" -}}
 {{- $storageBackend := include "bridge.storageBackend" . -}}
 {{- $broker := .Values.broker -}}
-{{- $activeHCV := eq (include "bridge.backgroundChecks" .) "true" -}}
-{{- $cadence := .Values.broker.checkInterval -}}
-{{- if not (regexMatch "^([0-9]+([.][0-9]+)?(h|m|s))+$" $cadence) }}{{ fail "broker.checkInterval must be 0s or a positive duration between 1s and 24h" }}{{ end }}
-{{- $seconds := 0.0 -}}
-{{- range $part := regexFindAll "[0-9]+([.][0-9]+)?[hms]" $cadence -1 -}}
-{{- $unit := regexFind "[hms]$" $part -}}
-{{- $scale := 1 -}}
-{{- if eq $unit "h" }}{{ $scale = 3600 }}{{ else if eq $unit "m" }}{{ $scale = 60 }}{{ end -}}
-{{- $seconds = addf $seconds (mulf ($part | trimSuffix $unit | float64) $scale) -}}
-{{- end -}}
-{{- if or (gt $seconds 86400.0) (and $activeHCV (lt $seconds 1.0)) }}{{ fail "broker.checkInterval must be 0s or between 1s and 24h" }}{{ end }}
-{{- if hasKey .Values "activeHCV" }}{{ fail "activeHCV is removed; use broker.checkInterval (0s disables)" }}{{ end }}
+{{- if not (regexMatch "^(0|(0+([.]0+)?(h|m|s))+)$" $broker.checkInterval) }}
+{{- fail "broker.checkInterval is unsupported with official OpenShell v0.1.11: no committed HCV binding inventory API; use 0s or omit it" }}
+{{- end }}
+{{- if hasKey .Values "activeHCV" }}{{ fail "activeHCV is removed; official OpenShell v0.1.11 does not support HCV background checks" }}{{ end }}
 {{- if hasKey $broker "staleIfError" }}{{ fail "broker.staleIfError is removed; expired reads fail closed" }}{{ end }}
 {{- if hasKey .Values.privateKeyJWT "providerPollInterval" }}{{ fail "privateKeyJWT.providerPollInterval is removed; scheduling is internal" }}{{ end }}
-{{- if and (or $activeHCV .Values.privateKeyJWT.enabled) (not $broker.enabled) }}
-{{- fail "broker.checkInterval and privateKeyJWT require broker.enabled" }}
+{{- if and .Values.privateKeyJWT.enabled (not $broker.enabled) }}
+{{- fail "privateKeyJWT requires broker.enabled" }}
 {{- end }}
 {{- if hasKey $broker "bindings" }}{{ fail "broker.bindings is removed; use tenant.workspaces" }}{{ end }}
 {{- $workspaces := .Values.tenant.workspaces }}
@@ -139,9 +126,9 @@ server:
   logLevel: {{ .Values.driver.logLevel | quote }}
   socketPath: /run/openshell/credential-bridge.sock
   metricsAddress: {{ .Values.driver.metricsAddress | quote }}
-{{- if or .Values.privateKeyJWT.enabled $activeHCV }}
+{{- if .Values.privateKeyJWT.enabled }}
 {{- if not .Values.gatewayClient.existingSecret }}
-{{- fail "gatewayClient.existingSecret is required for broker.checkInterval or privateKeyJWT" }}
+{{- fail "gatewayClient.existingSecret is required for privateKeyJWT" }}
 {{- end }}
 {{- if not .Values.gateway.fsGroup }}
 {{- fail "gateway.fsGroup is required with gatewayClient.existingSecret" }}

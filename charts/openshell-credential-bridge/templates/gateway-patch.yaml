@@ -7,11 +7,11 @@ Strategic-merge patches consumed by the Gateway chart's post-renderer.
 {{- $caName := "" }}
 {{- if $vaultReader }}{{- $caName = include "bridge.caConfigMapName" . }}{{- end }}
 {{- $privateJWT := .Values.privateKeyJWT.enabled }}
-{{- $gatewayClient := or $privateJWT (eq (include "bridge.backgroundChecks" .) "true") }}
+{{- $gatewayClient := $privateJWT }}
 {{- $broker := $.Values.broker | default dict }}
 {{- $brokerEnabled := $broker.enabled | default false }}
 {{- if $gatewayClient }}
-{{- if not .Values.gatewayClient.existingSecret }}{{ fail "gatewayClient.existingSecret is required for privateKeyJWT or broker.checkInterval" }}{{ end }}
+{{- if not .Values.gatewayClient.existingSecret }}{{ fail "gatewayClient.existingSecret is required for privateKeyJWT" }}{{ end }}
 {{- if not .Values.gateway.fsGroup }}{{ fail "gateway.fsGroup is required with gatewayClient.existingSecret" }}{{ end }}
 {{- if and .Values.gatewayClient.serverCA.existingSecret .Values.gatewayClient.serverCA.existingConfigMap }}{{ fail "gatewayClient.serverCA.existingSecret and existingConfigMap are mutually exclusive" }}{{ end }}
 {{- end }}

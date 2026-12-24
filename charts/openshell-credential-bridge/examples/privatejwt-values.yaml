@@ -23,8 +23,8 @@ broker:
   audience: vault
   # Ordinary HCV request caching only: 0s always reads Vault; errors never serve stale.
   requestTTL: 0s
-  # Background HCV checks: positive cadence requires the matching inventory API.
-  # Independent of requestTTL and Profile refresh_before.
+  # Official OpenShell v0.1.11 has no committed HCV binding inventory API.
+  # Keep 0s or omit; nonzero background checks are rejected. PKJWT is independent.
   checkInterval: 0s
 tenant:
   workspaces:

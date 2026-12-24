@@ -95,47 +95,6 @@
     {
       "if": {
         "properties": {
-          "broker": {
-            "required": ["checkInterval"],
-            "properties": {
-              "checkInterval": {
-                "not": { "pattern": "^(0+(\\.0+)?(h|m|s))+$" }
-              }
-            }
-          }
-        },
-        "required": ["broker"]
-      },
-      "then": {
-        "properties": {
-          "broker": {
-            "properties": {
-              "enabled": {
-                "const": true
-              }
-            }
-          },
-          "gatewayClient": {
-            "properties": {
-              "existingSecret": {
-                "minLength": 1
-              }
-            }
-          },
-          "gateway": {
-            "properties": {
-              "fsGroup": {
-                "type": "integer",
-                "minimum": 1
-              }
-            }
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
           "privateKeyJWT": {
             "properties": {
               "enabled": {
@@ -183,7 +142,7 @@
         "requestTTL": {
           "type": "string"
         },
-        "checkInterval": { "type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?(h|m|s))+$" },
+        "checkInterval": { "type": "string", "description": "Only 0s or omission is supported: official OpenShell v0.1.11 has no committed HCV binding inventory API." },
         "enabled": {
           "type": "boolean"
         },

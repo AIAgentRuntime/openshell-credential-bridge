@@ -21,8 +21,9 @@ All HCV deployments use explicit workspace Broker bindings and Vault role ACLs.
 Start with `workspace-policy-values.yaml` or `broker-values.yaml`. Use
 `privatejwt-values.yaml` for Broker-backed token exchange and adapt only the
 database settings from `postgres-values.yaml` when needed. The default
-`broker.checkInterval: 0s` works without the companion inventory extension;
-opt-in active refresh requires that local OpenShell interface.
+`broker.checkInterval: 0s` (or omission) uses only official OpenShell v0.1.11
+APIs. Positive intervals are rejected because the official API does not expose
+committed HCV binding metadata; no companion interface or watcher is included.
 
 ## Storage choices
 
@@ -177,7 +178,7 @@ overlap protection for short tokens. Warm tokens do not poll signing keys.
 Deadline and publication retries wake the same internal scheduler; lazy minting
 also wakes it without waiting for the next discovery. A failed expired HCV read
 never falls back to a stale value. Public source/provider polling knobs are
-removed and rejected. See the [refresh contract](../README.md#active-hcv-binding-refresh-local-protocol-extension). `access_token_ref` is the stable hcv identity for
+removed and rejected. See the [refresh contract](../README.md#refresh-and-official-openshell-compatibility). `access_token_ref` is the stable hcv identity for
 the in-memory registry; Bridge does not rewrite it. On a cache miss or after restart, the registry refreshes the token
 synchronously; a locator not owned by a registered synthetic output is an ordinary HCV read
 and still requires the same live workspace Broker identity and Vault ACLs. Each changed token is held transiently, installed in the owner-bound

@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/active"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
@@ -215,7 +214,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		return r
 	}
 	var gatewayClient *gateway.Client
-	if cfg.PrivateKeyJWT.Enabled || cfg.Broker.CheckInterval > 0 {
+	if cfg.PrivateKeyJWT.Enabled {
 		gatewayClient, err = gateway.Dial(ctx, gateway.Config{
 			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
 			ClientCertFile: cfg.Gateway.ClientCertFile, ClientKeyFile: cfg.Gateway.ClientKeyFile,
@@ -251,15 +250,6 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	memoryTokens := tokenregistry.New()
 	service := driver.New(store, codec, driver.Options{Logger: logger, AllowManaged: cfg.Storage.AllowManaged, BrokerResolvers: workspaceResolver, MemoryTokens: memoryTokens})
 
-	var activeController *active.Controller
-	if cfg.Broker.CheckInterval > 0 {
-		workspaces := make([]string, 0, len(cfg.Broker.Bindings))
-		for workspace := range cfg.Broker.Bindings {
-			workspaces = append(workspaces, workspace)
-		}
-		activeController = &active.Controller{Gateway: gatewayClient, Driver: service, Workspaces: workspaces,
-			Interval: cfg.Broker.CheckInterval, Logger: logger}
-	}
 	var privateController *privatejwt.Controller
 	if cfg.PrivateKeyJWT.Enabled {
 		privateController, err = privatejwt.NewControllerWithGateway(gatewayClient,
@@ -277,9 +267,6 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		return []slog.Attr{slog.Uint64("cache_hit", s.Hit), slog.Uint64("cache_miss", s.Miss)}
 	}, observer, func() {
 		logger.Info("credential driver ready", "broker_enabled", cfg.Broker.Enabled)
-		if activeController != nil {
-			workers.Go(func() { activeController.Run(ctx) })
-		}
 		if privateController != nil {
 			workers.Go(func() { privateController.Run(ctx) })
 		}

@@ -127,9 +127,9 @@ token's expiry. Publication tracks both token value and expiry, and stale RPC
 completions cannot overwrite a replacement binding or a newer output.
 
 Synthetic outputs remain owner-bound, expiring process memory. They are not
-written to Vault or routed through VaultInject. Automatic ordinary HCV refresh
-is a separate opt-in feature; see [active HCV refresh](../README.md#active-hcv-binding-refresh-local-protocol-extension)
-for its local Gateway dependency, TTL/error rules and compatibility boundary.
+written to Vault or routed through VaultInject. Ordinary HCV is resolved on request; it does not automatically notify running
+sandboxes after Vault changes. `broker.checkInterval` must be zero or omitted
+with the official v0.1.11 API; see [refresh compatibility](../README.md#refresh-and-official-openshell-compatibility).
 The former mapping-driven injection and management API are removed. Tests use fake identities, in-memory
 storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
 Vault, Gateway or identity-provider deployment.
@@ -219,7 +219,7 @@ revision metadata and explicitly report Supervisor application as unobserved.
 
 Both Helm values and hand-written Bridge configuration use only
 `tenant.workspaces`, a list of `{workspace, sa, role}` entries. `broker` controls
-enablement, audience, request TTL and optional background check interval; it
+enablement, audience, request TTL and a reserved zero-only background check interval; it
 contains no user mapping.
 Loading/validation derives an internal workspace binding map from the list. This
 map is not a second serialized configuration source. Duplicate workspaces and

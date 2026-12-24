@@ -56,14 +56,14 @@ func (c *Config) validateBroker() error {
 }
 
 func (b Broker) Validate() error {
-	if b.CheckInterval < 0 || b.CheckInterval > 24*time.Hour || (b.CheckInterval > 0 && b.CheckInterval < time.Second) {
-		return errors.New("broker.checkInterval must be 0 (off) or between 1s and 24h")
+	if b.CheckInterval != 0 {
+		return errors.New("broker.checkInterval is unsupported with official OpenShell v0.1.11: no committed HCV binding inventory API; use 0s or omit it")
 	}
 	if b.RequestTTL < 0 || b.RequestTTL > 24*time.Hour {
 		return errors.New("broker.requestTTL must be between 0 and 24h")
 	}
 	if !b.Enabled {
-		if len(b.Bindings) > 0 || b.RequestTTL != 0 || b.CheckInterval != 0 {
+		if len(b.Bindings) > 0 || b.RequestTTL != 0 {
 			return errors.New("broker bindings and tokens require broker.enabled")
 		}
 		return nil

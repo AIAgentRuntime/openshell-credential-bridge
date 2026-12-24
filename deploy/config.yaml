@@ -22,7 +22,7 @@ broker:
   enabled: true
   audience: vault
   requestTTL: 0s # 0 disables ordinary HCV value caching; expired failures never serve stale.
-  checkInterval: 0s # Positive cadence requires the matching Gateway inventory API and mTLS.
+  checkInterval: 0s # Only 0s or omission: official OpenShell v0.1.11 has no HCV binding inventory API.
 tenant:
   workspaces:
     - workspace: tenant-a

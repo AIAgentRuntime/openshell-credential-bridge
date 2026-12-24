@@ -8,7 +8,6 @@ import (
 	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tokenregistry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -69,9 +68,6 @@ func TestNoBrokerRejectsOldHandlesAndMemoryBeforeAnyIO(t *testing.T) {
 	d.options.BrokerResolvers = nil
 	if _, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{req}}); status.Code(err) != codes.PermissionDenied {
 		t.Fatal("legacy handle or synthetic output used ambient authority", err)
-	}
-	if _, err := d.ReadActiveReference(t.Context(), storage.Owner{Workspace: "tenant", ProviderID: "uuid", Provider: "provider", CredentialKey: "KEY"}, req.Handle, ref); status.Code(err) != codes.PermissionDenied {
-		t.Fatal("active path used ambient authority", err)
 	}
 	if calls != 0 || mints != 0 {
 		t.Fatal("missing Broker reached reader or token dispatcher")

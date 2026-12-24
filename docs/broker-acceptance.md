@@ -24,7 +24,8 @@ owners/handles, no-Broker denial, synthetic-output exclusion/coexistence and exp
 For live acceptance, create a new disposable kind cluster with a TLS Vault,
 real TokenRequest/TokenReview, separate namespace/SA-bound roles, and explicit
 KV data-path grants. Use only the immutable candidate commit, its exact chart,
-and a Gateway with the companion inventory interface when broker.checkInterval is positive.
+and an official v0.1.11-compatible Gateway. Keep `broker.checkInterval` zero or
+omitted; positive values must fail validation, including with operator mTLS.
 Do not post-render authentication keys away. Confirm that emitted configuration
 contains explicit Broker bindings and no removed HCV authorization keys.
 
@@ -34,11 +35,14 @@ Canonical Store may succeed for a role-denied document; the actual Resolve must
 return PermissionDenied with no value. A Vault KV ACL grants a whole document,
 not per-field isolation. Exercise real ACL revocation separately from cached
 ordinary requests, whose configured TTL is an explicit observation window.
-Active and PKJWT reads must observe fresh denial without stale fallback.
+Due PKJWT signing-key reads must observe fresh denial without stale fallback.
 
-For the application layer, change only a Vault field A→B and observe the same
-retained process and a new sandbox using B. Distinguish generation CAS acceptance,
-supervisor readiness and actual app use. Test PKJWT outputs independently from
+For ordinary HCV, change only a Vault field A→B and request a fresh Resolve.
+With request TTL zero it must return B; with a positive TTL test the original
+fixed deadline before expecting B. An already-running application may retain A:
+Bridge has no ordinary HCV change-notification watcher on the official API.
+Do not claim same-process rotation acceptance from a successful Resolve alone.
+Test PKJWT outputs independently from
 ordinary HCV, including owner isolation, same-string changed-expiry refresh,
 old-token hard expiry, mint failures and strict signing-source denial. Report
 bounded sample counts and errors; do not infer instantaneous runtime revocation

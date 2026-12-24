@@ -344,14 +344,6 @@ service OpenShell {
     option (openshell.options.v1.authorization) = { auth_mode: "operator" };
   }
 
-  // Operator-only committed binding metadata. No runtime value is resolved.
-  // Pages share a bounded 60-second snapshot. ABORTED requires a full restart.
-  // Consumers must recheck the current binding and use provider CAS before mutation.
-  rpc ListActiveCredentialBindings(ListActiveCredentialBindingsRequest)
-      returns (ListActiveCredentialBindingsResponse) {
-    option (openshell.options.v1.authorization) = { auth_mode: "operator" };
-  }
-
   // List providers.
   rpc ListProviders(ListProvidersRequest) returns (ListProvidersResponse) {
     option (openshell.options.v1.authorization) = {
@@ -4623,24 +4615,4 @@ enum ServiceBackendHttpVersion {
   SERVICE_BACKEND_HTTP_VERSION_HTTP1 = 1;
   // Cleartext HTTP/2 with prior knowledge, via the supervisor app listener.
   SERVICE_BACKEND_HTTP_VERSION_HTTP2 = 2;
-}
-
-// Explicit named workspace and credential driver are mandatory.
-message ListActiveCredentialBindingsRequest {
-  openshell.datamodel.v1.WorkspaceSelector workspace_scope = 1;
-  string driver = 2;
-  int32 page_size = 3;
-  string page_token = 4;
-}
-message ActiveCredentialBinding {
-  string workspace = 1;
-  string provider_id = 2;
-  string provider = 3;
-  string credential_key = 4;
-  openshell.datamodel.v1.CredentialHandle handle = 5;
-  uint64 provider_resource_version = 6;
-}
-message ListActiveCredentialBindingsResponse {
-  repeated ActiveCredentialBinding bindings = 1;
-  string next_page_token = 2;
 }
