@@ -286,3 +286,30 @@ func TestNewSiblingDuringFreshReadDefersWholeSnapshot(t *testing.T) {
 		t.Fatal("new sibling did not join next complete snapshot")
 	}
 }
+
+func TestDeletedObservationsRetireProviderPendingBeforeRead(t *testing.T) {
+	for _, remaining := range []int{0, 1} {
+		t.Run(fmt.Sprint(remaining), func(t *testing.T) {
+			c, g, r, o := batchFixture(2)
+			c.Reconcile(t.Context())
+			for k := range r.values {
+				r.values[k] = "B"
+			}
+			g.updateErr = status.Error(codes.Unavailable, "lost")
+			c.Reconcile(t.Context())
+			for i := remaining; i < len(o); i++ {
+				c.InvalidateHCV(o[i].Key)
+			}
+			if remaining > 0 {
+				r.failures[o[0].Owner.CredentialKey] = errors.New("fixture denied")
+			}
+			c.Reconcile(t.Context())
+			if c.providers[providerKey("team-a", "uid")].pending != nil {
+				t.Fatal("retired observation retained by pending snapshot")
+			}
+			if len(c.hints) != remaining || len(g.mutations) != 2 {
+				t.Fatal("retirement generated a new cold marker or stale mutation")
+			}
+		})
+	}
+}

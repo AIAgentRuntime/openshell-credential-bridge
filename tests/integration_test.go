@@ -153,7 +153,7 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, field string) {
 	defer cancel()
 	stopped := make(chan error, 1)
 	go func() {
-		stopped <- server.Serve(ctx, socket, service, time.Second, slog.New(slog.NewJSONHandler(logs, nil)), nil, nil, nil)
+		stopped <- server.Serve(ctx, socket, service, time.Second, slog.New(slog.NewJSONHandler(logs, nil)), nil, nil)
 	}()
 	select {
 	case <-logs.ready:

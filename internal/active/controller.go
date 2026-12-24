@@ -247,6 +247,13 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 			}
 		}
 	}
+	// Retire snapshots whose observed membership changed before any slow read.
+	// Otherwise an empty index (or a failing surviving source) could retain
+	// deleted observations forever in a Provider-level uncertain intent.
+	if pending := state.pending; pending != nil && pending.snapshot != nil && !c.snapshotCurrent(pending.snapshot, p) {
+		resetSnapshot(pending.snapshot, c.hints)
+		state.pending = nil
+	}
 	c.mu.Unlock()
 	if len(keys) == 0 {
 		return
