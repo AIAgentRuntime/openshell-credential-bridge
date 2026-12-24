@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -16,8 +17,6 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"google.golang.org/protobuf/proto"
 )
-
-const maxWorkspaceEntries = 20000
 
 type Gateway interface {
 	ListWorkspaceProviders(context.Context, string, string) ([]*model.Provider, string, error)
@@ -32,13 +31,17 @@ type ReferenceDriver interface {
 type intent struct {
 	revision   uint64
 	generation string
-	digest     [32]byte
+	snapshot   []hintSnapshot // Nil only for the controlled cold bootstrap.
 }
 type hint struct {
 	observation driver.HCVObservation
 	published   *[32]byte
-	pending     *intent
 	fingerprint [32]byte
+}
+type hintSnapshot struct {
+	owner  storage.Owner
+	hint   *hint
+	digest [32]byte
 }
 type providerState struct {
 	fingerprint  [32]byte
@@ -75,17 +78,6 @@ func (c *Controller) ObserveHCV(observations []driver.HCVObservation) {
 		previous := c.hints[owner]
 		if previous != nil && previous.observation == o {
 			continue
-		}
-		if previous == nil {
-			count := 0
-			for key := range c.hints {
-				if key.Workspace == owner.Workspace {
-					count++
-				}
-			}
-			if count >= maxWorkspaceEntries {
-				continue
-			}
 		}
 		c.hints[owner] = &hint{observation: o}
 	}
@@ -175,9 +167,6 @@ func (c *Controller) list(ctx context.Context, ws string) ([]*model.Provider, bo
 			ids[m.GetId()] = true
 			providers = append(providers, p)
 		}
-		if len(providers) > maxWorkspaceEntries {
-			return nil, false
-		}
 		if next == "" {
 			return providers, true
 		}
@@ -241,7 +230,6 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 		c.mu.Lock()
 		for owner, h := range c.hints {
 			if owner.Workspace == ws && owner.ProviderID == p.GetMetadata().GetId() {
-				h.pending = nil
 				h.published = nil
 				h.fingerprint = fp
 			}
@@ -301,84 +289,159 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 		return
 	}
 	state.bootstrapped = true
-	for _, owner := range owners {
-		c.reconcileHint(ctx, p, fp, owner)
+	// Cold intent carries no source snapshot; normal observation starts its own
+	// safe baseline nudge, preserving the existing two-step cold contract.
+	if state.pending != nil && state.pending.snapshot == nil {
+		state.pending = nil
 	}
+	sort.Slice(owners, func(i, j int) bool { return owners[i].CredentialKey < owners[j].CredentialKey })
+	c.reconcileHints(ctx, p, fp, state, owners)
 }
 func target(p *model.Provider, key string) gateway.Target {
 	m := p.GetMetadata()
 	return gateway.Target{Workspace: m.GetWorkspace(), ProviderID: m.GetId(), ProviderName: m.GetName(), ProviderType: p.GetType(), CredentialKey: key}
 }
-func (c *Controller) reconcileHint(ctx context.Context, p *model.Provider, fp [32]byte, owner storage.Owner) {
+
+// snapshotCurrent requires mu. A callback can replace/remove an observation or
+// add a sibling while reads/publication are in flight. Such a partial snapshot
+// must never confirm a complete Provider baseline.
+func (c *Controller) snapshotCurrent(snapshot []hintSnapshot, p *model.Provider) bool {
+	for _, sample := range snapshot {
+		if c.hints[sample.owner] != sample.hint {
+			return false
+		}
+	}
+	count := 0
+	for owner := range c.hints {
+		if owner.Workspace == p.GetMetadata().GetWorkspace() && owner.ProviderID == p.GetMetadata().GetId() {
+			count++
+		}
+	}
+	return count == len(snapshot)
+}
+func sameSnapshot(a, b []hintSnapshot) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// A partially invalidated intent may already have delivered a sibling value.
+// Surviving observations must reconcile again even if their source went A→B→A.
+func resetSnapshot(snapshot []hintSnapshot, hints map[storage.Owner]*hint) {
+	for _, sample := range snapshot {
+		if hints[sample.owner] == sample.hint {
+			sample.hint.published = nil
+		}
+	}
+}
+func confirmSnapshot(snapshot []hintSnapshot) {
+	for _, sample := range snapshot {
+		digest := sample.digest
+		sample.hint.published = &digest
+	}
+}
+func (c *Controller) reconcileHints(ctx context.Context, p *model.Provider, fp [32]byte, state *providerState, owners []storage.Owner) {
 	c.mu.Lock()
-	h := c.hints[owner]
+	snapshot := make([]hintSnapshot, 0, len(owners))
+	for _, owner := range owners {
+		h := c.hints[owner]
+		if h == nil {
+			c.mu.Unlock()
+			return
+		}
+		if h.fingerprint != fp {
+			h.fingerprint = fp
+			h.published = nil
+		}
+		snapshot = append(snapshot, hintSnapshot{owner: owner, hint: h})
+	}
 	c.mu.Unlock()
-	if h == nil {
-		return
+	// Prewarm every observed ordinary source before any marker can trigger
+	// Gateway re-entry. No read result is itself publication evidence.
+	for i := range snapshot {
+		value, err := c.Driver.ReadObservedHCV(ctx, snapshot[i].hint.observation)
+		if err != nil || ctx.Err() != nil {
+			c.logFailure(snapshot[i].owner.Workspace, "HCV hint fresh read failed")
+			return
+		}
+		snapshot[i].digest = sha256.Sum256([]byte(value))
 	}
-	value, err := c.Driver.ReadObservedHCV(ctx, h.observation)
-	if err != nil || ctx.Err() != nil {
-		c.logFailure(owner.Workspace, "HCV hint fresh read failed")
-		return
-	}
-	digest := sha256.Sum256([]byte(value))
-	// Revalidate metadata and profile after the slow fresh read. Never submit
-	// stale RV intent as a new update or keep polling a removed opt-in contract.
-	current, err := c.Gateway.GetProvider(ctx, owner.Workspace, owner.Provider)
+	current, err := c.Gateway.GetProvider(ctx, p.GetMetadata().GetWorkspace(), p.GetMetadata().GetName())
 	if err != nil || !sameProvider(p, current) || current.GetMetadata().GetResourceVersion() != p.GetMetadata().GetResourceVersion() {
 		return
 	}
 	latest, err := c.Gateway.GetProviderProfileAtScope(ctx, p.GetProfileWorkspace(), p.GetType())
-	if err != nil || contractFingerprint(current, latest) != fp || !stableKeys(latest)[owner.CredentialKey] {
+	if err != nil || contractFingerprint(current, latest) != fp || ctx.Err() != nil {
 		return
 	}
 	c.mu.Lock()
-	if c.hints[owner] != h {
+	if !c.snapshotCurrent(snapshot, current) {
 		c.mu.Unlock()
 		return
 	}
-	if h.fingerprint != fp {
-		h.fingerprint = fp
-		h.pending = nil
-		h.published = nil
-	}
-	if h.pending != nil {
-		if current.GetConfig()[gateway.HCVGenerationConfig] == h.pending.generation && current.GetMetadata().GetResourceVersion() > h.pending.revision {
-			d := h.pending.digest
-			h.published = &d
-			h.pending = nil
-		} else if h.pending.digest != digest || h.pending.revision != current.GetMetadata().GetResourceVersion() {
-			h.pending = nil
-			h.published = nil
+	if pending := state.pending; pending != nil {
+		if current.GetConfig()[gateway.HCVGenerationConfig] == pending.generation && current.GetMetadata().GetResourceVersion() > pending.revision {
+			// Accepted lost response confirms only the exact saved snapshot; a
+			// newly read change below still requires its own single publication.
+			if c.snapshotCurrent(pending.snapshot, current) {
+				confirmSnapshot(pending.snapshot)
+			} else {
+				resetSnapshot(pending.snapshot, c.hints)
+			}
+			state.pending = nil
+		} else if pending.revision != current.GetMetadata().GetResourceVersion() || !sameSnapshot(pending.snapshot, snapshot) {
+			state.pending = nil
+			// The uncertain old intent may have delivered an intermediate value.
+			// Even a return to a former baseline needs a new marker (A→B→A).
+			for _, sample := range snapshot {
+				sample.hint.published = nil
+			}
 		}
 	}
-	if h.published != nil && *h.published == digest {
+	changed := false
+	for _, sample := range snapshot {
+		if sample.hint.published == nil || *sample.hint.published != sample.digest {
+			changed = true
+			break
+		}
+	}
+	if !changed {
 		c.mu.Unlock()
 		return
 	}
-	if h.pending == nil {
+	if state.pending == nil {
 		generation, err := gateway.NewHCVGeneration()
 		if err != nil {
 			c.mu.Unlock()
 			return
 		}
-		h.pending = &intent{revision: current.GetMetadata().GetResourceVersion(), generation: generation, digest: digest}
+		state.pending = &intent{revision: current.GetMetadata().GetResourceVersion(), generation: generation, snapshot: snapshot}
 	}
-	pending := *h.pending
+	pending := state.pending
 	c.mu.Unlock()
-	// No controller lock across this RPC: Gateway delivery can re-enter Resolve.
-	err = c.Gateway.PublishHCVHint(ctx, target(current, owner.CredentialKey), pending.revision, pending.generation)
+	// No controller lock across RPC: delivery can synchronously Resolve.
+	err = c.Gateway.PublishHCVHint(ctx, target(current, owners[0].CredentialKey), pending.revision, pending.generation)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.hints[owner] != h || h.pending == nil || *h.pending != pending {
+	if state.pending != pending {
+		return
+	}
+	if !c.snapshotCurrent(pending.snapshot, current) {
+		resetSnapshot(pending.snapshot, c.hints)
+		state.pending = nil
 		return
 	}
 	if err == nil {
 		if c.Logger != nil {
-			c.Logger.Info("HCV metadata nudge accepted; application not confirmed", "workspace", owner.Workspace, "provider", owner.Provider)
+			c.Logger.Info("HCV metadata nudge accepted; application not confirmed", "workspace", current.GetMetadata().GetWorkspace(), "provider", current.GetMetadata().GetName())
 		}
-		d := pending.digest
-		h.published = &d
-		h.pending = nil
+		confirmSnapshot(pending.snapshot)
+		state.pending = nil
 	}
 }

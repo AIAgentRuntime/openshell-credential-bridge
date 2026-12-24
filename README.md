@@ -74,7 +74,7 @@ Ordinary request TTL needs no Gateway client. With checks disabled, a later
 Resolve can observe a Vault rotation but does not notify an already-running
 sandbox. With checks enabled, Bridge records only complete successful ordinary
 HCV Resolve batches, verifies the current logical Provider/Profile opt-in, and
-strictly reads each observed source using its workspace Broker. A changed value
+strictly reads each observed source using its workspace Broker. All observed ordinary HCV credentials for one Provider must complete their fresh checks and cache warming before one metadata CAS can publish that successful snapshot. A failed or invalidated sibling prevents publication of the partial snapshot; unchanged siblings are confirmed together, and uncertain retries keep the saved snapshot UUID/RV/generation. A changed value
 causes a CAS update containing only a random non-secret config marker. Gateway
 then resolves its own current committed credentials. No old reference, value or
 expiry is sent back. Normal Resolve never advances the publication baseline;
@@ -92,6 +92,8 @@ UID is checked before/after mutation; official name/RV CAS cannot atomically
 exclude a delete/recreate ABA between the final read and server admission, so a
 same-name replacement with a coincident RV could receive a harmless marker nudge.
 Do not treat hints as authoritative current-binding or revocation evidence.
+
+The observation index and complete Provider listings have no entry-count admission limit. Known lifecycle invalidation and complete-list owner removal still clean up observations; memory grows with the live observed bindings and pending snapshots, so this is not a fixed memory bound.
 
 An empty observation index uses at most one accepted cold marker per Provider
 UID/profile contract to ask Gateway to resolve normally. Failed cold delivery

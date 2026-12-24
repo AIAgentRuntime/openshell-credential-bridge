@@ -139,7 +139,7 @@ func TestPlannedTerminationContinuesNewUDSRequestsDuringDrain(t *testing.T) {
 	socket := filepath.Join(dir, "driver.sock")
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	go func() {
-		served <- server.Serve(ctx, socket, &lifecycleService{}, time.Second, logger, nil, observe.New(logger), func() { close(ready) })
+		served <- server.Serve(ctx, socket, &lifecycleService{}, time.Second, logger, observe.New(logger), func() { close(ready) })
 	}()
 	select {
 	case <-ready:

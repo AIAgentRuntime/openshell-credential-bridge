@@ -150,7 +150,7 @@ func TestServeObservesRPCsWithoutCredentialLogs(t *testing.T) {
 	var serveErr error
 	go func() {
 		defer close(done)
-		serveErr = Serve(ctx, path, observedService{}, time.Second, logger, nil, observer, func() {
+		serveErr = Serve(ctx, path, observedService{}, time.Second, logger, observer, func() {
 			callbacks.Add(1)
 			info, err := os.Stat(path)
 			if err != nil {
@@ -200,6 +200,12 @@ func TestServeObservesRPCsWithoutCredentialLogs(t *testing.T) {
 	if err := Probe(callCtx, path); err != nil {
 		t.Fatal(err)
 	}
+
+	// Every ordinary method keeps safe method/status/duration diagnostics, with
+	// no process-lifetime cache counters (including the health capability RPC).
+	_, _ = client.StoreCredential(callCtx, &pb.StoreCredentialRequest{})
+	_, _ = client.DeleteCredential(callCtx, &pb.DeleteCredentialRequest{})
+	_, _ = client.ListCredentials(callCtx, &pb.ListCredentialsRequest{})
 	for _, tc := range []struct {
 		name string
 		code codes.Code
@@ -232,6 +238,7 @@ func TestServeObservesRPCsWithoutCredentialLogs(t *testing.T) {
 		t.Errorf("ready callbacks = %d, want 1", callbacks.Load())
 	}
 	for _, private := range []string{
+		"cache_hit", "cache_miss",
 		"private-role", "private-secret", "private-token", "private-body",
 		"private-request-id", "private-provider", "private-workspace",
 	} {
@@ -247,6 +254,12 @@ func TestServeObservesRPCsWithoutCredentialLogs(t *testing.T) {
 	for _, code := range []string{"Unavailable", "Unknown", "OK"} {
 		if !strings.Contains(logs.String(), `"rpc":"ResolveCredentials","code":"`+code+`"`) {
 			t.Errorf("missing safe RPC log for %s", code)
+		}
+	}
+
+	for _, method := range []string{"GetCapabilities", "StoreCredential", "DeleteCredential", "ListCredentials"} {
+		if !strings.Contains(logs.String(), `"rpc":"`+method+`"`) {
+			t.Errorf("missing safe RPC method %s", method)
 		}
 	}
 	response := httptest.NewRecorder()
@@ -270,7 +283,7 @@ func TestServeDoesNotSignalReadyWhenBindFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	err := Serve(t.Context(), path, observedService{}, time.Second, nil, nil, nil, func() { called = true })
+	err := Serve(t.Context(), path, observedService{}, time.Second, nil, nil, func() { called = true })
 	if err == nil || called {
 		t.Fatalf("Serve = %v, ready = %t; want bind failure without readiness", err, called)
 	}

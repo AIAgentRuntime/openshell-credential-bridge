@@ -15,7 +15,6 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/gateway"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tokenregistry"
 	"google.golang.org/grpc/codes"
@@ -136,6 +135,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(resolver.Close)
 	d := driver.New(db, codec, driver.Options{AllowManaged: true, HCVObserver: c, BrokerResolvers: func(ws string) driver.Resolver {
 		if ws == "team-a" {
 			return resolver
@@ -410,23 +410,6 @@ func TestCurrentMetadataFailurePreventsVaultRead(t *testing.T) {
 		t.Fatal("failed identity check read Vault")
 	}
 }
-func TestObservationCapacityIsPerWorkspace(t *testing.T) {
-	c := &Controller{}
-	// Fill directly to avoid quadratic callback admission setup.
-	c.hints = make(map[storage.Owner]*hint)
-	for _, ws := range []string{"a", "b"} {
-		for i := 0; i < maxWorkspaceEntries; i++ {
-			o := storage.Owner{Workspace: ws, ProviderID: time.Unix(int64(i), 0).String()}
-			c.hints[o] = &hint{}
-		}
-	}
-	o := driver.HCVObservation{Key: storage.Key{ObjectType: storage.TypeReference, ID: "id"}, Owner: storage.Owner{Workspace: "c", ProviderID: "id"}}
-	c.ObserveHCV([]driver.HCVObservation{o})
-	if len(c.hints) != 2*maxWorkspaceEntries+1 {
-		t.Fatal("other workspaces starved c")
-	}
-}
-
 func TestInFlightFreshInvalidationDoesNotPublishOrRefill(t *testing.T) {
 	f := newFixture(t)
 	f.resolve(t)

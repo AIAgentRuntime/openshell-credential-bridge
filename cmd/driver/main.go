@@ -287,13 +287,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		}
 		logger.Info("private_key_jwt Gateway prerequisites verified", "gateway_credential_driver", cfg.PrivateKeyJWT.GatewayCredentialDriver, "gateway_credential_runtime", cfg.PrivateKeyJWT.GatewayCredentialRuntime, "allow_managed", cfg.Storage.AllowManaged)
 	}
-	return server.Serve(ctx, cfg.Server.SocketPath, service, 30*time.Second, logger, func() []slog.Attr {
-		s := cache.Stats{}
-		if tenantMgr != nil {
-			s = tenantMgr.Stats()
-		}
-		return []slog.Attr{slog.Uint64("cache_hit", s.Hit), slog.Uint64("cache_miss", s.Miss)}
-	}, observer, func() {
+	return server.Serve(ctx, cfg.Server.SocketPath, service, 30*time.Second, logger, observer, func() {
 		logger.Info("credential driver ready", "broker_enabled", cfg.Broker.Enabled)
 		close(ready)
 		if hcvController != nil {

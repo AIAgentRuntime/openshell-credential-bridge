@@ -67,9 +67,9 @@ func Listen(path string) (net.Listener, error) {
 }
 
 // Serve installs bounded RPC deadlines and logs only fixed method, status,
-// duration, and optional aggregate counters. ready runs after the socket is
+// and duration. ready runs after the socket is
 // bound and protected, before serving RPCs. Backend errors are never formatted.
-func Serve(ctx context.Context, path string, service pb.CredentialDriverServer, timeout time.Duration, logger *slog.Logger, counters func() []slog.Attr, observer *observe.Observer, ready func()) error {
+func Serve(ctx context.Context, path string, service pb.CredentialDriverServer, timeout time.Duration, logger *slog.Logger, observer *observe.Observer, ready func()) error {
 	listener, err := Listen(path)
 	if err != nil {
 		return err
@@ -103,9 +103,6 @@ func Serve(ctx context.Context, path string, service pb.CredentialDriverServer, 
 			method = "ListCredentials"
 		}
 		attrs := []slog.Attr{slog.String("rpc", method), slog.String("code", status.Code(err).String()), slog.Duration("duration", elapsed)}
-		if counters != nil {
-			attrs = append(attrs, counters()...)
-		}
 		logger.LogAttrs(ctx, slog.LevelInfo, "credential rpc", attrs...)
 		return response, err
 	}))

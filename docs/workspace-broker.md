@@ -188,6 +188,8 @@ that observation.
 
 ### Resolve failure boundaries
 
+Ordinary credential RPC logs, including `GetCapabilities`, contain method/status/duration but no cumulative `cache_hit` or `cache_miss` attributes. Internal cache statistics retain their existing hit/miss semantics; sanitized failure diagnostics remain.
+
 Driver failure logs identify the caller boundary as `resolve_origin=gateway_rpc`;
 they do not identify a sandbox because ResolveCredentials has no sandbox identity.
 `memory_binding=matched` with `fallback=false` means an owner/reference matched
