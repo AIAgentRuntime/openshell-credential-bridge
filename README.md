@@ -42,7 +42,7 @@ Gateway sends the authenticated workspace with the request. The Bridge asks Kube
 
 ## What survives a restart?
 
-- Temporary tokens and the returned Vault values stay in memory in OCB. Every provider read goes back to Vault.
+- Temporary tokens and the returned Vault values stay in memory in OCB. Ordinary HCV reads go to Vault unless an explicit request TTL is configured.
 - The workspace list comes from Helm. The running Bridge loads it into memory at startup.
 - The default Helm installation keeps credential references on a persistent volume so existing providers work after a restart. Keep the volume and its encryption key together when planning backups.
 
@@ -52,17 +52,25 @@ The [architecture guide](docs/design.md) explains these boundaries. See the [doc
 
 ### Active HCV binding refresh (local protocol extension)
 
-`activeHCV.enabled: true` enables automatic discovery of committed Bridge
-credential handles in explicitly configured broker workspaces. It requires
-`broker.enabled: true` and explicit workspace bindings. Configure
-`activeHCV.pollInterval` explicitly (1s–24h). `broker.requestTTL` defaults to
-`0` for fresh request reads; a positive duration opts into bounded caching.
-The poll interval is independent of request TTL; reconciliation bypasses TTL.
+Three settings control refresh:
 
-Existing Gateways remain compatible with `activeHCV.enabled: false` (the
-chart default); no inventory RPC is called in that mode. Opting in requires
-the companion OpenShell inventory extension, which is still local and is not
-claimed to be supported by upstream Gateway releases.
+- `broker.requestTTL` (default `0s`, max 24h): ordinary HCV request caching.
+  Zero always reads Vault. A hit lasts only until fetch time + TTL. At expiry,
+  Bridge reads Vault; unchanged data advances the successful fetch time, changed
+  data replaces the value. Any failed expired read returns an error, never stale data.
+- `activeHCV.pollInterval` (default `0s`): zero disables background HCV refresh;
+  a positive cadence (1s–24h) enables fresh discovery and reads for committed
+  handles in configured workspaces, independently of request TTL.
+- ProviderProfile `credentials[].refresh.refresh_before` (default `60s`): PKJWT
+  access-token refresh lead. A valid token outside its lead window does not even
+  read the signing key. When due, Bridge fetches the key fresh and exchanges a
+  new token, then publishes generation metadata through the matching Gateway.
+
+Existing Gateways remain compatible with `activeHCV.pollInterval: 0s` (the chart
+default); no inventory RPC is called in that mode. Positive cadence requires
+`broker.enabled: true`, explicit `tenant.workspaces`, operator mTLS, and the
+companion OpenShell inventory extension, which is still local and is not claimed
+to be supported by upstream Gateway releases.
 
 The matching Gateway must implement `ListActiveCredentialBindings`. This
 operator-mTLS-only metadata API requires a named workspace and driver, returns
@@ -85,12 +93,27 @@ cached values. Transient failures do not extend cache freshness. Polling and
 control-plane outages leave a detection window; immediate runtime revocation
 is not guaranteed.
 
-`broker.staleIfError` defaults to `0s`. A positive window requires a positive
-request TTL and permits ordinary requests to use an existing scoped value only
-after an actual transient read failure, until original fetch time + TTL + window.
-It never advances freshness. Authentication, permission, missing-value and
-non-transient failures fail closed. Background and PKJWT reads always bypass
-this fallback. This does not promise immediate runtime revocation.
+PKJWT uses the authenticated issuer response's bounded positive `expires_in`,
+including for opaque tokens; decoding an unsigned JWT is not signature validation
+and is not used to invent an expiry. A lead covering the entire token lifetime
+uses half that lifetime for overlap protection. Internal scheduling wakes for
+known token deadlines and bounded retries independently of provider discovery
+(internally every 60s); missing/expired registered bindings can also mint lazily.
+Issuer/key-source failures retain an old token only until its original hard
+expiry. Pending publication retries reuse a still-valid minted token. Contract
+changes retire old bindings at successful discovery; signing-key rotation alone
+is consumed at the next due exchange. Deadlines are best effort under I/O latency,
+load, outages and replica-local scheduling, not a seamless-availability guarantee.
+Two replicas do not coordinate token mints or invalidate each other's request
+caches; each retains the same strict owner/role and Gateway CAS checks. With a
+positive request TTL, a cache hit can still return a previously allowed value
+until that fixed deadline if this replica has not observed a hard denial.
+
+The former `broker.staleIfError`, `activeHCV.enabled`,
+`privateKeyJWT.providerPollInterval`, and profile `source_poll_interval` are removed
+and rejected. Replace the active enable flag with a positive `pollInterval` or
+`0s` to disable it. Gateway acceptance still does not prove sandbox application;
+already-installed values are not stripped by Bridge when a future read fails.
 
 All HCV reads, including ordinary references, active refresh and PKJWT signing
 inputs, use the explicit workspace Broker role's Vault ACLs. A KV document/path

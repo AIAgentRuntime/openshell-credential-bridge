@@ -110,14 +110,6 @@ func TestControllerInstallsAllMemoryBindingsBeforeBlockedIO(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			profile := testTwoCredentialProfile()
-			for _, credential := range profile.Credentials {
-				name := credential.GetName()
-				if profile.Annotations[credentialAnnotation(name, "kind")] != KindPrivateJWTRefresh {
-					continue
-				}
-				profile.Annotations[credentialAnnotation(name, "source_poll_interval")] = "1ns"
-
-			}
 			innerGateway := &fakeControllerGateway{
 				providers: []*datamodel.Provider{testProviderType("p1", "one", "billing-oidc")},
 				profiles:  map[string]*openshell.ProviderProfile{"billing-oidc": profile},

@@ -21,8 +21,14 @@ privateKeyJWT:
 broker:
   enabled: true
   audience: vault
+  # Ordinary HCV request caching only: 0s always reads Vault; errors never serve stale.
+  requestTTL: 0s
 tenant:
   workspaces:
     - workspace: tenant-a
       sa: vault-sa
       role: credential-bridge
+# Background ordinary HCV refresh is independent of request caching and PKJWT.
+# Set a positive cadence (e.g. 10s) only with the matching Gateway inventory API.
+activeHCV:
+  pollInterval: 0s

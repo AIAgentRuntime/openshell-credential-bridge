@@ -18,10 +18,9 @@ import (
 
 // Options controls secret caching independently of the Vault client's token cache.
 type Options struct {
-	StaleIfError time.Duration
-	TTL          time.Duration
-	MaxEntries   int
-	FileBudget   *ByteBudget
+	TTL        time.Duration
+	MaxEntries int
+	FileBudget *ByteBudget
 }
 
 // Stats contains cumulative per-reference counters, including duplicate
@@ -96,9 +95,6 @@ func (r *Resolver) SetObserver(observer *observe.Observer) {
 func New(reader backend.Reader, namespace string, options Options) (*Resolver, error) {
 	if reader == nil {
 		return nil, errors.New("cache reader is required")
-	}
-	if options.StaleIfError < 0 || options.StaleIfError > 24*time.Hour || (options.StaleIfError > 0 && options.TTL <= 0) {
-		return nil, errors.New("stale-if-error requires positive TTL and a window between 0 and 24h")
 	}
 	if options.TTL < 0 {
 		return nil, errors.New("cache ttl must not be negative")
@@ -285,9 +281,6 @@ func (r *Resolver) resolvePath(ctx context.Context, group pathRequest, refs []ba
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		if errors.Is(err, backend.ErrTransient) && ctx.Value(freshReadKey{}) != true && r.staleValues(group, refs, values, gate, generation) {
-			return nil
-		}
 		return err
 	}
 
@@ -345,9 +338,7 @@ func (r *Resolver) cachedValues(group pathRequest, refs []backend.Reference, val
 		}
 		entry := element.Value.(*cacheEntry)
 		if now.Sub(entry.fetchedAt) >= r.options.TTL {
-			if now.Sub(entry.fetchedAt) >= r.options.TTL+r.options.StaleIfError {
-				r.remove(element)
-			}
+			r.remove(element)
 			allFresh = false
 			continue
 		}
@@ -464,29 +455,4 @@ func readError(err error) error {
 		}
 	}
 	return backend.ErrUnavailable
-}
-
-// staleValues is only reached after an actual transient read failure. It never
-// changes fetchedAt, cannot resurrect invalidated data, and is all-or-nothing.
-func (r *Resolver) staleValues(group pathRequest, refs []backend.Reference, values []string, gate *pathGate, generation uint64) bool {
-	if r.options.TTL <= 0 || r.options.StaleIfError <= 0 || gate == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if gate.generation != generation {
-		return false
-	}
-	now := r.now()
-	for _, i := range group.indices {
-		e := r.paths[group.path][refs[i].Key]
-		if e == nil || now.Sub(e.Value.(*cacheEntry).fetchedAt) >= r.options.TTL+r.options.StaleIfError {
-			return false
-		}
-	}
-	for _, i := range group.indices {
-		values[i] = r.paths[group.path][refs[i].Key].Value.(*cacheEntry).value
-	}
-	r.observer.Cache("stale_if_error", uint64(len(group.indices)))
-	return true
 }

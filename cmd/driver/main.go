@@ -215,7 +215,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		return r
 	}
 	var gatewayClient *gateway.Client
-	if cfg.PrivateKeyJWT.Enabled || cfg.ActiveHCV.Enabled {
+	if cfg.PrivateKeyJWT.Enabled || cfg.ActiveHCV.PollInterval > 0 {
 		gatewayClient, err = gateway.Dial(ctx, gateway.Config{
 			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
 			ClientCertFile: cfg.Gateway.ClientCertFile, ClientKeyFile: cfg.Gateway.ClientKeyFile,
@@ -252,7 +252,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	service := driver.New(store, codec, driver.Options{Logger: logger, AllowManaged: cfg.Storage.AllowManaged, BrokerResolvers: workspaceResolver, MemoryTokens: memoryTokens})
 
 	var activeController *active.Controller
-	if cfg.ActiveHCV.Enabled {
+	if cfg.ActiveHCV.PollInterval > 0 {
 		workspaces := make([]string, 0, len(cfg.Broker.Bindings))
 		for workspace := range cfg.Broker.Bindings {
 			workspaces = append(workspaces, workspace)
@@ -262,7 +262,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	}
 	var privateController *privatejwt.Controller
 	if cfg.PrivateKeyJWT.Enabled {
-		privateController, err = privatejwt.NewControllerWithGateway(gatewayClient, cfg.PrivateKeyJWT.ProviderPollInterval,
+		privateController, err = privatejwt.NewControllerWithGateway(gatewayClient,
 			privateJWTReader{resolvers: workspaceResolver}, "vault", logger, observer, memoryTokens)
 		if err != nil {
 			return fmt.Errorf("private_key_jwt controller setup failed: %w", err)

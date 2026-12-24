@@ -1,3 +1,8 @@
+{{/* Zero disables active HCV; all positive cadences require the matching Gateway. */}}
+{{- define "bridge.activeHCV" -}}
+{{- if not (regexMatch "^(0+([.]0+)?(h|m|s))+$" .Values.activeHCV.pollInterval) -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
 {{- define "bridge.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
@@ -61,7 +66,21 @@ never renders), so its name carries the change.
 {{- define "bridge.config" -}}
 {{- $storageBackend := include "bridge.storageBackend" . -}}
 {{- $broker := .Values.broker -}}
-{{- if and (or .Values.activeHCV.enabled .Values.privateKeyJWT.enabled) (not $broker.enabled) }}
+{{- $activeHCV := eq (include "bridge.activeHCV" .) "true" -}}
+{{- $cadence := .Values.activeHCV.pollInterval -}}
+{{- if not (regexMatch "^([0-9]+([.][0-9]+)?(h|m|s))+$" $cadence) }}{{ fail "activeHCV.pollInterval must be 0s or a positive duration between 1s and 24h" }}{{ end }}
+{{- $seconds := 0.0 -}}
+{{- range $part := regexFindAll "[0-9]+([.][0-9]+)?[hms]" $cadence -1 -}}
+{{- $unit := regexFind "[hms]$" $part -}}
+{{- $scale := 1 -}}
+{{- if eq $unit "h" }}{{ $scale = 3600 }}{{ else if eq $unit "m" }}{{ $scale = 60 }}{{ end -}}
+{{- $seconds = addf $seconds (mulf ($part | trimSuffix $unit | float64) $scale) -}}
+{{- end -}}
+{{- if or (gt $seconds 86400.0) (and $activeHCV (lt $seconds 1.0)) }}{{ fail "activeHCV.pollInterval must be 0s or between 1s and 24h" }}{{ end }}
+{{- if hasKey .Values.activeHCV "enabled" }}{{ fail "activeHCV.enabled is removed; use pollInterval (0s disables)" }}{{ end }}
+{{- if hasKey $broker "staleIfError" }}{{ fail "broker.staleIfError is removed; expired reads fail closed" }}{{ end }}
+{{- if hasKey .Values.privateKeyJWT "providerPollInterval" }}{{ fail "privateKeyJWT.providerPollInterval is removed; scheduling is internal" }}{{ end }}
+{{- if and (or $activeHCV .Values.privateKeyJWT.enabled) (not $broker.enabled) }}
 {{- fail "activeHCV and privateKeyJWT require broker.enabled" }}
 {{- end }}
 {{- if hasKey $broker "bindings" }}{{ fail "broker.bindings is removed; use tenant.workspaces" }}{{ end }}
@@ -111,7 +130,6 @@ broker:
   enabled: true
   audience: {{ $broker.audience | quote }}
   requestTTL: {{ $broker.requestTTL | quote }}
-  staleIfError: {{ $broker.staleIfError | quote }}
 tenant:
   workspaces:
     {{- toYaml $workspaces | nindent 4 }}
@@ -120,7 +138,7 @@ server:
   logLevel: {{ .Values.driver.logLevel | quote }}
   socketPath: /run/openshell/credential-bridge.sock
   metricsAddress: {{ .Values.driver.metricsAddress | quote }}
-{{- if or .Values.privateKeyJWT.enabled .Values.activeHCV.enabled }}
+{{- if or .Values.privateKeyJWT.enabled $activeHCV }}
 {{- if not .Values.gatewayClient.existingSecret }}
 {{- fail "gatewayClient.existingSecret is required for activeHCV or privateKeyJWT" }}
 {{- end }}
@@ -138,9 +156,8 @@ gateway:
   clientKeyFile: {{ printf "%s/tls.key" $gatewayMount | quote }}
   serverName: {{ .Values.gatewayClient.serverName | quote }}
   timeout: {{ .Values.gatewayClient.timeout | quote }}
-{{- if .Values.activeHCV.enabled }}
+{{- if $activeHCV }}
 activeHCV:
-  enabled: true
   pollInterval: {{ .Values.activeHCV.pollInterval | quote }}
 {{- end }}
 {{- if .Values.privateKeyJWT.enabled }}
@@ -148,7 +165,6 @@ privateKeyJWT:
   enabled: true
   gatewayCredentialDriver: {{ .Values.privateKeyJWT.gatewayCredentialDriver | quote }}
   gatewayCredentialRuntime: {{ .Values.privateKeyJWT.gatewayCredentialRuntime }}
-  providerPollInterval: {{ .Values.privateKeyJWT.providerPollInterval | quote }}
 {{- end }}
 {{- end }}
 storage:

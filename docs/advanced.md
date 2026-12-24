@@ -21,7 +21,7 @@ All HCV deployments use explicit workspace Broker bindings and Vault role ACLs.
 Start with `workspace-policy-values.yaml` or `broker-values.yaml`. Use
 `privatejwt-values.yaml` for Broker-backed token exchange and adapt only the
 database settings from `postgres-values.yaml` when needed. The default
-`activeHCV.enabled: false` works without the companion inventory extension;
+`activeHCV.pollInterval: 0s` works without the companion inventory extension;
 opt-in active refresh requires that local OpenShell interface.
 
 ## Storage choices
@@ -63,7 +63,7 @@ does not set `profileID`, `workspaces`, or `registrationID`. `Provider.type` is
 the OpenShell profile ID. Profile administrators own native `refresh.token_url`
 and the other non-secret parameters; Bridge trusts that configuration and does
 not add an IdP host allowlist or extra scope restrictions. Private keys are read
-through existing Vault prefixes or exact file mappings. Tokens and PEMs stay in
+through the explicit workspace Broker role and its Vault document ACLs. Tokens and PEMs stay in
 process memory.
 
 At the default `info` log level, Bridge records controller startup, discovered
@@ -124,7 +124,6 @@ in profile `annotations` under prefix `openshell.ai/credential-bridge/v1/`:
 | `credentials.<name>.certificate_thumbprint` | Required for `PS256`; unpadded base64url SHA-256 of registered certificate DER; rejected with RS256 |
 | `credentials.<name>.assertion_ttl` | Optional; default `120s` |
 | `credentials.<name>.source` | Optional `vault`; other sources are rejected |
-| `credentials.<name>.source_poll_interval` | Private-key reread cadence |
 | `credentials.<name>.token_timeout` | Token HTTP timeout |
 | `credentials.<name>.insecure_skip_verify` | Optional boolean; default `false`. When `true`, only this credential's OAuth token HTTP client skips TLS CA and hostname verification. Gateway mTLS and Vault TLS are unchanged. This is MITM-risky; prefer a trusted CA. |
 
@@ -172,8 +171,13 @@ bearer values. See `charts/openshell-credential-bridge/examples/privatejwt-profi
 Import with the standard custom-profile CLI (`openshell profile lint` / `import`;
 import is create-only, and `openshell profile update` needs `resource_version`).
 
-Helm `privateKeyJWT.providerPollInterval` (default `60s`) is the global Gateway
-`ListProviders` discovery interval. `access_token_ref` is the stable hcv identity for
+Provider discovery uses an internal 60s cadence. Known access tokens use their
+actual expiry minus native `refresh_before` (default 60s), with half-lifetime
+overlap protection for short tokens. Warm tokens do not poll signing keys.
+Deadline and publication retries wake the same internal scheduler; lazy minting
+also wakes it without waiting for the next discovery. A failed expired HCV read
+never falls back to a stale value. Public source/provider polling knobs are
+removed and rejected. See the [refresh contract](../README.md#active-hcv-binding-refresh-local-protocol-extension). `access_token_ref` is the stable hcv identity for
 the in-memory registry; Bridge does not rewrite it. On a cache miss or after restart, the registry refreshes the token
 synchronously; a locator not owned by a registered synthetic output is an ordinary HCV read
 and still requires the same live workspace Broker identity and Vault ACLs. Each changed token is held transiently, installed in the owner-bound

@@ -33,7 +33,6 @@ type Config struct {
 
 // ActiveHCVConfig opts in to automatic committed-binding discovery.
 type ActiveHCVConfig struct {
-	Enabled      bool          `yaml:"enabled"`
 	PollInterval time.Duration `yaml:"pollInterval"`
 }
 
@@ -53,10 +52,9 @@ type GatewayClientConfig struct {
 // Refresh parameters come from dynamic ProviderProfile annotations, not a
 // deployment profile whitelist.
 type PrivateKeyJWTConfig struct {
-	Enabled                  bool          `yaml:"enabled"`
-	ProviderPollInterval     time.Duration `yaml:"providerPollInterval"`
-	GatewayCredentialDriver  string        `yaml:"gatewayCredentialDriver"`
-	GatewayCredentialRuntime bool          `yaml:"gatewayCredentialRuntime"`
+	Enabled                  bool   `yaml:"enabled"`
+	GatewayCredentialDriver  string `yaml:"gatewayCredentialDriver"`
+	GatewayCredentialRuntime bool   `yaml:"gatewayCredentialRuntime"`
 }
 
 type Vault struct {
@@ -128,8 +126,7 @@ func defaults() Config {
 			Backend: "sqlite", SQLite: SQLite{Path: "/data/credentials.db"},
 			Encryption: Encryption{KEKFile: "/etc/credentials/kek", KEKID: "v1"},
 		},
-		Gateway:       GatewayClientConfig{Target: "https://127.0.0.1:8080", Timeout: 5 * time.Second},
-		PrivateKeyJWT: PrivateKeyJWTConfig{ProviderPollInterval: defaultPrivateJWTProviderPoll},
+		Gateway: GatewayClientConfig{Target: "https://127.0.0.1:8080", Timeout: 5 * time.Second},
 	}
 }
 
@@ -151,7 +148,6 @@ func Load(path string) (Config, error) {
 	if err := document.Content[0].Decode(&cfg); err != nil {
 		return Config{}, errors.New("invalid configuration document")
 	}
-	cfg.PrivateKeyJWT.applyDefaults()
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("configuration must contain exactly one document")
@@ -216,22 +212,19 @@ func (c *Config) Validate() error {
 	if id := c.Storage.Encryption.KEKID; len(id) > 64 || !safePath(id) || strings.Contains(id, "/") {
 		return errors.New("storage.encryption.kekId must be a nonempty key identifier")
 	}
-	if err := c.PrivateKeyJWT.Validate(); err != nil {
-		return err
-	}
 	return c.validatePrivateKeyJWTBoundary()
 }
 
 func (c Config) validatePrivateKeyJWTBoundary() error {
-	if c.ActiveHCV.Enabled {
+	if c.ActiveHCV.PollInterval < 0 || c.ActiveHCV.PollInterval > 24*time.Hour || (c.ActiveHCV.PollInterval > 0 && c.ActiveHCV.PollInterval < time.Second) {
+		return errors.New("activeHCV.pollInterval must be 0 (off) or between 1s and 24h")
+	}
+	if c.ActiveHCV.PollInterval > 0 {
 		if !c.Broker.Enabled {
 			return errors.New("activeHCV requires a workspace Vault broker")
 		}
-		if c.ActiveHCV.PollInterval < time.Second || c.ActiveHCV.PollInterval > 24*time.Hour {
-			return errors.New("activeHCV.pollInterval must be between 1s and 24h")
-		}
 	}
-	if !c.PrivateKeyJWT.Enabled && !c.ActiveHCV.Enabled {
+	if !c.PrivateKeyJWT.Enabled && c.ActiveHCV.PollInterval == 0 {
 		return nil
 	}
 	if c.PrivateKeyJWT.Enabled && !c.Broker.Enabled {
@@ -308,27 +301,6 @@ func (v Vault) Validate() error {
 	}
 	if v.TLS.CAFile != "" && !absoluteFile(v.TLS.CAFile) {
 		return errors.New("vault.tls.caFile must be an absolute file path")
-	}
-	return nil
-}
-
-const (
-	defaultPrivateJWTProviderPoll      = 60 * time.Second
-	defaultPrivateKeyJWTGatewayTimeout = 5 * time.Second
-)
-
-func (c *PrivateKeyJWTConfig) applyDefaults() {
-	if c.ProviderPollInterval == 0 {
-		c.ProviderPollInterval = defaultPrivateJWTProviderPoll
-	}
-}
-
-func (c PrivateKeyJWTConfig) Validate() error {
-	if !c.Enabled {
-		return nil
-	}
-	if c.ProviderPollInterval < time.Second || c.ProviderPollInterval > 24*time.Hour {
-		return errors.New("privateKeyJWT.providerPollInterval must be between 1s and 24h")
 	}
 	return nil
 }

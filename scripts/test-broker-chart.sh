@@ -48,7 +48,7 @@ yqeq "explicit Broker enabled" "$tmp/on-all.yaml" "$CFG | .broker.enabled" true
 yqeq "workspace SA" "$tmp/on-all.yaml" "$CFG | .tenant.workspaces[] | select(.workspace==\"team-a\") | .sa" vault-sa
 yqeq "workspace role" "$tmp/on-all.yaml" "$CFG | .tenant.workspaces[] | select(.workspace==\"team-b\") | .role" team-b-reader
 yqeq "strict request TTL default" "$tmp/on-all.yaml" "$CFG | .broker.requestTTL" 0s
-yqeq "strict stale default" "$tmp/on-all.yaml" "$CFG | .broker.staleIfError" 0s
+yqeq "no stale fallback configuration" "$tmp/on-all.yaml" "$CFG | .broker.staleIfError" null
 for key in allowedPrefixes writeAllowedPrefixes; do yqeq "no $key" "$tmp/on-all.yaml" "$CFG | .vault.$key" null; done
 for key in role roles jwtPath; do yqeq "no static auth $key" "$tmp/on-all.yaml" "$CFG | .vault.auth.$key" null; done
 for key in reader vaultInject cache; do yqeq "no retired $key" "$tmp/on-all.yaml" "$CFG | .$key" null; done
@@ -133,15 +133,16 @@ vault: {address: http://vault.test:8200}
 broker: {enabled: true}
 tenant: {workspaces: [{workspace: team-a, sa: vault-sa, role: reader}]}"
 reject "active without Broker" 'broker' "$V
-activeHCV: {enabled: true}
+activeHCV: {pollInterval: 10s}
 gatewayClient: {existingSecret: tls}
 gateway: {fsGroup: 65532}"
 reject "PKJWT without Broker" 'broker' "$V
 privateKeyJWT: {enabled: true}
 gatewayClient: {existingSecret: tls}
 gateway: {fsGroup: 65532}"
-helm template ocb "$CHART" -f "$tmp/on.yaml" --set activeHCV.enabled=true --set privateKeyJWT.enabled=true --set privateKeyJWT.gatewayCredentialDriver=credential-bridge --set privateKeyJWT.gatewayCredentialRuntime=true --set gatewayClient.existingSecret=operator-tls --set gateway.fsGroup=65532 >"$tmp/active.yaml"
-yqeq "active enabled" "$tmp/active.yaml" "$CFG | .activeHCV.enabled" true
+helm template ocb "$CHART" -f "$tmp/on.yaml" --set activeHCV.pollInterval=10s --set privateKeyJWT.enabled=true --set privateKeyJWT.gatewayCredentialDriver=credential-bridge --set privateKeyJWT.gatewayCredentialRuntime=true --set gatewayClient.existingSecret=operator-tls --set gateway.fsGroup=65532 >"$tmp/active.yaml"
+yqeq "active cadence enables background refresh" "$tmp/active.yaml" "$CFG | .activeHCV.pollInterval" 10s
+yqeq "active has no redundant enable" "$tmp/active.yaml" "$CFG | .activeHCV.enabled" null
 yqeq "PKJWT coexistence" "$tmp/active.yaml" "$CFG | .privateKeyJWT.enabled" true
 yqeq "exact chart omits prefixes even with active and PKJWT" "$tmp/active.yaml" "$CFG | .vault.allowedPrefixes" null
 yqeq "exact chart omits mappings" "$tmp/active.yaml" "$CFG | .broker.mappings" null
@@ -166,13 +167,26 @@ hasnt "Postgres Gateway mounts no SQLite data" 'mountPath: /data' "$tmp/postgres
 
 PJ="$CHART/examples/privatejwt-values.yaml"
 helm template ocb "$CHART" -f "$PJ" >"$tmp/pkjwt.yaml"
-yqeq "PKJWT default provider polling" "$tmp/pkjwt.yaml" "$CFG | .privateKeyJWT.providerPollInterval" 60s
-helm template ocb "$CHART" -f "$PJ" --set privateKeyJWT.providerPollInterval=15s >"$tmp/pkjwt-override.yaml"
-yqeq "PKJWT provider polling override" "$tmp/pkjwt-override.yaml" "$CFG | .privateKeyJWT.providerPollInterval" 15s
-for bad in providerPollInterval=15 providerPollIntervall=15s; do
+yqeq "PKJWT internal provider scheduling" "$tmp/pkjwt.yaml" "$CFG | .privateKeyJWT.providerPollInterval" null
+for bad in providerPollInterval=15s providerPollIntervall=15s; do
   if err="$(helm template ocb "$CHART" -f "$PJ" --set "privateKeyJWT.$bad" 2>&1)"; then ng "PKJWT rejects $bad";
   elif [[ "$err" == *"${bad%%=*}"* ]]; then ok "PKJWT rejects $bad"; else ng "PKJWT rejection identifies $bad"; fi
 done
+reject "retired stale window" staleIfError "$V
+broker: {staleIfError: 1s}"
+reject "retired active enable" enabled "$V
+activeHCV: {enabled: true}"
+reject "negative active cadence" pollInterval "$V
+activeHCV: {pollInterval: -1s}"
+for cadence in 0.5s 24h1s bad; do
+  reject "invalid active cadence $cadence" pollInterval "$(<"$tmp/on.yaml")
+gatewayClient: {existingSecret: operator-tls}
+gateway: {fsGroup: 65532}
+activeHCV: {pollInterval: $cadence}"
+done
+helm template ocb "$CHART" -f "$tmp/on.yaml" --set activeHCV.pollInterval=0s >"$tmp/active-off.yaml"
+yqeq "zero cadence needs no Gateway client" "$tmp/active-off.yaml" "$CFG | .gateway" null
+yqeq "zero cadence renders no active controller" "$tmp/active-off.yaml" "$CFG | .activeHCV" null
 reject "unknown top-level value" typoTopLevel "$V
 typoTopLevel: 1"
 yqeq "PKJWT client certificate path" "$tmp/pkjwt.yaml" "$CFG | .gateway.clientCertFile" /run/secrets/gateway/tls.crt

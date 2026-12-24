@@ -69,7 +69,7 @@ func (m *Manager) Start(ctx context.Context) error {
 			discard()
 			return fmt.Errorf("workspace %s Broker identity initialization failed: %w", ws, err)
 		}
-		r, err := cache.New(id, s.Namespace, cache.Options{TTL: m.config.RequestTTL, StaleIfError: m.config.StaleIfError, MaxEntries: 256})
+		r, err := cache.New(id, s.Namespace, cache.Options{TTL: m.config.RequestTTL, MaxEntries: 256})
 		if err != nil {
 			_ = m.ids.Revoke(id.ID())
 			discard()

@@ -21,8 +21,9 @@ server:
 broker:
   enabled: true
   audience: vault
-  requestTTL: 0s
-  staleIfError: 0s
+  requestTTL: 0s # 0 disables ordinary HCV value caching; expired failures never serve stale.
+activeHCV:
+  pollInterval: 0s # Positive cadence requires the matching Gateway inventory API and mTLS.
 tenant:
   workspaces:
     - workspace: tenant-a

@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestBrokerBoundary(t *testing.T) {
@@ -18,14 +17,13 @@ func TestBrokerBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, edit := range map[string]func(*Config){
-		"workspaces":        func(c *Config) { c.Tenant.Workspaces = nil },
-		"audience":          func(c *Config) { c.Broker.Audience = "" },
-		"workspace":         func(c *Config) { c.Tenant.Workspaces[0].Workspace = "../bad" },
-		"role":              func(c *Config) { c.Tenant.Workspaces[0].Role = "" },
-		"SA":                func(c *Config) { c.Tenant.Workspaces[0].SA = "../bad" },
-		"duplicate":         func(c *Config) { c.Tenant.Workspaces = append(c.Tenant.Workspaces, c.Tenant.Workspaces[0]) },
-		"disabled":          func(c *Config) { c.Broker.Enabled = false },
-		"stale without ttl": func(c *Config) { c.Broker.StaleIfError = time.Second },
+		"workspaces": func(c *Config) { c.Tenant.Workspaces = nil },
+		"audience":   func(c *Config) { c.Broker.Audience = "" },
+		"workspace":  func(c *Config) { c.Tenant.Workspaces[0].Workspace = "../bad" },
+		"role":       func(c *Config) { c.Tenant.Workspaces[0].Role = "" },
+		"SA":         func(c *Config) { c.Tenant.Workspaces[0].SA = "../bad" },
+		"duplicate":  func(c *Config) { c.Tenant.Workspaces = append(c.Tenant.Workspaces, c.Tenant.Workspaces[0]) },
+		"disabled":   func(c *Config) { c.Broker.Enabled = false },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := c

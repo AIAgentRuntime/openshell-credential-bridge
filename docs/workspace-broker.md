@@ -112,7 +112,7 @@ If a read fails, verify the workspace, case of the field name and the `/data/` s
 
 Private-key JWT uses the same explicit workspace Broker identity as ordinary
 HCV reads. Sources must be Vault-backed `hcv:` locators. Every signing input is
-read fresh, bypassing request TTL and stale fallback. Absent/wrong workspace,
+read fresh, bypassing request TTL. Absent/wrong workspace,
 invalid selectors, unavailable bindings and Vault denials fail closed. There is
 no static/files/system identity fallback or field registration step. Vault ACLs
 are document/path granular, so sibling fields of an authorized document can be
@@ -129,7 +129,7 @@ completions cannot overwrite a replacement binding or a newer output.
 Synthetic outputs remain owner-bound, expiring process memory. They are not
 written to Vault or routed through VaultInject. Automatic ordinary HCV refresh
 is a separate opt-in feature; see [active HCV refresh](../README.md#active-hcv-binding-refresh-local-protocol-extension)
-for its local Gateway dependency, TTL/stale rules and compatibility boundary.
+for its local Gateway dependency, TTL/error rules and compatibility boundary.
 The former mapping-driven injection and management API are removed. Tests use fake identities, in-memory
 storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
 Vault, Gateway or identity-provider deployment.
@@ -219,7 +219,7 @@ revision metadata and explicitly report Supervisor application as unobserved.
 
 Both Helm values and hand-written Bridge configuration use only
 `tenant.workspaces`, a list of `{workspace, sa, role}` entries. `broker` controls
-enablement, audience, request TTL and stale-if-error; it contains no user mapping.
+enablement, audience and request TTL; it contains no user mapping.
 Loading/validation derives an internal workspace binding map from the list. This
 map is not a second serialized configuration source. Duplicate workspaces and
 invalid namespace/service-account/role entries fail closed. `broker.bindings`

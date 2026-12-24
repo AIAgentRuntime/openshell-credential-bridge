@@ -10,11 +10,10 @@ import (
 // Broker is the only HCV authentication mode; no default Vault identity exists.
 // Each binding key is both the Gateway workspace and the target Kubernetes NS.
 type Broker struct {
-	StaleIfError time.Duration      `yaml:"staleIfError"`
-	RequestTTL   time.Duration      `yaml:"requestTTL"`
-	Enabled      bool               `yaml:"enabled"`
-	Audience     string             `yaml:"audience"`
-	Bindings     map[string]Binding `yaml:"-"`
+	RequestTTL time.Duration      `yaml:"requestTTL"`
+	Enabled    bool               `yaml:"enabled"`
+	Audience   string             `yaml:"audience"`
+	Bindings   map[string]Binding `yaml:"-"`
 }
 
 type Binding struct {
@@ -56,14 +55,11 @@ func (c *Config) validateBroker() error {
 }
 
 func (b Broker) Validate() error {
-	if b.StaleIfError < 0 || b.StaleIfError > 24*time.Hour || (b.StaleIfError > 0 && b.RequestTTL <= 0) {
-		return errors.New("broker.staleIfError requires positive requestTTL and a window between 0 and 24h")
-	}
 	if b.RequestTTL < 0 || b.RequestTTL > 24*time.Hour {
 		return errors.New("broker.requestTTL must be between 0 and 24h")
 	}
 	if !b.Enabled {
-		if len(b.Bindings) > 0 || b.RequestTTL != 0 || b.StaleIfError != 0 {
+		if len(b.Bindings) > 0 || b.RequestTTL != 0 {
 			return errors.New("broker bindings and tokens require broker.enabled")
 		}
 		return nil

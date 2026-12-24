@@ -21,7 +21,6 @@ func enabledPrivateKeyJWTConfig() Config {
 		GatewayCredentialDriver:  "credential-bridge",
 		GatewayCredentialRuntime: true,
 	}
-	cfg.PrivateKeyJWT.applyDefaults()
 	return cfg
 }
 

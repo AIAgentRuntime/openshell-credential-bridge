@@ -31,13 +31,17 @@ func TestTokenScanBeforeSkipOrRetryUsesReplicaSnapshot(t *testing.T) {
 			}
 			c.now = func() time.Time { return now }
 			key := instanceKey{workspace: "team-a", providerID: "provider-1", credentialKey: "entra_token"}
-			inst := instance{contract: Contract{ProfileID: "entra-profile", CredentialName: "entra_token", CredentialKey: "ACCESS_TOKEN", Fingerprint: "FINGERPRINT-CANARY"}, registration: Registration{SourceMode: "vault", PrivateKeyRef: "hcv:secret/data/private#KEY-VALUE-CANARY", AccessTokenRef: "hcv:secret/data/output#TOKEN-VALUE-CANARY", RefreshBefore: 10 * time.Second, SourcePollInterval: time.Minute}, target: gateway.Target{ProviderName: "entra"}, tokenDigest: "DIGEST-CANARY", publishedTokenDigest: "DIGEST-CANARY", expiresAt: now.Add(time.Hour), publishedExpiresAt: now.Add(time.Hour), sourceCheckedAt: now}
+			inst := instance{contract: Contract{ProfileID: "entra-profile", CredentialName: "entra_token", CredentialKey: "ACCESS_TOKEN", Fingerprint: "FINGERPRINT-CANARY"}, registration: Registration{SourceMode: "vault", PrivateKeyRef: "hcv:secret/data/private#KEY-VALUE-CANARY", AccessTokenRef: "hcv:secret/data/output#TOKEN-VALUE-CANARY", RefreshBefore: 10 * time.Second}, target: gateway.Target{ProviderName: "entra"}, tokenDigest: "DIGEST-CANARY", publishedTokenDigest: "DIGEST-CANARY", expiresAt: now.Add(time.Hour), publishedExpiresAt: now.Add(time.Hour)}
 			if !tc.skip {
 				inst.retryAt = now.Add(time.Hour)
 			}
 			c.instances[key] = &inst
 			if tc.shared != nil {
 				c.sharedOutputs[identityKey(key.workspace, inst.contract, inst.registration)] = *tc.shared
+			}
+			if tc.skip {
+				inst.expiresAt = tc.shared.expiresAt
+				inst.publishedExpiresAt = tc.shared.expiresAt
 			}
 			before := inst
 			// Two scheduled calls both log, including the early-return branches.
@@ -96,9 +100,6 @@ func TestTokenScanBeforeSkipOrRetryUsesReplicaSnapshot(t *testing.T) {
 
 func TestPeriodicScanLogsEverySharedCredentialWithoutRefreshing(t *testing.T) {
 	f := newRefreshFixture(t, 2*time.Minute, 30*time.Second, 2)
-	// The common fixture polls every 1ns; establish a profile with a real skip window.
-	f.g.profile.Annotations[credentialAnnotation("access_token", "source_poll_interval")] = "1m"
-	f.reconcile()
 	var logs bytes.Buffer
 	f.c.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	priorCalls := f.calls.Load()

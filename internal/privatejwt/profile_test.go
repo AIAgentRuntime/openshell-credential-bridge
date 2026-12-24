@@ -194,3 +194,12 @@ func TestPrivateKeyTransforms(t *testing.T) {
 		t.Fatal("output transform accepted")
 	}
 }
+
+func TestParseContractsRejectsRetiredSourceCadence(t *testing.T) {
+	profile := testProfile()
+	profile.Annotations[credentialAnnotation("access_token", "source_poll_interval")] = "60s"
+	contracts, rejected := ParseContracts(profile)
+	if len(contracts) != 0 || len(rejected) != 1 || !strings.Contains(rejected[0].Error(), "source_poll_interval") {
+		t.Fatalf("retired cadence accepted: %v %v", contracts, rejected)
+	}
+}

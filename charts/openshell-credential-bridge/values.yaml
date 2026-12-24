@@ -53,10 +53,10 @@ gatewayClient:
   timeout: 5s
 
 activeHCV:
-  # -- Opt in to committed HCV binding discovery; requires the matching Gateway API.
-  enabled: false
-  # -- Fresh background polling, independent of request TTL.
-  pollInterval: 60s
+  # -- 0s disables background HCV refresh. Positive cadence (1s–24h) requires
+  # -- the matching Gateway inventory API and operator mTLS. Independent of
+  # -- requestTTL: unchanged values do not publish another generation.
+  pollInterval: 0s
 
 privateKeyJWT:
   # -- Enable Gateway-discovered private_key_jwt refresh. Parameters come from
@@ -66,8 +66,6 @@ privateKeyJWT:
   gatewayCredentialDriver: ""
   # -- Explicit deployment declaration; v0.1.11 has no capability query.
   gatewayCredentialRuntime: false
-  # -- Global ListProviders discovery interval across all workspaces.
-  providerPollInterval: 60s
 
 storage:
   # -- sqlite (default) or postgres. Switching backend does not migrate data.
@@ -135,8 +133,9 @@ gateway:
 broker:
   enabled: false
   audience: vault
+  # -- Ordinary HCV value cache (0s disables, max 24h). Expired reads go to
+  # -- Vault; failures never return an expired value. Hits do not extend TTL.
   requestTTL: 0s
-  staleIfError: 0s
 
 # The only user-facing workspace -> SA -> Vault role identity source.
 # No mappings, admin API or registration tokens are supported.
