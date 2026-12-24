@@ -58,7 +58,7 @@ func (c *Client) PublishHCVHint(ctx context.Context, target Target, revision uin
 	}
 	rpcCtx, cancel := c.rpcContext(ctx)
 	defer cancel()
-	response, err := c.api.UpdateProvider(rpcCtx, req)
+	response, err := c.updateProvider(rpcCtx, req)
 	if err != nil {
 		return sanitizeRPCError(err, "HCV metadata update failed")
 	}

@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
 	"syscall"
@@ -86,7 +85,7 @@ func run(logger *slog.Logger, level *slog.LevelVar) error {
 			return err
 		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := terminationContext()
 	defer stop()
 	if *initStorage {
 		store, _, err := openStorage(ctx, cfg.Storage, true)
@@ -159,7 +158,21 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 			logger.Error("credential storage close failed")
 		}
 	}()
-	ctx, cancel := context.WithCancel(parent)
+	var gatewayClient *gateway.Client
+	var cancelProducers context.CancelFunc
+	ready := make(chan struct{})
+	ctx, cancel := runtimeContext(parent, func(drainCtx context.Context) {
+		select {
+		case <-ready:
+			if cfg.PrivateKeyJWT.Enabled && gatewayClient != nil {
+				result := gatewayClient.DrainUpdates(drainCtx, cancelProducers)
+				logger.Info("planned shutdown delivery drain", "outcome", result.Reason, "in_flight", result.InFlight, "supervisor_applied", false, "handoff", "best_effort")
+			}
+		default: // Startup has not begun publishing; do not delay cancellation.
+		}
+	})
+	producerCtx, cancelProducers := context.WithCancel(ctx)
+	defer cancelProducers()
 	var workers sync.WaitGroup
 	defer func() {
 		cancel()
@@ -214,7 +227,6 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		}
 		return r
 	}
-	var gatewayClient *gateway.Client
 	if cfg.PrivateKeyJWT.Enabled || cfg.Broker.CheckInterval > 0 {
 		gatewayClient, err = gateway.Dial(ctx, gateway.Config{
 			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
@@ -283,11 +295,12 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		return []slog.Attr{slog.Uint64("cache_hit", s.Hit), slog.Uint64("cache_miss", s.Miss)}
 	}, observer, func() {
 		logger.Info("credential driver ready", "broker_enabled", cfg.Broker.Enabled)
+		close(ready)
 		if hcvController != nil {
-			workers.Go(func() { hcvController.Run(ctx) })
+			workers.Go(func() { hcvController.Run(producerCtx) })
 		}
 		if privateController != nil {
-			workers.Go(func() { privateController.Run(ctx) })
+			workers.Go(func() { privateController.Run(producerCtx) })
 		}
 	})
 }

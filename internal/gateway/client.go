@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	datamodel "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
@@ -86,9 +87,15 @@ type DeliveryTarget struct {
 // Client is one local Gateway control-plane connection. Workspace identity is
 // supplied per named workspace RPC; ListProviders always uses all_workspaces.
 type Client struct {
-	conn    *grpc.ClientConn
-	api     openshell.OpenShellClient
-	timeout time.Duration
+	conn                 *grpc.ClientConn
+	api                  openshell.OpenShellClient
+	timeout              time.Duration
+	publicationMu        sync.Mutex
+	publicationStopping  bool
+	publicationActive    int
+	publicationIdle      chan struct{}
+	recentDeliveryAt     time.Time
+	recentDeliveryExpiry time.Time
 }
 
 // Dial opens a TLS-only Gateway connection with the configured client
@@ -300,7 +307,7 @@ func (c *Client) PublishGenerationResult(ctx context.Context, target Target, exp
 		}
 		req := updateRequest(target, provider.GetMetadata().GetResourceVersion(), expiresAt, requestID)
 		rpcCtx, cancel := c.rpcContext(ctx)
-		response, err := c.api.UpdateProvider(rpcCtx, req)
+		response, err := c.updateProvider(rpcCtx, req)
 		cancel()
 		if err == nil {
 			return publicationFromResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), response)
@@ -313,7 +320,7 @@ func (c *Client) PublishGenerationResult(ctx context.Context, target Target, exp
 				return Publication{}, ctxErr
 			}
 			replayCtx, replayCancel := c.rpcContext(ctx)
-			replay, replayErr := c.api.UpdateProvider(replayCtx, req)
+			replay, replayErr := c.updateProvider(replayCtx, req)
 			replayCancel()
 			if replayErr == nil {
 				return publicationFromResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), replay)

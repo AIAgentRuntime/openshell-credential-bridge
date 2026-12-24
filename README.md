@@ -139,6 +139,24 @@ grant includes all sibling fields in that object. Field selectors and transforms
 choose data; they are not Bridge authorization rules. Unknown workspaces have
 no default, system, static-role or ambient identity fallback.
 
+Planned Bridge-only `SIGTERM` uses a bounded best-effort handoff when PKJWT is
+enabled. New background Gateway mutations are fenced; already-issued mutations
+may finish while ordinary UDS resolution stays available. If a targeted delivery
+was accepted recently (or its outcome is uncertain), Bridge retains only the
+remaining part of an internal 10-second delivery opportunity, bounded by known
+token expiry and a total 15-second shutdown budget. An idle process or an update
+older than that window exits promptly. SIGINT can abort the wait. Existing gRPC
+in-flight draining remains bounded separately. No readiness/status RPC is used,
+no credential is exported or persisted, and no public configuration is added.
+
+This improves planned restart timing with stock v0.1.11 polling; elapsed time and
+RPC completion are **not APPLIED evidence**. It cannot guarantee uninterrupted
+availability under slower/custom delivery, pending external mutations, SIGKILL,
+OOM, restart backoff, repeated restarts or downtime beyond installed-token expiry.
+A failed native environment fetch still revokes static credentials by its normal
+fail-closed rules. Token expiry and workspace/owner/Vault authorization stay strict;
+ordinary HCV startup and refresh semantics are unchanged.
+
 This is a breaking HCV configuration change. Read prefixes, field mappings,
 static role maps/projected Vault login tokens, files-backed HCV, mapping-driven
 VaultInject and the mapping management API/CLI have been removed. Old config

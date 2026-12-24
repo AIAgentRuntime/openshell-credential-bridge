@@ -180,7 +180,10 @@ continue through their existing paths. This local diagnostic change implements
 no HA coordination and does not establish production multi-replica end-to-end
 support; the single-active-Gateway recommendation in [design.md](design.md)
 remains. A token snapshot or accepted publication receipt also does not establish
-Supervisor application; use the existing `GetSandboxProviderStatus` receipts for
+Supervisor application. Planned SIGTERM uses only a bounded recent-delivery
+opportunity while keeping UDS available, not an installation-confirmation barrier;
+see the [shutdown boundary](../README.md#refresh-and-official-openshell-compatibility).
+For installation evidence, use the existing `GetSandboxProviderStatus` receipts for
 that observation.
 
 ### Resolve failure boundaries
