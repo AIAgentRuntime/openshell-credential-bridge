@@ -25,7 +25,9 @@ broker:
   staleIfError: 0s
 tenant:
   workspaces:
-    - workspace: tenant-a: {sa: vault-sa, role: tenant-a-reader}
+    - workspace: tenant-a
+      sa: vault-sa
+      role: tenant-a-reader
 storage:
   backend: sqlite
   allowManaged: true # Managed bootstrap credentials may coexist with privatejwt.

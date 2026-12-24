@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"go.yaml.in/yaml/v3"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +98,15 @@ func TestTenantWorkspaceCapacity(t *testing.T) {
 	}
 	if c.Validate() == nil || c.Broker.Bindings != nil {
 		t.Fatal("oversized tenant input compiled")
+	}
+}
+
+func TestDeploymentConfigExample(t *testing.T) {
+	cfg, err := Load(filepath.Join("..", "..", "deploy", "config.yaml"))
+	if err != nil {
+		t.Fatal("documented hand-written config is invalid", err)
+	}
+	if len(cfg.Tenant.Workspaces) != 1 || cfg.Tenant.Workspaces[0] != (Workspace{Workspace: "tenant-a", SA: "vault-sa", Role: "tenant-a-reader"}) || cfg.Broker.Bindings["tenant-a"] != (Binding{SA: "vault-sa", Role: "tenant-a-reader"}) {
+		t.Fatal("deployment example did not compile the sole identity input")
 	}
 }
