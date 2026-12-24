@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-var ErrDraining = errors.New("Gateway publications are stopping")
+var ErrDraining = errors.New("gateway publications are stopping")
 
 // This conditional window covers one stock v0.1.11 poll interval. It is NOT
 // installation evidence or a bound on remote delivery. No status RPC is made.
