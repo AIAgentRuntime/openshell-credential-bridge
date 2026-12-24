@@ -214,3 +214,16 @@ locators, values, SDK response bodies, PEM and token contents are never logged.
 Ordinary batch fields are candidates, not proof that each field failed. Gateway
 publication diagnostics retain only bounded, owner-scoped target identity and
 revision metadata and explicitly report Supervisor application as unobserved.
+
+### Single identity configuration source
+
+Both Helm values and hand-written Bridge configuration use only
+`tenant.workspaces`, a list of `{workspace, sa, role}` entries. `broker` controls
+enablement, audience, request TTL and stale-if-error; it contains no user mapping.
+Loading/validation derives an internal workspace binding map from the list. This
+map is not a second serialized configuration source. Duplicate workspaces and
+invalid namespace/service-account/role entries fail closed. `broker.bindings`
+is rejected, including when mixed with the list. `tenant.mappings`, `tenant.admin`,
+registration tokens, policyOnly flags, prefixes, static/files HCV and VaultInject
+remain unsupported. This change does not add field-level authorization: the
+selected Vault role still authorizes whole KV documents.

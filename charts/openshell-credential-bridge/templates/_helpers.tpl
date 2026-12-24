@@ -64,11 +64,18 @@ never renders), so its name carries the change.
 {{- if and (or .Values.activeHCV.enabled .Values.privateKeyJWT.enabled) (not $broker.enabled) }}
 {{- fail "activeHCV and privateKeyJWT require broker.enabled" }}
 {{- end }}
+{{- if hasKey $broker "bindings" }}{{ fail "broker.bindings is removed; use tenant.workspaces" }}{{ end }}
+{{- $workspaces := .Values.tenant.workspaces }}
+{{- if and (not $broker.enabled) $workspaces }}{{ fail "tenant.workspaces requires broker.enabled" }}{{ end }}
 {{- if $broker.enabled }}
-{{- if or (not $broker.bindings) (gt (len $broker.bindings) 256) }}
-{{- fail "broker.enabled requires 1-256 explicit workspace bindings" }}
+{{- if or (not $workspaces) (gt (len $workspaces) 256) }}
+{{- fail "broker.enabled requires 1-256 tenant.workspaces" }}
 {{- end }}
-{{- range $workspace, $binding := $broker.bindings }}
+{{- $seen := dict }}
+{{- range $binding := $workspaces }}
+{{- $workspace := $binding.workspace }}
+{{- if hasKey $seen $workspace }}{{ fail "duplicate tenant workspace" }}{{ end }}
+{{- $_ := set $seen $workspace true }}
 {{- $sa := $binding.sa | default "" }}
 {{- $role := $binding.role | default "" }}
 {{- $saOK := and (le (len $sa) 253) (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" $sa) }}
@@ -105,8 +112,9 @@ broker:
   audience: {{ $broker.audience | quote }}
   requestTTL: {{ $broker.requestTTL | quote }}
   staleIfError: {{ $broker.staleIfError | quote }}
-  bindings:
-    {{- toYaml $broker.bindings | nindent 4 }}
+tenant:
+  workspaces:
+    {{- toYaml $workspaces | nindent 4 }}
 {{- end }}
 server:
   logLevel: {{ .Values.driver.logLevel | quote }}

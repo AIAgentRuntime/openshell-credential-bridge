@@ -26,9 +26,10 @@ cat >"$tmp/on.yaml" <<'EOF'
 broker:
   enabled: true
   audience: vault
-  bindings:
-    team-a: {sa: vault-sa, role: team-a-reader}
-    team-b: {sa: vault-sa, role: team-b-reader}
+tenant:
+  workspaces:
+    - {workspace: team-a, sa: vault-sa, role: team-a-reader}
+    - {workspace: team-b, sa: vault-sa, role: team-b-reader}
 vault:
   address: https://vault.test:8200
   tls:
@@ -44,13 +45,13 @@ for mode in off on; do
 done
 CFG='select(.metadata.name=="ocb-openshell-credential-bridge-config") | .data["credential-bridge.yaml"] | fromyaml'
 yqeq "explicit Broker enabled" "$tmp/on-all.yaml" "$CFG | .broker.enabled" true
-yqeq "workspace SA" "$tmp/on-all.yaml" "$CFG | .broker.bindings.\"team-a\".sa" vault-sa
-yqeq "workspace role" "$tmp/on-all.yaml" "$CFG | .broker.bindings.\"team-b\".role" team-b-reader
+yqeq "workspace SA" "$tmp/on-all.yaml" "$CFG | .tenant.workspaces[] | select(.workspace==\"team-a\") | .sa" vault-sa
+yqeq "workspace role" "$tmp/on-all.yaml" "$CFG | .tenant.workspaces[] | select(.workspace==\"team-b\") | .role" team-b-reader
 yqeq "strict request TTL default" "$tmp/on-all.yaml" "$CFG | .broker.requestTTL" 0s
 yqeq "strict stale default" "$tmp/on-all.yaml" "$CFG | .broker.staleIfError" 0s
 for key in allowedPrefixes writeAllowedPrefixes; do yqeq "no $key" "$tmp/on-all.yaml" "$CFG | .vault.$key" null; done
 for key in role roles jwtPath; do yqeq "no static auth $key" "$tmp/on-all.yaml" "$CFG | .vault.auth.$key" null; done
-for key in reader tenant vaultInject cache; do yqeq "no retired $key" "$tmp/on-all.yaml" "$CFG | .$key" null; done
+for key in reader vaultInject cache; do yqeq "no retired $key" "$tmp/on-all.yaml" "$CFG | .$key" null; done
 yqeq "no policy mode flag" "$tmp/on-all.yaml" "$CFG | .broker.policyOnly" null
 yqeq "no mapping token directory" "$tmp/on-all.yaml" "$CFG | .broker.tokenDirectory" null
 yqeq "managed only: no Vault config" "$tmp/off-all.yaml" "$CFG | .vault" null
@@ -72,6 +73,26 @@ yqeq "memory socket" "$tmp/on-patch.yaml" 'select(.kind=="Deployment") | .spec.t
 has "CA retained" 'ZmFrZS1jZXJ0' "$tmp/on-all.yaml"
 yqeq "CA config path" "$tmp/on-all.yaml" "$CFG | .vault.tls.caFile" /etc/vault/ca.crt
 V='storage: {encryption: {existingSecret: k}}'
+reject "removed user bindings" 'not allowed' "$V
+broker: {enabled: true, bindings: {team-a: {sa: vault-sa, role: r}}}
+tenant: {workspaces: [{workspace: team-a, sa: vault-sa, role: r}]}"
+reject "duplicate workspace different roles" 'duplicate tenant workspace' "$V
+vault: {address: https://vault.test}
+broker: {enabled: true}
+tenant: {workspaces: [{workspace: team-a, sa: vault-sa, role: r}, {workspace: team-a, sa: vault-sa, role: other}]}"
+reject "invalid workspace" 'pattern' "$V
+vault: {address: https://vault.test}
+broker: {enabled: true}
+tenant: {workspaces: [{workspace: Team_A, sa: vault-sa, role: r}]}"
+reject "empty role" 'role' "$V
+vault: {address: https://vault.test}
+broker: {enabled: true}
+tenant: {workspaces: [{workspace: team-a, sa: vault-sa, role: ''}]}"
+reject "tenant without Broker" 'workspaces' "$V
+tenant: {workspaces: [{workspace: team-a, sa: vault-sa, role: r}]}"
+reject "removed tenant admin" 'not allowed' "$V
+tenant: {admin: {existingSecret: token}}"
+yqeq "no second binding source rendered" "$tmp/on-all.yaml" "$CFG | .broker.bindings" null
 reject "removed dead write-prefix flag" 'not allowed' "$V
 vault: {writeAllowedPrefixes: []}"
 reject "removed prefixes" 'not allowed' "$V
@@ -92,21 +113,25 @@ reject "removed registration tokens" 'not allowed' "$V
 broker: {existingSecret: tokens}"
 reject "removed global cache" 'not allowed' "$V
 cache: {ttl: 1s}"
-reject "missing bindings" 'bindings' "$V
+reject "missing workspaces" 'workspaces' "$V
 vault: {address: https://vault.test}
 broker: {enabled: true}"
 reject "missing binding SA" 'sa' "$V
 vault: {address: https://vault.test}
-broker: {enabled: true, bindings: {a: {role: r}}}"
+broker: {enabled: true}
+tenant: {workspaces: [{workspace: a, role: r}]}"
 reject "missing binding role" 'role' "$V
 vault: {address: https://vault.test}
-broker: {enabled: true, bindings: {a: {sa: s}}}"
+broker: {enabled: true}
+tenant: {workspaces: [{workspace: a, sa: s}]}"
 reject "unsafe service account" 'pattern' "$V
 vault: {address: https://vault.test}
-broker: {enabled: true, bindings: {team-a: {sa: '../bad', role: reader}}}"
+broker: {enabled: true}
+tenant: {workspaces: [{workspace: team-a, sa: '../bad', role: reader}]}"
 reject "non-loopback vault http" 'address' "$V
 vault: {address: http://vault.test:8200}
-broker: {enabled: true, bindings: {team-a: {sa: vault-sa, role: reader}}}"
+broker: {enabled: true}
+tenant: {workspaces: [{workspace: team-a, sa: vault-sa, role: reader}]}"
 reject "active without Broker" 'broker' "$V
 activeHCV: {enabled: true}
 gatewayClient: {existingSecret: tls}
@@ -218,7 +243,7 @@ yqeq "rbac: one narrow role rule" "$RB" 'select(.kind=="Role") | .rules | length
 yqeq "rbac: resource serviceaccounts/token" "$RB" 'select(.kind=="Role") | .rules[0].resources | join(",")' serviceaccounts/token
 yqeq "rbac: verb create only" "$RB" 'select(.kind=="Role") | .rules[0].verbs | join(",")' create
 ns="$(yq 'select(.kind=="Role") | .metadata.namespace' "$RB")"
-sa="$(NS="$ns" yq '.broker.bindings[strenv(NS)].sa' "$EV")"
+sa="$(NS="$ns" yq '.tenant.workspaces[] | select(.workspace == strenv(NS)) | .sa' "$EV")"
 [[ -n "$sa" && "$sa" != null ]] || { echo "No binding for $ns" >&2; exit 1; }
 yqeq "rbac: issue only for the bound SA" "$RB" 'select(.kind=="Role") | .rules[0].resourceNames | join(",")' "$sa"
 yqeq "rbac: matching RoleBinding namespace" "$RB" 'select(.kind=="RoleBinding") | .metadata.namespace' "$ns"

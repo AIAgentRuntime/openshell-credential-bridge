@@ -13,10 +13,11 @@ storage:
 broker:
   enabled: true
   audience: vault
-  bindings:
-    tenant-a:
+tenant:
+  workspaces:
+    - workspace: tenant-a
       sa: vault-sa
       role: tenant-a-openshell
-    tenant-b:
+    - workspace: tenant-b
       sa: vault-sa
       role: tenant-b-openshell

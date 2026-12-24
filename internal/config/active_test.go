@@ -9,7 +9,8 @@ func TestActiveHCVRequiresWorkspaceBroker(t *testing.T) {
 	c := enabledPrivateKeyJWTConfig()
 	c.PrivateKeyJWT.Enabled = false
 	c.ActiveHCV = ActiveHCVConfig{Enabled: true, PollInterval: time.Second}
-	c.Broker = Broker{Enabled: true, Audience: "vault", Bindings: map[string]Binding{"ws": {SA: "vault", Role: "reader"}}}
+	c.Broker = Broker{Enabled: true, Audience: "vault"}
+	c.Tenant.Workspaces = []Workspace{{Workspace: "ws", SA: "vault", Role: "reader"}}
 	if c.Broker.RequestTTL != 0 {
 		t.Fatal("broker default request TTL is not strict")
 	}

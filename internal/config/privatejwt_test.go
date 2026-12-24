@@ -9,7 +9,8 @@ import (
 func enabledPrivateKeyJWTConfig() Config {
 	cfg := defaults()
 	cfg.Vault.Address = "https://vault.example.com"
-	cfg.Broker = Broker{Enabled: true, Audience: "vault", Bindings: map[string]Binding{"tenant": {SA: "vault-sa", Role: "reader"}}}
+	cfg.Broker = Broker{Enabled: true, Audience: "vault"}
+	cfg.Tenant.Workspaces = []Workspace{{Workspace: "tenant", SA: "vault-sa", Role: "reader"}}
 	cfg.Gateway = GatewayClientConfig{
 		Target: "https://127.0.0.1:8080", CAFile: "/run/secrets/gateway/ca.crt",
 		ClientCertFile: "/run/secrets/bridge/tls.crt", ClientKeyFile: "/run/secrets/bridge/tls.key",

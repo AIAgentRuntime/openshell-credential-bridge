@@ -1,6 +1,6 @@
 # Documentation
 
-New here? Start with the [one-minute overview](../README.md). These guides use OpenShell Gateway 0.1.11 and Vault KV v2. The main setup uses explicit `broker.bindings`; only the selected workspace Vault role authorizes HCV documents.
+New here? Start with the [one-minute overview](../README.md). These guides use OpenShell Gateway 0.1.11 and Vault KV v2. The main setup uses explicit `tenant.workspaces`; only the selected workspace Vault role authorizes HCV documents.
 
 | Task | Guide |
 | --- | --- |

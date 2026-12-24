@@ -115,7 +115,7 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, field string) {
 	defer os.RemoveAll(dir)
 	socket := filepath.Join(dir, "driver.sock")
 	configPath := filepath.Join(dir, "config.yaml")
-	yaml := fmt.Sprintf("broker:\n  enabled: true\n  audience: vault\n  bindings: {tenant: {sa: fixture, role: tenant-role}}\nvault:\n  address: %s\n  namespace: tenant-a\nserver:\n  socketPath: %s\nstorage:\n  allowManaged: true\n", api.URL, socket)
+	yaml := fmt.Sprintf("broker:\n  enabled: true\n  audience: vault\ntenant:\n  workspaces: [{workspace: tenant, sa: fixture, role: tenant-role}]\nvault:\n  address: %s\n  namespace: tenant-a\nserver:\n  socketPath: %s\nstorage:\n  allowManaged: true\n", api.URL, socket)
 	if err := os.WriteFile(configPath, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -22,6 +22,7 @@ import (
 // Config contains only deployment configuration, never Vault credentials.
 type Config struct {
 	Broker        Broker              `yaml:"broker"`
+	Tenant        Tenant              `yaml:"tenant"`
 	Vault         Vault               `yaml:"vault"`
 	Server        Server              `yaml:"server"`
 	Storage       Storage             `yaml:"storage"`
@@ -162,7 +163,7 @@ func Load(path string) (Config, error) {
 }
 
 // Validate checks a fully populated configuration; defaults are applied by Load.
-func (c Config) Validate() error {
+func (c *Config) Validate() error {
 	if err := c.validateBroker(); err != nil {
 		return err
 	}

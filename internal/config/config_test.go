@@ -18,7 +18,7 @@ func loadText(t *testing.T, text string) (Config, error) {
 	return Load(path)
 }
 
-const minimal = "broker:\n  enabled: true\n  audience: vault\n  bindings: {tenant: {sa: vault-sa, role: tenant-role}}\nvault:\n  address: https://vault.example.com\n"
+const minimal = "broker:\n  enabled: true\n  audience: vault\ntenant:\n  workspaces: [{workspace: tenant, sa: vault-sa, role: tenant-role}]\nvault:\n  address: https://vault.example.com\n"
 
 func TestLoadDefaultsAndOverrides(t *testing.T) {
 	t.Parallel()
@@ -28,7 +28,9 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 	want := defaults()
 	want.Vault.Address = "https://vault.example.com"
-	want.Broker = Broker{Enabled: true, Audience: "vault", Bindings: map[string]Binding{"tenant": {SA: "vault-sa", Role: "tenant-role"}}}
+	want.Broker = Broker{Enabled: true, Audience: "vault"}
+	want.Tenant.Workspaces = []Workspace{{Workspace: "tenant", SA: "vault-sa", Role: "tenant-role"}}
+	want.Broker.Bindings = map[string]Binding{"tenant": {SA: "vault-sa", Role: "tenant-role"}}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("defaults mismatch: got %#v, want %#v", cfg, want)
 	}
@@ -133,7 +135,8 @@ func TestValidateRejectsUnsafeParameters(t *testing.T) {
 	t.Parallel()
 	base := defaults()
 	base.Vault.Address = "https://vault.example.com"
-	base.Broker = Broker{Enabled: true, Audience: "vault", Bindings: map[string]Binding{"tenant": {SA: "vault-sa", Role: "reader"}}}
+	base.Broker = Broker{Enabled: true, Audience: "vault"}
+	base.Tenant.Workspaces = []Workspace{{Workspace: "tenant", SA: "vault-sa", Role: "reader"}}
 	base.Vault.Auth.Role = "tenant"
 	cases := []struct {
 		name   string

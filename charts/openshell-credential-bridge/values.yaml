@@ -137,9 +137,15 @@ broker:
   audience: vault
   requestTTL: 0s
   staleIfError: 0s
-  # Explicit workspace namespace -> service account and Vault role.
+
+# The only user-facing workspace -> SA -> Vault role identity source.
+# No mappings, admin API or registration tokens are supported.
+tenant:
+  workspaces: []
+  # - workspace: team-a
+  #   sa: vault-app
+  #   role: team-a-reader
   # Vault ACLs authorize whole KV documents, including sibling fields.
-  bindings: {}
 
 render:
   # -- Render the Gateway Pod patch. Used only by post-renderer/inject-sidecar.sh

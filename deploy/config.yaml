@@ -23,8 +23,9 @@ broker:
   audience: vault
   requestTTL: 0s
   staleIfError: 0s
-  bindings:
-    tenant-a: {sa: vault-sa, role: tenant-a-reader}
+tenant:
+  workspaces:
+    - workspace: tenant-a: {sa: vault-sa, role: tenant-a-reader}
 storage:
   backend: sqlite
   allowManaged: true # Managed bootstrap credentials may coexist with privatejwt.

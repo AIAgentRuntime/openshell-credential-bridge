@@ -2,11 +2,12 @@
 broker:
   enabled: true
   audience: vault
-  bindings:
-    team-a:
+tenant:
+  workspaces:
+    - workspace: team-a
       sa: vault-sa
       role: team-a-reader
-    team-b:
+    - workspace: team-b
       sa: vault-sa
       role: team-b-reader
 vault:

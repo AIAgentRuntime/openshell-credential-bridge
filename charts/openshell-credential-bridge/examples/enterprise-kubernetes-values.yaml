@@ -18,10 +18,11 @@ storage:
 broker:
   enabled: true
   audience: vault
-  bindings:
-    t-00000-os-rt:
+tenant:
+  workspaces:
+    - workspace: t-00000-os-rt
       sa: vault-sa
       role: t-00000-rt-reader
-    t-00000-os-rt2:
+    - workspace: t-00000-os-rt2
       sa: vault-sa
       role: t-00000-rt2-reader

@@ -29,8 +29,9 @@ Enable the broker and give it one identity per workspace. This is the identity s
 broker:
   enabled: true
   audience: vault
-  bindings:
-    t-00000-os-1-rt:
+tenant:
+  workspaces:
+    - workspace: t-00000-os-1-rt
       sa: vault-sa
       role: runtime-one-reader
 ```

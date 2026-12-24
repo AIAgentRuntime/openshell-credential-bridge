@@ -1,5 +1,5 @@
 # Manual RBAC for ONE broker target namespace. The chart never creates RBAC;
-# apply this per namespace listed in broker.bindings, with the names replaced.
+# apply this per namespace listed in tenant.workspaces, with the names replaced.
 #
 # The Bridge sidecar runs in the Gateway Pod and uses the Gateway Pod's
 # projected identity (credential-bridge-gateway-api volume) to mint

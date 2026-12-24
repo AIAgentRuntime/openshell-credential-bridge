@@ -56,19 +56,36 @@
       },
       "then": {
         "properties": {
-          "broker": {
-            "properties": {
-              "bindings": {
-                "minProperties": 1,
-                "maxProperties": 256
-              }
-            }
-          },
           "vault": {
             "properties": {
               "address": {
                 "type": "string",
                 "pattern": "^https://[^ @?#]+(:[0-9]+)?(/[^ #?]*)?$|^http://(localhost|127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}|\\[::1\\])(:[0-9]+)?$"
+              }
+            }
+          },
+          "tenant": {
+            "properties": {
+              "workspaces": {
+                "minItems": 1,
+                "maxItems": 256
+              }
+            },
+            "required": [
+              "workspaces"
+            ]
+          }
+        },
+        "required": [
+          "tenant"
+        ]
+      },
+      "else": {
+        "properties": {
+          "tenant": {
+            "properties": {
+              "workspaces": {
+                "maxItems": 0
               }
             }
           }
@@ -161,31 +178,54 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "requestTTL": { "type": "string" },
-        "staleIfError": { "type": "string" },
-        "enabled": { "type": "boolean" },
-        "audience": { "type": "string", "minLength": 1 },
-        "bindings": {
-          "type": "object",
-          "additionalProperties": false,
-          "patternProperties": {
-            "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["sa", "role"],
-              "properties": {
-                "sa": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 253,
-                  "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$"
-                },
-                "role": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 512,
-                  "pattern": "^\\S(.*\\S)?$"
-                }
+        "requestTTL": {
+          "type": "string"
+        },
+        "staleIfError": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "tenant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspaces": {
+          "type": "array",
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "workspace",
+              "sa",
+              "role"
+            ],
+            "properties": {
+              "sa": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 253,
+                "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$"
+              },
+              "role": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^\\S(.*\\S)?$"
+              },
+              "workspace": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
               }
             }
           }

@@ -20,7 +20,8 @@ driver:
 broker:
   enabled: true
   audience: vault
-  bindings:
-    tenant-a:
+tenant:
+  workspaces:
+    - workspace: tenant-a
       sa: vault-sa
       role: t-00000-os-1-gw

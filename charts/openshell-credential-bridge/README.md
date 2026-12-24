@@ -94,10 +94,10 @@ The Gateway needs permission to request a temporary token for the selected works
 The following commands read one explicitly selected workspace from your file and generate a [Role and RoleBinding](examples/broker-rbac.yaml) for review. Choose its exact map key.
 
 ```bash
-export WS=tenant-a # Replace with the exact broker.bindings key.
+export WS=tenant-a # Replace with the exact tenant.workspaces workspace.
 export NS
 export GW_SA="$(kubectl -n "$NS" get "$KIND" "$WORKLOAD" -o jsonpath='{.spec.template.spec.serviceAccountName}')"
-export SA="$(yq -r '.broker.bindings[strenv(WS)].sa' broker.yaml)"
+export SA="$(yq -r '.tenant.workspaces[] | select(.workspace == strenv(WS)) | .sa' broker.yaml)"
 kubectl -n "$WS" get serviceaccount "$SA"
 kubectl -n "$NS" get serviceaccount "$GW_SA"
 yq '.metadata.namespace = strenv(WS) |
@@ -150,7 +150,7 @@ Look for both Gateway and `credential-bridge` to be ready. A Gateway with no oth
 
 ## Add or remove a workspace
 
-For a new workspace, add an explicit namespace key under `broker.bindings` with its `sa` and `role`. Repeat step 3 for that namespace. For removal, block access in Gateway and Vault first and remove the entry. Review the matching RoleBinding separately.
+For a new workspace, add one `{workspace, sa, role}` entry under `tenant.workspaces`. Repeat step 3 for that namespace. For removal, block access in Gateway and Vault first and remove the entry. Review the matching RoleBinding separately.
 
 Apply the updated values and repeat **step 5**. Use the same file and post-renderer on future Gateway upgrades so the sidecar stays attached. Skip key creation and initialization.
 

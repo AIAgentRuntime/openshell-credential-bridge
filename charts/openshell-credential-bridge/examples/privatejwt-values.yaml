@@ -21,7 +21,8 @@ privateKeyJWT:
 broker:
   enabled: true
   audience: vault
-  bindings:
-    tenant-a:
+tenant:
+  workspaces:
+    - workspace: tenant-a
       sa: vault-sa
       role: credential-bridge
