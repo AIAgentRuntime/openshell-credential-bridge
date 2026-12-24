@@ -54,6 +54,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	next := map[string]*registration{}
 	discard := func() {
 		for _, r := range next {
+			r.resolver.Close()
 			_ = m.ids.Revoke(r.id.ID())
 		}
 	}
@@ -69,7 +70,7 @@ func (m *Manager) Start(ctx context.Context) error {
 			discard()
 			return fmt.Errorf("workspace %s Broker identity initialization failed: %w", ws, err)
 		}
-		r, err := cache.New(id, s.Namespace, cache.Options{TTL: m.config.RequestTTL, MaxEntries: 256})
+		r, err := cache.New(id, s.Namespace, cache.Options{TTL: m.config.RequestTTL})
 		if err != nil {
 			_ = m.ids.Revoke(id.ID())
 			discard()
@@ -78,6 +79,7 @@ func (m *Manager) Start(ctx context.Context) error {
 		next[ws] = &registration{id: id, resolver: r}
 	}
 	for _, r := range m.registrations {
+		r.resolver.Close()
 		_ = m.ids.Revoke(r.id.ID())
 	}
 	m.registrations = next
@@ -139,6 +141,7 @@ func (m *Manager) CloseBroker() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, r := range m.registrations {
+		r.resolver.Close()
 		_ = m.ids.Revoke(r.id.ID())
 	}
 	m.registrations = map[string]*registration{}

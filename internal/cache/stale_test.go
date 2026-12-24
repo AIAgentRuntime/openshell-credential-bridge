@@ -23,6 +23,7 @@ func TestExpiredReadNeverFallsBackAndRecovers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(r.Close)
 			r.now = func() time.Time { return now }
 			refs := []backend.Reference{{Mount: "secret", Path: "team/a", Key: "key"}}
 			if _, err := r.Resolve(t.Context(), refs); err != nil {
@@ -55,6 +56,7 @@ func TestTTLUnchangedRefreshAdvancesOnlySuccessfulFetchTime(t *testing.T) {
 		calls++
 		return map[string]any{"key": value}, nil
 	}), "ws", Options{TTL: time.Second, MaxEntries: 4})
+	t.Cleanup(r.Close)
 	r.now = func() time.Time { return now }
 	refs := []backend.Reference{{Mount: "secret", Path: "team/a", Key: "key"}}
 	for i := range 2 {

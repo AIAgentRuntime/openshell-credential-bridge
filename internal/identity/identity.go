@@ -52,8 +52,8 @@ type Spec struct {
 // Factory builds the underlying Vault client for a Spec. Injected for tests.
 type Factory func(Spec) (*vault.Client, error)
 
-// Identity is one live persona: a deduplicated Vault session plus a bounded
-// read cache. Sessions are shared across Specs that name the same target.
+// Identity is one live persona: a deduplicated Vault session plus an optional
+// TTL read cache. Sessions are shared across Specs that name the same target.
 type Identity struct {
 	spec     Spec
 	client   *vault.Client
@@ -237,6 +237,7 @@ func (m *Manager) Revoke(id string) error {
 		for _, k := range keys {
 			if e, ok := m.live[k]; ok {
 				e.stop()
+				e.resolver.Close()
 				delete(m.live, k)
 			}
 		}

@@ -3,15 +3,20 @@ package tenants
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/identity"
 )
 
-type roleIdentity struct{ started, release chan struct{} }
+type roleIdentity struct {
+	started, release chan struct{}
+	data             map[string]any
+}
 
 func (*roleIdentity) ID() string { return "workspace:team-a" }
 func (i *roleIdentity) Read(_ context.Context, _, path string) (map[string]any, error) {
@@ -21,6 +26,9 @@ func (i *roleIdentity) Read(_ context.Context, _, path string) (map[string]any, 
 	}
 	if path != "granted" {
 		return nil, backend.ErrForbidden
+	}
+	if i.data != nil {
+		return i.data, nil
 	}
 	return map[string]any{"first": "A", "sibling": "B"}, nil
 }
@@ -106,5 +114,32 @@ func TestBrokerInitializationFailsClosed(t *testing.T) {
 		if enabled && (!strings.Contains(err.Error(), "team-a") || !strings.Contains(err.Error(), "fixture denied") || strings.Contains(err.Error(), secret)) {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestBrokerRequestCacheHasNoDefaultEntryLimit(t *testing.T) {
+	data := make(map[string]any)
+	refs := make([]backend.Reference, 600)
+	for i := range refs {
+		key := fmt.Sprintf("key-%d", i)
+		data[key] = "fixture"
+		refs[i] = backend.Reference{Mount: "secret", Path: "granted", Key: key}
+	}
+	m := New(&fakeEnsurer{id: &roleIdentity{data: data}}, identity.Spec{}, config.Broker{
+		Enabled: true, Audience: "vault", RequestTTL: time.Minute,
+		Bindings: map[string]config.Binding{"team-a": {SA: "sa", Role: "role"}},
+	})
+	if err := m.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.CloseBroker)
+	for range 2 {
+		values, err := m.Resolver("team-a").Resolve(t.Context(), refs)
+		if err != nil || len(values) != len(refs) {
+			t.Fatalf("Resolve = %d values, %v", len(values), err)
+		}
+	}
+	if stats := m.Stats(); stats.Miss != 600 || stats.Hit != 600 {
+		t.Fatalf("more than 256 fields did not remain cached: %+v", stats)
 	}
 }
