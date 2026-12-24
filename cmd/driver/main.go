@@ -215,7 +215,7 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 		return r
 	}
 	var gatewayClient *gateway.Client
-	if cfg.PrivateKeyJWT.Enabled || cfg.ActiveHCV.PollInterval > 0 {
+	if cfg.PrivateKeyJWT.Enabled || cfg.Broker.CheckInterval > 0 {
 		gatewayClient, err = gateway.Dial(ctx, gateway.Config{
 			Target: cfg.Gateway.Target, CAFile: cfg.Gateway.CAFile,
 			ClientCertFile: cfg.Gateway.ClientCertFile, ClientKeyFile: cfg.Gateway.ClientKeyFile,
@@ -252,13 +252,13 @@ func serve(parent context.Context, cfg config.Config, logger *slog.Logger) error
 	service := driver.New(store, codec, driver.Options{Logger: logger, AllowManaged: cfg.Storage.AllowManaged, BrokerResolvers: workspaceResolver, MemoryTokens: memoryTokens})
 
 	var activeController *active.Controller
-	if cfg.ActiveHCV.PollInterval > 0 {
+	if cfg.Broker.CheckInterval > 0 {
 		workspaces := make([]string, 0, len(cfg.Broker.Bindings))
 		for workspace := range cfg.Broker.Bindings {
 			workspaces = append(workspaces, workspace)
 		}
 		activeController = &active.Controller{Gateway: gatewayClient, Driver: service, Workspaces: workspaces,
-			Interval: cfg.ActiveHCV.PollInterval, Logger: logger}
+			Interval: cfg.Broker.CheckInterval, Logger: logger}
 	}
 	var privateController *privatejwt.Controller
 	if cfg.PrivateKeyJWT.Enabled {

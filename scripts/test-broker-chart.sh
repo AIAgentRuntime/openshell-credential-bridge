@@ -133,16 +133,16 @@ vault: {address: http://vault.test:8200}
 broker: {enabled: true}
 tenant: {workspaces: [{workspace: team-a, sa: vault-sa, role: reader}]}"
 reject "active without Broker" 'broker' "$V
-activeHCV: {pollInterval: 10s}
+broker: {checkInterval: 10s}
 gatewayClient: {existingSecret: tls}
 gateway: {fsGroup: 65532}"
 reject "PKJWT without Broker" 'broker' "$V
 privateKeyJWT: {enabled: true}
 gatewayClient: {existingSecret: tls}
 gateway: {fsGroup: 65532}"
-helm template ocb "$CHART" -f "$tmp/on.yaml" --set activeHCV.pollInterval=10s --set privateKeyJWT.enabled=true --set privateKeyJWT.gatewayCredentialDriver=credential-bridge --set privateKeyJWT.gatewayCredentialRuntime=true --set gatewayClient.existingSecret=operator-tls --set gateway.fsGroup=65532 >"$tmp/active.yaml"
-yqeq "active cadence enables background refresh" "$tmp/active.yaml" "$CFG | .activeHCV.pollInterval" 10s
-yqeq "active has no redundant enable" "$tmp/active.yaml" "$CFG | .activeHCV.enabled" null
+helm template ocb "$CHART" -f "$tmp/on.yaml" --set broker.checkInterval=10s --set privateKeyJWT.enabled=true --set privateKeyJWT.gatewayCredentialDriver=credential-bridge --set privateKeyJWT.gatewayCredentialRuntime=true --set gatewayClient.existingSecret=operator-tls --set gateway.fsGroup=65532 >"$tmp/active.yaml"
+yqeq "active cadence enables background refresh" "$tmp/active.yaml" "$CFG | .broker.checkInterval" 10s
+yqeq "no separate active configuration" "$tmp/active.yaml" "$CFG | .activeHCV" null
 yqeq "PKJWT coexistence" "$tmp/active.yaml" "$CFG | .privateKeyJWT.enabled" true
 yqeq "exact chart omits prefixes even with active and PKJWT" "$tmp/active.yaml" "$CFG | .vault.allowedPrefixes" null
 yqeq "exact chart omits mappings" "$tmp/active.yaml" "$CFG | .broker.mappings" null
@@ -174,17 +174,20 @@ for bad in providerPollInterval=15s providerPollIntervall=15s; do
 done
 reject "retired stale window" staleIfError "$V
 broker: {staleIfError: 1s}"
-reject "retired active enable" enabled "$V
+reject "retired active config" activeHCV "$V
 activeHCV: {enabled: true}"
-reject "negative active cadence" pollInterval "$V
-activeHCV: {pollInterval: -1s}"
+reject "retired active cadence block" activeHCV "$V
+activeHCV: {pollInterval: 10s}"
+reject "negative check cadence" checkInterval "$V
+broker: {checkInterval: -1s}"
 for cadence in 0.5s 24h1s bad; do
-  reject "invalid active cadence $cadence" pollInterval "$(<"$tmp/on.yaml")
+  reject "invalid check cadence $cadence" checkInterval "$(<"$tmp/on.yaml")
 gatewayClient: {existingSecret: operator-tls}
 gateway: {fsGroup: 65532}
-activeHCV: {pollInterval: $cadence}"
+broker: {enabled: true, checkInterval: $cadence}"
 done
-helm template ocb "$CHART" -f "$tmp/on.yaml" --set activeHCV.pollInterval=0s >"$tmp/active-off.yaml"
+helm template ocb "$CHART" -f "$tmp/on.yaml" --set broker.checkInterval=0s --set broker.requestTTL=1m >"$tmp/active-off.yaml"
+yqeq "request TTL alone works without Gateway client" "$tmp/active-off.yaml" "$CFG | .broker.requestTTL" 1m
 yqeq "zero cadence needs no Gateway client" "$tmp/active-off.yaml" "$CFG | .gateway" null
 yqeq "zero cadence renders no active controller" "$tmp/active-off.yaml" "$CFG | .activeHCV" null
 reject "unknown top-level value" typoTopLevel "$V

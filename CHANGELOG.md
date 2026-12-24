@@ -23,7 +23,7 @@ not an announcement of a published release.
 
 ### Fixed
 
-- Refresh configuration is reduced to ordinary `broker.requestTTL`, optional `activeHCV.pollInterval` (`0s` disables), and native PKJWT `refresh_before` (default `60s`). Expired HCV read failures never serve stale values. Warm PKJWT tokens skip signing-key reads; deadline-driven exchange and publication retries no longer wait for provider discovery. Retired stale/enable/source/provider polling settings are rejected.
+- Refresh configuration is reduced to ordinary `broker.requestTTL`, optional `broker.checkInterval` (`0s` disables), and native PKJWT `refresh_before` (default `60s`). Expired HCV read failures never serve stale values. Warm PKJWT tokens skip signing-key reads; deadline-driven exchange and publication retries no longer wait for provider discovery. Retired stale/enable/source/provider polling settings are rejected.
 - Bridge no longer blocks Unix-socket startup on a live Gateway control-plane connection. After valid local config and TLS files load, the credential-driver UDS and probes become ready while Gateway dial/discovery retries in the background with bounded backoff.
 - private_key_jwt control-plane ListProviders failures record the existing `error` metric outcome and keep detailed gRPC categories in sanitized logs, so Unavailable and authorization failures still increment the reconcile error counter.
 

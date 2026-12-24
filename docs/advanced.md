@@ -21,7 +21,7 @@ All HCV deployments use explicit workspace Broker bindings and Vault role ACLs.
 Start with `workspace-policy-values.yaml` or `broker-values.yaml`. Use
 `privatejwt-values.yaml` for Broker-backed token exchange and adapt only the
 database settings from `postgres-values.yaml` when needed. The default
-`activeHCV.pollInterval: 0s` works without the companion inventory extension;
+`broker.checkInterval: 0s` works without the companion inventory extension;
 opt-in active refresh requires that local OpenShell interface.
 
 ## Storage choices

@@ -52,12 +52,6 @@ gatewayClient:
   # -- Per-RPC timeout and initial connection timeout.
   timeout: 5s
 
-activeHCV:
-  # -- 0s disables background HCV refresh. Positive cadence (1s–24h) requires
-  # -- the matching Gateway inventory API and operator mTLS. Independent of
-  # -- requestTTL: unchanged values do not publish another generation.
-  pollInterval: 0s
-
 privateKeyJWT:
   # -- Enable Gateway-discovered private_key_jwt refresh. Parameters come from
   # -- ProviderProfile annotations, not a deployment profile whitelist.
@@ -136,6 +130,10 @@ broker:
   # -- Ordinary HCV value cache (0s disables, max 24h). Expired reads go to
   # -- Vault; failures never return an expired value. Hits do not extend TTL.
   requestTTL: 0s
+  # -- 0s disables background checks. Positive cadence (1s–24h) reads fresh,
+  # -- publishing only changes after the initial reconciliation. Requires the
+  # -- matching Gateway inventory API and operator mTLS; independent of requestTTL.
+  checkInterval: 0s
 
 # The only user-facing workspace -> SA -> Vault role identity source.
 # No mappings, admin API or registration tokens are supported.

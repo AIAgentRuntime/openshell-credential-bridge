@@ -14,6 +14,7 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/privatejwt"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
@@ -41,14 +42,18 @@ type Controller struct {
 	Interval   time.Duration
 	Logger     *slog.Logger
 	// Only successful publications seed this baseline, never ordinary cache reads.
-	published map[string][32]byte
-	pending   map[string]pendingPublication
+	published   map[string][32]byte
+	pending     map[string]pendingPublication
+	unsupported bool // An unimplemented inventory API requires a Gateway upgrade and restart.
 }
 
 func (c *Controller) Run(ctx context.Context) {
 	c.published = make(map[string][32]byte)
 	c.pending = make(map[string]pendingPublication)
 	c.Reconcile(ctx)
+	if c.unsupported {
+		return
+	}
 	tick := time.NewTicker(c.Interval)
 	defer tick.Stop()
 	for {
@@ -57,6 +62,9 @@ func (c *Controller) Run(ctx context.Context) {
 			return
 		case <-tick.C:
 			c.Reconcile(ctx)
+			if c.unsupported {
+				return
+			}
 		}
 	}
 }
@@ -64,6 +72,9 @@ func (c *Controller) Run(ctx context.Context) {
 // Reconcile never removes state based on absence from a cursor page. Each
 // candidate is independently validated and a conflict waits for the next list.
 func (c *Controller) Reconcile(ctx context.Context) {
+	if c.unsupported {
+		return
+	}
 	if c.published == nil {
 		c.published = make(map[string][32]byte)
 		c.pending = make(map[string]pendingPublication)
@@ -77,6 +88,11 @@ func (c *Controller) Reconcile(ctx context.Context) {
 		for {
 			result, err := c.Gateway.ListActiveBindings(ctx, workspace, driver.Name, page)
 			if err != nil {
+				if status.Code(err) == codes.Unimplemented {
+					c.unsupported = true
+					c.Logger.Warn("HCV background checks stopped: Gateway inventory API is unimplemented; upgrade Gateway and restart Bridge, or set broker.checkInterval=0s for request-only reads", "workspace", workspace, "code", codes.Unimplemented.String())
+					return
+				}
 				c.Logger.Warn("active inventory unavailable", "workspace", workspace)
 				break
 			}

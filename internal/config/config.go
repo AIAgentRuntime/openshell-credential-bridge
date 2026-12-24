@@ -26,14 +26,8 @@ type Config struct {
 	Vault         Vault               `yaml:"vault"`
 	Server        Server              `yaml:"server"`
 	Storage       Storage             `yaml:"storage"`
-	ActiveHCV     ActiveHCVConfig     `yaml:"activeHCV"`
 	Gateway       GatewayClientConfig `yaml:"gateway"`
 	PrivateKeyJWT PrivateKeyJWTConfig `yaml:"privateKeyJWT"`
-}
-
-// ActiveHCVConfig opts in to automatic committed-binding discovery.
-type ActiveHCVConfig struct {
-	PollInterval time.Duration `yaml:"pollInterval"`
 }
 
 // GatewayClientConfig describes the one-to-one local Gateway control-plane
@@ -216,15 +210,7 @@ func (c *Config) Validate() error {
 }
 
 func (c Config) validatePrivateKeyJWTBoundary() error {
-	if c.ActiveHCV.PollInterval < 0 || c.ActiveHCV.PollInterval > 24*time.Hour || (c.ActiveHCV.PollInterval > 0 && c.ActiveHCV.PollInterval < time.Second) {
-		return errors.New("activeHCV.pollInterval must be 0 (off) or between 1s and 24h")
-	}
-	if c.ActiveHCV.PollInterval > 0 {
-		if !c.Broker.Enabled {
-			return errors.New("activeHCV requires a workspace Vault broker")
-		}
-	}
-	if !c.PrivateKeyJWT.Enabled && c.ActiveHCV.PollInterval == 0 {
+	if !c.PrivateKeyJWT.Enabled && c.Broker.CheckInterval == 0 {
 		return nil
 	}
 	if c.PrivateKeyJWT.Enabled && !c.Broker.Enabled {

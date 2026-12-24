@@ -24,7 +24,7 @@ owners/handles, no-Broker denial, synthetic-output exclusion/coexistence and exp
 For live acceptance, create a new disposable kind cluster with a TLS Vault,
 real TokenRequest/TokenReview, separate namespace/SA-bound roles, and explicit
 KV data-path grants. Use only the immutable candidate commit, its exact chart,
-and a Gateway with the companion inventory interface when activeHCV is enabled.
+and a Gateway with the companion inventory interface when broker.checkInterval is positive.
 Do not post-render authentication keys away. Confirm that emitted configuration
 contains explicit Broker bindings and no removed HCV authorization keys.
 

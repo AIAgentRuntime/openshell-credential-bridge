@@ -1,10 +1,12 @@
 package active
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -14,9 +16,13 @@ import (
 	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/privatejwt"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type fakeGateway struct {
+	listErr     error
+	lists       int
 	profile     *pb.ProviderProfile
 	partial     bool
 	binding     *pb.ActiveCredentialBinding
@@ -26,6 +32,10 @@ type fakeGateway struct {
 }
 
 func (f *fakeGateway) ListActiveBindings(_ context.Context, _ string, _ string, page string) (*pb.ListActiveCredentialBindingsResponse, error) {
+	f.lists++
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	if f.binding == nil {
 		return &pb.ListActiveCredentialBindingsResponse{}, nil
 	}
@@ -243,5 +253,30 @@ func TestScheduledRefreshUnchangedChangeRetryAndDeny(t *testing.T) {
 				t.Fatal("accepted changed value republished")
 			}
 		})
+	})
+}
+
+func TestUnimplementedInventoryStopsChecksWithExplicitDiagnostic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		g := &fakeGateway{listErr: status.Error(codes.Unimplemented, "upstream secret must not be logged")}
+		d := &fakeDriver{value: "must-not-read"}
+		c := &Controller{Gateway: g, Driver: d, Workspaces: []string{"ws", "other"}, Interval: time.Second, Logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { c.Run(ctx); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("unsupported API kept polling")
+		}
+		c.Reconcile(t.Context())
+		if g.lists != 1 || d.reads != 0 || g.writes != 0 {
+			t.Fatal("unsupported inventory retried or attempted alternate reads")
+		}
+		if strings.Count(logs.String(), "Gateway inventory API is unimplemented") != 1 || !strings.Contains(logs.String(), "broker.checkInterval=0s") || strings.Contains(logs.String(), "upstream secret") {
+			t.Fatal("missing or unsafe capability diagnostic", logs.String())
+		}
 	})
 }

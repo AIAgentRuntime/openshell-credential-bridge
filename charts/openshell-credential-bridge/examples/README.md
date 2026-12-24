@@ -11,4 +11,4 @@ ACLs grant entire KV documents including sibling fields.
 exchange; [privatejwt-profile.yaml](privatejwt-profile.yaml) contains only public
 profile metadata and locators. The Postgres example changes storage independently.
 Do not combine unrelated example files. The [Helm guide](../README.md) describes
-installation and the opt-in activeHCV companion dependency.
+installation and the opt-in background-check companion dependency.

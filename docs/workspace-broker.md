@@ -219,7 +219,8 @@ revision metadata and explicitly report Supervisor application as unobserved.
 
 Both Helm values and hand-written Bridge configuration use only
 `tenant.workspaces`, a list of `{workspace, sa, role}` entries. `broker` controls
-enablement, audience and request TTL; it contains no user mapping.
+enablement, audience, request TTL and optional background check interval; it
+contains no user mapping.
 Loading/validation derives an internal workspace binding map from the list. This
 map is not a second serialized configuration source. Duplicate workspaces and
 invalid namespace/service-account/role entries fail closed. `broker.bindings`

@@ -1,6 +1,6 @@
 {{/* Zero disables active HCV; all positive cadences require the matching Gateway. */}}
-{{- define "bridge.activeHCV" -}}
-{{- if not (regexMatch "^(0+([.]0+)?(h|m|s))+$" .Values.activeHCV.pollInterval) -}}true{{- else -}}false{{- end -}}
+{{- define "bridge.backgroundChecks" -}}
+{{- if not (regexMatch "^(0+([.]0+)?(h|m|s))+$" .Values.broker.checkInterval) -}}true{{- else -}}false{{- end -}}
 {{- end -}}
 
 {{- define "bridge.name" -}}
@@ -66,9 +66,9 @@ never renders), so its name carries the change.
 {{- define "bridge.config" -}}
 {{- $storageBackend := include "bridge.storageBackend" . -}}
 {{- $broker := .Values.broker -}}
-{{- $activeHCV := eq (include "bridge.activeHCV" .) "true" -}}
-{{- $cadence := .Values.activeHCV.pollInterval -}}
-{{- if not (regexMatch "^([0-9]+([.][0-9]+)?(h|m|s))+$" $cadence) }}{{ fail "activeHCV.pollInterval must be 0s or a positive duration between 1s and 24h" }}{{ end }}
+{{- $activeHCV := eq (include "bridge.backgroundChecks" .) "true" -}}
+{{- $cadence := .Values.broker.checkInterval -}}
+{{- if not (regexMatch "^([0-9]+([.][0-9]+)?(h|m|s))+$" $cadence) }}{{ fail "broker.checkInterval must be 0s or a positive duration between 1s and 24h" }}{{ end }}
 {{- $seconds := 0.0 -}}
 {{- range $part := regexFindAll "[0-9]+([.][0-9]+)?[hms]" $cadence -1 -}}
 {{- $unit := regexFind "[hms]$" $part -}}
@@ -76,12 +76,12 @@ never renders), so its name carries the change.
 {{- if eq $unit "h" }}{{ $scale = 3600 }}{{ else if eq $unit "m" }}{{ $scale = 60 }}{{ end -}}
 {{- $seconds = addf $seconds (mulf ($part | trimSuffix $unit | float64) $scale) -}}
 {{- end -}}
-{{- if or (gt $seconds 86400.0) (and $activeHCV (lt $seconds 1.0)) }}{{ fail "activeHCV.pollInterval must be 0s or between 1s and 24h" }}{{ end }}
-{{- if hasKey .Values.activeHCV "enabled" }}{{ fail "activeHCV.enabled is removed; use pollInterval (0s disables)" }}{{ end }}
+{{- if or (gt $seconds 86400.0) (and $activeHCV (lt $seconds 1.0)) }}{{ fail "broker.checkInterval must be 0s or between 1s and 24h" }}{{ end }}
+{{- if hasKey .Values "activeHCV" }}{{ fail "activeHCV is removed; use broker.checkInterval (0s disables)" }}{{ end }}
 {{- if hasKey $broker "staleIfError" }}{{ fail "broker.staleIfError is removed; expired reads fail closed" }}{{ end }}
 {{- if hasKey .Values.privateKeyJWT "providerPollInterval" }}{{ fail "privateKeyJWT.providerPollInterval is removed; scheduling is internal" }}{{ end }}
 {{- if and (or $activeHCV .Values.privateKeyJWT.enabled) (not $broker.enabled) }}
-{{- fail "activeHCV and privateKeyJWT require broker.enabled" }}
+{{- fail "broker.checkInterval and privateKeyJWT require broker.enabled" }}
 {{- end }}
 {{- if hasKey $broker "bindings" }}{{ fail "broker.bindings is removed; use tenant.workspaces" }}{{ end }}
 {{- $workspaces := .Values.tenant.workspaces }}
@@ -130,6 +130,7 @@ broker:
   enabled: true
   audience: {{ $broker.audience | quote }}
   requestTTL: {{ $broker.requestTTL | quote }}
+  checkInterval: {{ $broker.checkInterval | quote }}
 tenant:
   workspaces:
     {{- toYaml $workspaces | nindent 4 }}
@@ -140,7 +141,7 @@ server:
   metricsAddress: {{ .Values.driver.metricsAddress | quote }}
 {{- if or .Values.privateKeyJWT.enabled $activeHCV }}
 {{- if not .Values.gatewayClient.existingSecret }}
-{{- fail "gatewayClient.existingSecret is required for activeHCV or privateKeyJWT" }}
+{{- fail "gatewayClient.existingSecret is required for broker.checkInterval or privateKeyJWT" }}
 {{- end }}
 {{- if not .Values.gateway.fsGroup }}
 {{- fail "gateway.fsGroup is required with gatewayClient.existingSecret" }}
@@ -156,10 +157,6 @@ gateway:
   clientKeyFile: {{ printf "%s/tls.key" $gatewayMount | quote }}
   serverName: {{ .Values.gatewayClient.serverName | quote }}
   timeout: {{ .Values.gatewayClient.timeout | quote }}
-{{- if $activeHCV }}
-activeHCV:
-  pollInterval: {{ .Values.activeHCV.pollInterval | quote }}
-{{- end }}
 {{- if .Values.privateKeyJWT.enabled }}
 privateKeyJWT:
   enabled: true

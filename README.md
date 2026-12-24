@@ -52,13 +52,14 @@ The [architecture guide](docs/design.md) explains these boundaries. See the [doc
 
 ### Active HCV binding refresh (local protocol extension)
 
-Three settings control refresh:
+Ordinary HCV refresh uses two global settings together under `broker`; PKJWT
+uses its existing per-profile lead:
 
 - `broker.requestTTL` (default `0s`, max 24h): ordinary HCV request caching.
   Zero always reads Vault. A hit lasts only until fetch time + TTL. At expiry,
   Bridge reads Vault; unchanged data advances the successful fetch time, changed
   data replaces the value. Any failed expired read returns an error, never stale data.
-- `activeHCV.pollInterval` (default `0s`): zero disables background HCV refresh;
+- `broker.checkInterval` (default `0s`): zero disables background HCV refresh;
   a positive cadence (1s–24h) enables fresh discovery and reads for committed
   handles in configured workspaces, independently of request TTL.
 - ProviderProfile `credentials[].refresh.refresh_before` (default `60s`): PKJWT
@@ -66,11 +67,15 @@ Three settings control refresh:
   read the signing key. When due, Bridge fetches the key fresh and exchanges a
   new token, then publishes generation metadata through the matching Gateway.
 
-Existing Gateways remain compatible with `activeHCV.pollInterval: 0s` (the chart
+Existing Gateways remain compatible with `broker.checkInterval: 0s` (the chart
 default); no inventory RPC is called in that mode. Positive cadence requires
 `broker.enabled: true`, explicit `tenant.workspaces`, operator mTLS, and the
 companion OpenShell inventory extension, which is still local and is not claimed
-to be supported by upstream Gateway releases.
+to be supported by upstream Gateway releases. Request TTL alone needs neither a
+Gateway client nor that inventory API. If a configured Gateway reports
+`Unimplemented`, Bridge logs a clear diagnostic and stops background checks;
+upgrade Gateway and restart Bridge to resume. It does not switch discovery or
+authorization paths.
 
 The matching Gateway must implement `ListActiveCredentialBindings`. This
 operator-mTLS-only metadata API requires a named workspace and driver, returns
@@ -109,9 +114,9 @@ caches; each retains the same strict owner/role and Gateway CAS checks. With a
 positive request TTL, a cache hit can still return a previously allowed value
 until that fixed deadline if this replica has not observed a hard denial.
 
-The former `broker.staleIfError`, `activeHCV.enabled`,
+The former `broker.staleIfError`, `activeHCV`,
 `privateKeyJWT.providerPollInterval`, and profile `source_poll_interval` are removed
-and rejected. Replace the active enable flag with a positive `pollInterval` or
+and rejected. Replace the old active block with a positive `broker.checkInterval` or
 `0s` to disable it. Gateway acceptance still does not prove sandbox application;
 already-installed values are not stripped by Bridge when a future read fails.
 
