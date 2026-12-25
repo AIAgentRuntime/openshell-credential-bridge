@@ -2,7 +2,14 @@
 
 This guide is for the platform administrator. It adds OpenShell Credential Bridge (OCB) to a Helm-managed Gateway as a sidecar, a second container in the same Pod. You maintain **one file, `broker.yaml`**. Helm builds the internal configuration.
 
-Already using the [lab on 190](../../docs/policy-lab.md)? Run its check script. Skip this installation. Application users can go directly to the [provider guide](../../docs/workspace-broker.md).
+**Every `hcv:` read requires the workspace Broker**, including a private-key JWT signing-key read.
+The chart defaults to `broker.enabled: false`, which disables HCV. Start with
+the [Broker values](examples/workspace-policy-values.yaml). For a previous deployment,
+follow the [migration guide](../../README.md#migrate-to-broker-only-hcv) and build
+a clean values file. Preserve your existing storage settings and encryption key.
+For an initialized store, use the existing-release upgrade command in step 4 before upgrading the Gateway.
+
+Application users can go directly to the [Provider guide](../../docs/workspace-broker.md).
 
 ## Before you start
 
@@ -65,10 +72,35 @@ Open `broker.yaml` and replace the sample values.
 | `driver.image.repository` and `tag` | Your published Bridge image, split before the tag |
 | `gateway.workloadName` and `containerName` | The workload and Gateway container from step 1 |
 | `vault.address` | Base URL including any proxy path. Omit the final `/v1` |
+| `broker.enabled` | Set to `true` for HCV. Provide 1–256 unique entries in `tenant.workspaces` |
 | `broker.audience` | The audience accepted by your Vault login role |
-| `workspace` | Exact OpenShell workspace and target Kubernetes namespace |
-| `sa` | The service account in that target namespace |
-| `role` | Vault Kubernetes login role for that account |
+| `tenant.workspaces[].workspace` | Exact OpenShell workspace and target Kubernetes namespace |
+| `tenant.workspaces[].sa` | The service account in that target namespace |
+| `tenant.workspaces[].role` | Vault Kubernetes login role for that account |
+
+Vault ACLs grant access to whole KV documents. Separate fields with different
+access requirements into different documents. The Gateway Pod uses its own
+projected token to request a workspace token. Only the workspace token is used
+for Vault login.
+
+### Choose refresh settings
+
+Keep both settings at `0s` for an initial request-only deployment.
+
+- Set `broker.requestTTL` to a positive duration up to `24h` to reuse cached
+  fields. Subsecond durations such as `500ms` are valid. A hit never extends
+  the deadline. Once expired, the field requires a successful Vault read.
+- Set `broker.checkInterval` to `1s`–`24h` for background checks on one local
+  Gateway/Bridge pair. Configure `gatewayClient.existingSecret`, server trust,
+  the Gateway certificate name and `gateway.fsGroup: 65532`. Use the
+  [refresh values](examples/hcv-refresh-values.yaml) with the
+  [Profile](examples/hcv-refresh-profile.yaml). Set `stable_placeholder: true`
+  before launching the sandbox process.
+- For [private-key JWT](examples/privatejwt-values.yaml), also configure
+  Gateway client mTLS and enable the external driver and CredentialRuntime.
+  The Profile's `refresh_before` controls token renewal independently.
+
+See [refresh and delivery](../../docs/refresh.md) for retry and revocation limits.
 
 If required, add `vault.namespace` for Vault Enterprise or `vault.auth.mount` for a custom Kubernetes login mount. The default mount is `kubernetes`. For a private CA, uncomment the two TLS lines and run the following with the CA certificate supplied by your Vault team.
 
@@ -91,14 +123,15 @@ Expect `broker.enabled: true`, your workspace binding and your image. This check
 
 The Gateway needs permission to request a temporary token for the selected workspace account. The chart leaves that permission to the cluster administrator.
 
-The following commands read one explicitly selected workspace from your file and generate a [Role and RoleBinding](examples/broker-rbac.yaml) for review. Choose its exact map key.
+The following commands read one explicitly selected workspace from your file and generate a [Role and RoleBinding](examples/broker-rbac.yaml) for review. Use the exact workspace name from the list. Repeat for each workspace.
 
 ```bash
-export WS=tenant-a # Replace with the exact tenant.workspaces workspace.
+export WS=t-00000-os-1-rt # Replace with the exact tenant.workspaces workspace.
 export NS
 export GW_SA="$(kubectl -n "$NS" get "$KIND" "$WORKLOAD" -o jsonpath='{.spec.template.spec.serviceAccountName}')"
-export SA="$(yq -r '.tenant.workspaces[] | select(.workspace == strenv(WS)) | .sa' broker.yaml)"
-kubectl -n "$WS" get serviceaccount "$SA"
+SA="$(yq -e -r '.tenant.workspaces[] | select(.workspace == strenv(WS)) | .sa' broker.yaml)"
+export SA
+kubectl -n "$WS" get serviceaccount "${SA:?No matching workspace in broker.yaml}"
 kubectl -n "$NS" get serviceaccount "$GW_SA"
 yq '.metadata.namespace = strenv(WS) |
     (select(.kind == "Role") | .rules[0].resourceNames[0]) = strenv(SA) |
@@ -118,7 +151,7 @@ kubectl auth can-i create "serviceaccounts/$SA" --subresource=token \
 
 Expect `yes`. The check requires impersonation permission. Ask a cluster administrator to run it if your own account lacks that permission.
 
-## 4. Initialize the Bridge once
+## 4. Install or upgrade the Bridge release
 
 For a **new** Bridge only, create its encryption key and initialize its empty store. If the Secret, release or storage already exists, stop and check ownership before proceeding. Keep a protected backup of the key with the matching database. Changing the key makes old references unusable.
 
@@ -126,10 +159,15 @@ For a **new** Bridge only, create its encryption key and initialize its empty st
 openssl rand 32 | kubectl -n "$NS" create secret generic bridge-kek --from-file=kek=/dev/stdin
 helm install bridge "$CHART" -n "$NS" -f broker.yaml \
   --set storage.initialize=true --wait --wait-for-jobs --timeout 5m
-helm upgrade bridge "$CHART" -n "$NS" -f broker.yaml --wait
 ```
 
-Run each command only after the previous one succeeds. The second Helm command removes the one-time Job. The Bridge itself starts with the Gateway in step 5. The persistent volume holds reference records. Temporary login tokens and Vault values stay in memory.
+For both new and existing Bridge releases, apply the clean values to the Bridge ConfigMap before rolling out the Gateway. On a new install this also removes the one-time Job. On an existing install use the original storage and KEK with initialization disabled.
+
+```bash
+helm upgrade bridge "$CHART" -n "$NS" -f broker.yaml --set storage.initialize=false --wait
+```
+
+The Bridge itself starts with the Gateway in step 5. The persistent volume holds reference records. Temporary login tokens and Vault values stay in memory.
 
 ## 5. Attach the Bridge to the Gateway
 

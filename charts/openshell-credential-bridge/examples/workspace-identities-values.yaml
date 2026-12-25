@@ -1,7 +1,8 @@
 # Broker-only HCV example. Replace every workspace, SA and role explicitly.
 vault:
   address: https://vault.example.com:8200
-  auth: {}
+  auth:
+    mount: kubernetes
 storage:
   backend: postgres
   postgres:

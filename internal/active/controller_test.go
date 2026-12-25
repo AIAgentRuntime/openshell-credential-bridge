@@ -15,6 +15,7 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/gateway"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tokenregistry"
 	"google.golang.org/grpc/codes"
@@ -34,6 +35,7 @@ type fakeGateway struct {
 	updateErr     error
 	acceptOnError bool
 	hook          func()
+	afterGet      func()
 	incomplete    bool
 	getErr        error
 }
@@ -57,7 +59,11 @@ func (g *fakeGateway) GetProvider(_ context.Context, ws, name string) (*model.Pr
 	if g.provider == nil {
 		return nil, status.Error(codes.NotFound, "gone")
 	}
-	return proto.Clone(g.provider).(*model.Provider), nil
+	p := proto.Clone(g.provider).(*model.Provider)
+	if g.afterGet != nil {
+		g.afterGet()
+	}
+	return p, nil
 }
 func (g *fakeGateway) GetProviderProfileAtScope(_ context.Context, ws, id string) (*pb.ProviderProfile, error) {
 	return proto.Clone(g.profile).(*pb.ProviderProfile), nil
@@ -115,6 +121,11 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newFixtureWithStore(t, time.Hour, nil)
+}
+
+func newFixtureWithStore(t *testing.T, ttl time.Duration, hooks *hookedStore) *fixture {
+	t.Helper()
 	g := &fakeGateway{provider: &model.Provider{Metadata: &model.ObjectMeta{Id: "uid", Name: "provider", Workspace: "team-a", ResourceVersion: 1}, Type: "profile", Credentials: map[string]string{"TOKEN": "REDACTED"}}, profile: &pb.ProviderProfile{Id: "profile", Credentials: []*pb.ProviderProfileCredential{{Name: "token", EnvVars: []string{"TOKEN"}, StablePlaceholder: true}}}}
 	c := &Controller{Gateway: g, Workspaces: []string{"team-a"}, Interval: time.Second}
 	codec, err := crypto.New(make([]byte, 32), "test")
@@ -131,12 +142,17 @@ func newFixture(t *testing.T) *fixture {
 		}
 	})
 	r := &vaultReader{value: "A"}
-	resolver, err := cache.New(r, "", cache.Options{TTL: time.Hour, MaxEntries: 16})
+	resolver, err := cache.New(r, "", cache.Options{TTL: ttl, MaxEntries: 16})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(resolver.Close)
-	d := driver.New(db, codec, driver.Options{AllowManaged: true, HCVObserver: c, BrokerResolvers: func(ws string) driver.Resolver {
+	var store storage.ObjectStore = db
+	if hooks != nil {
+		hooks.ObjectStore = db
+		store = hooks
+	}
+	d := driver.New(store, codec, driver.Options{AllowManaged: true, HCVObserver: c, BrokerResolvers: func(ws string) driver.Resolver {
 		if ws == "team-a" {
 			return resolver
 		}
@@ -367,7 +383,7 @@ func TestStoreDeleteAndProviderRebindInvalidate(t *testing.T) {
 	if err != nil || len(f.c.hints) != 0 {
 		t.Fatal("Delete did not invalidate", err)
 	}
-	f.c.ObserveHCV([]driver.HCVObservation{old})
+	f.c.ObserveHCV([]driver.ResolvedHCV{{HCVObservation: old}})
 	f.g.provider.Metadata.Id = "new-uid"
 	f.c.Reconcile(t.Context())
 	if len(f.c.hints) != 0 {
@@ -520,5 +536,112 @@ func TestPartiallyReadBatchNeverRegisters(t *testing.T) {
 	_, err = f.d.ResolveCredentials(t.Context(), &credentials.ResolveCredentialsRequest{Credentials: []*credentials.ResolveCredentialRequest{good, bad}})
 	if err == nil || f.r.reads == 0 || len(f.c.hints) != 0 {
 		t.Fatal("partial Vault result registered", err)
+	}
+}
+
+func TestUnrelatedUpdateDuringResolveAndFreshRead(t *testing.T) {
+	f := newFixture(t)
+	f.c.Reconcile(t.Context())
+	req := &credentials.StoreCredentialRequest{Workspace: "team-b", ProviderId: "other", Provider: "other", CredentialKey: "OTHER", Value: "managed"}
+	s, err := f.d.StoreCredential(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ExistingHandle = s.Handle
+	overlap := func(value string, read func() error) {
+		t.Helper()
+		started, release := make(chan struct{}), make(chan struct{})
+		f.r.started, f.r.release = started, release
+		done := make(chan error, 1)
+		go func() { done <- read() }()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("Vault read did not start")
+		}
+		req.Value = value
+		_, err := f.d.StoreCredential(t.Context(), req)
+		close(release)
+		if readErr := <-done; readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	overlap("updated", func() error {
+		_, err := f.d.ResolveCredentials(t.Context(), &credentials.ResolveCredentialsRequest{Credentials: []*credentials.ResolveCredentialRequest{f.request}})
+		return err
+	})
+	if len(f.c.hints) != 1 {
+		t.Fatal("unrelated store dropped successful observation")
+	}
+	f.r.value = "B"
+	overlap("again", func() error { f.c.Reconcile(t.Context()); return nil })
+	if len(f.g.mutations) != 2 {
+		t.Fatal("unrelated store prevented fresh publication")
+	}
+	f.c.Reconcile(t.Context())
+	if len(f.g.mutations) != 2 {
+		t.Fatal("duplicate publication")
+	}
+}
+
+func TestBatchRebindPreservesUnchangedObservation(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	store := &credentials.StoreCredentialRequest{
+		Workspace: "team-a", ProviderId: "uid", Provider: "provider",
+		CredentialKey: "OTHER", Value: "hcv:secret/data/app#token",
+	}
+	stored, err := f.d.StoreCredential(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := proto.Clone(f.request).(*credentials.ResolveCredentialRequest)
+	second.Handle, second.CredentialKey, second.RequestId = stored.Handle, store.CredentialKey, "other"
+	f.g.provider.Credentials[second.CredentialKey] = "REDACTED"
+	f.g.profile.Credentials[0].EnvVars = append(f.g.profile.Credentials[0].EnvVars, second.CredentialKey)
+	f.c.Reconcile(ctx)
+
+	started, release := make(chan struct{}), make(chan struct{})
+	f.r.started, f.r.release = started, release
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.d.ResolveCredentials(ctx, &credentials.ResolveCredentialsRequest{
+			Credentials: []*credentials.ResolveCredentialRequest{second, f.request},
+		})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("Vault read did not start")
+	}
+	store.ExistingHandle, store.Value = stored.Handle, "hcv:secret/data/moved#token"
+	_, err = f.d.StoreCredential(ctx, store)
+	close(release)
+	if readErr := <-done; readErr != nil {
+		t.Fatal(readErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.c.hints) != 1 {
+		t.Fatalf("got %d observations, want only the unchanged credential", len(f.c.hints))
+	}
+	for owner := range f.c.hints {
+		if owner.CredentialKey != f.request.CredentialKey {
+			t.Fatal("registered the obsolete binding")
+		}
+	}
+	f.c.Reconcile(ctx)
+	f.r.value = "rotated"
+	f.c.Reconcile(ctx)
+	f.c.Reconcile(ctx)
+	if len(f.g.mutations) != 3 {
+		t.Fatalf("got %d publications, want bootstrap, baseline and rotation", len(f.g.mutations))
 	}
 }

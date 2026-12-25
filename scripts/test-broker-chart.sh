@@ -178,6 +178,16 @@ reject "retired active config" activeHCV "$V
 activeHCV: {enabled: true}"
 reject "retired active cadence block" activeHCV "$V
 activeHCV: {pollInterval: 10s}"
+for ttl in -1s 25h 24h1ns 23.0000000000047225h3599999999984ns bad 60; do
+  reject "rejects invalid TTL $ttl" 'broker.requestTTL' "$(<"$tmp/on.yaml")
+broker: {enabled: true, requestTTL: '$ttl'}"
+done
+reject "TTL requires broker" 'broker.requestTTL' "$(<"$tmp/off.yaml")
+broker: {requestTTL: 1s}"
+for ttl in 0s 500ms 0.5s 23h60m 24h 24.0000000000002777h 23.999999999999999h1ns; do
+  helm template ocb "$CHART" -f "$tmp/on.yaml" --set-string "broker.requestTTL=$ttl" >"$tmp/ttl.yaml"
+  yqeq "valid TTL $ttl" "$tmp/ttl.yaml" "$CFG | .broker.requestTTL" "$ttl"
+done
 for cadence in -1s 0.5s 24h1s bad; do
   reject "rejects invalid background cadence $cadence" 'broker.checkInterval' "$(<"$tmp/on.yaml")
 broker: {enabled: true, checkInterval: $cadence}

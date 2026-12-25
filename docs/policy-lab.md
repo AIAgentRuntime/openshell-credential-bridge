@@ -14,7 +14,7 @@ See the [acceptance matrix](broker-acceptance.md) for runtime rotation, strict
 PKJWT reads, TTL/error and revocation boundaries.
 
 Inspect the actual mounted config and image before interpreting results. The
-exact chart must render Broker bindings without read prefixes or field mappings.
+chart must render `broker.enabled: true` and the intended `tenant.workspaces` list.
 For request-only reads keep `broker.checkInterval` zero or omitted. Optional
 positive checks require native stable placeholders from process bootstrap and
 a local authenticated Gateway client; see the acceptance matrix for the

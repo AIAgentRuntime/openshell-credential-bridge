@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"unicode"
@@ -52,11 +53,11 @@ type Options struct {
 
 type Driver struct {
 	pb.UnimplementedCredentialDriverServer
-	store          storage.ObjectStore
-	codec          *crypto.Codec
-	options        Options
-	lifecycle      sync.RWMutex
-	lifecycleEpoch uint64
+	store     storage.ObjectStore
+	codec     *crypto.Codec
+	options   Options
+	lifecycle sync.Mutex
+	resolving map[storage.Key]*resolvingHandle
 }
 
 func New(store storage.ObjectStore, codec *crypto.Codec, options Options) *Driver {
@@ -196,7 +197,7 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 		if err := d.put(ctx, key, owner, ref.Reference, req.Value, condition); err != nil {
 			return nil, rpcError(err)
 		}
-		d.invalidateHCV(key)
+		d.invalidateHCV(key, obj.ResourceVersion)
 		if kind == storage.TypeReference {
 			// An out-of-scope old reference may still be replaced or deleted.
 			ref, err := ParseReference(previous)
@@ -235,7 +236,7 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 	for range 4 {
 		obj, err := d.get(ctx, key, owner)
 		if status.Code(err) == codes.NotFound {
-			d.invalidateHCV(key)
+			d.invalidateHCV(key, math.MaxUint64)
 			return &pb.DeleteCredentialResponse{}, nil
 		}
 		if err != nil {
@@ -259,7 +260,7 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 		if err != nil {
 			return nil, rpcError(err)
 		}
-		d.invalidateHCV(key)
+		d.invalidateHCV(key, obj.ResourceVersion)
 		if key.ObjectType == storage.TypeReference {
 			if r := d.resolverFor(owner.Workspace); r != nil {
 				r.Forget(ref)
@@ -271,9 +272,6 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 }
 
 func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredentialsRequest) (*pb.ResolveCredentialsResponse, error) {
-	d.lifecycle.RLock()
-	epoch := d.lifecycleEpoch
-	d.lifecycle.RUnlock()
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "credential request required")
 	}
@@ -286,6 +284,7 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 	}
 	queries := make([]query, len(req.Credentials))
 	ids := make(map[string]bool, len(queries))
+	var tracked []storage.Key
 	for i, c := range req.Credentials {
 		if c == nil || strings.TrimSpace(c.RequestId) == "" || len(c.RequestId) > 512 || ids[c.RequestId] {
 			return nil, status.Error(codes.InvalidArgument, "unique nonempty request_id required")
@@ -297,9 +296,16 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			return nil, err
 		}
 		queries[i] = query{key, owner}
+		if d.options.HCVObserver != nil && key.ObjectType == storage.TypeReference {
+			tracked = append(tracked, key)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, rpcError(err)
+	}
+	if len(tracked) > 0 {
+		d.trackResolves(tracked)
+		defer d.releaseResolves(tracked)
 	}
 	result := &pb.ResolveCredentialsResponse{Credentials: make([]*pb.ResolvedCredential, len(queries))}
 	// Group by workspace: each workspace reads under its own Vault identity, so
@@ -309,10 +315,11 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		indices        []int
 		transforms     []fieldTransform
 		memoryBindings []string
+		observations   []HCVObservation
 	}
 	batches := make(map[string]*referenceBatch)
 	var order []string
-	var observations []HCVObservation
+	var observations []ResolvedHCV
 	for i, q := range queries {
 		obj, err := d.get(ctx, q.key, q.owner)
 		if err != nil {
@@ -350,12 +357,15 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 					continue
 				}
 			}
-			observations = append(observations, HCVObservation{Key: q.key, Owner: obj.Owner, ResourceVersion: obj.ResourceVersion, Reference: value})
+
 			b := batches[q.owner.Workspace]
 			if b == nil {
 				b = &referenceBatch{}
 				batches[q.owner.Workspace] = b
 				order = append(order, q.owner.Workspace)
+			}
+			if d.options.HCVObserver != nil {
+				b.observations = append(b.observations, HCVObservation{Key: q.key, Owner: obj.Owner, ResourceVersion: obj.ResourceVersion, Reference: value})
 			}
 			b.refs = append(b.refs, ref.Reference)
 			b.transforms = append(b.transforms, ref.transform)
@@ -386,16 +396,17 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 				return nil, err
 			}
 			result.Credentials[at].Value = value
+			if d.options.HCVObserver != nil {
+				observations = append(observations, ResolvedHCV{HCVObservation: b.observations[i], ValueDigest: sha256.Sum256([]byte(value))})
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, rpcError(err)
 	}
-	d.lifecycle.RLock()
-	if d.options.HCVObserver != nil && d.lifecycleEpoch == epoch {
-		d.options.HCVObserver.ObserveHCV(observations)
+	if len(observations) > 0 {
+		d.observeCurrent(observations)
 	}
-	d.lifecycle.RUnlock()
 	return result, nil
 }
 
@@ -455,8 +466,6 @@ func rpcError(err error) error {
 		return status.Error(codes.Unavailable, "credential storage unavailable")
 	case errors.Is(err, backend.ErrUnauthenticated):
 		return status.Error(codes.Unauthenticated, "vault authentication failed")
-	case errors.Is(err, backend.ErrResourceExhausted):
-		return status.Error(codes.ResourceExhausted, "credential response budget exhausted")
 	case errors.Is(err, backend.ErrInvalidData):
 		return status.Error(codes.FailedPrecondition, "credential must be a nonempty string")
 	case errors.Is(err, backend.ErrTLS):

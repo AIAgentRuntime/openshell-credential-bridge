@@ -1,8 +1,8 @@
 # OpenShell Credential Bridge documentation
 
-The [main README](README.md) is in English. Choose a task below.
+All `hcv:` references use the workspace Broker, including private-key JWT signing keys. Start with the [overview](README.md) or [migration steps](README.md#migrate-to-broker-only-hcv).
 
-- [Try the existing lab](docs/policy-lab.md)
+- [Run an isolated Broker lab](docs/policy-lab.md)
 - [Connect an application to Vault](docs/workspace-broker.md)
 - [Deploy with Helm](charts/openshell-credential-bridge/README.md)
 - [Browse all guides](docs/README.md)

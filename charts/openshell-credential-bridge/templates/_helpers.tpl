@@ -61,6 +61,11 @@ never renders), so its name carries the change.
 {{- define "bridge.config" -}}
 {{- $storageBackend := include "bridge.storageBackend" . -}}
 {{- $broker := .Values.broker -}}
+{{/* mustDateModify uses Go's time.ParseDuration, just like the driver. */}}
+{{- $start := mustToDate "2006-01-02" "2000-01-01" -}}
+{{- $deadline := mustDateModify $broker.requestTTL $start -}}
+{{- if or ($deadline.Before $start) ($deadline.After (mustDateModify "24h" $start)) }}{{ fail "broker.requestTTL must be between 0 and 24h" }}{{ end }}
+{{- if and (not $broker.enabled) ($deadline.After $start) }}{{ fail "broker.requestTTL requires broker.enabled" }}{{ end }}
 {{- $checks := not (regexMatch "^(0|(0+([.]0+)?(h|m|s))+)$" $broker.checkInterval) -}}
 {{- $cadence := .Values.broker.checkInterval -}}
 {{- if and $checks (not (regexMatch "^([0-9]+([.][0-9]+)?(h|m|s))+$" $cadence)) }}{{ fail "broker.checkInterval must be 0s or a positive duration between 1s and 24h" }}{{ end }}

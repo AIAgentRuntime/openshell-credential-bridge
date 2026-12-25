@@ -183,10 +183,12 @@
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },
     "broker": {
+      "description": "Required for all HCV reads and private_key_jwt signing keys. Disabling Broker disables HCV.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "requestTTL": {
+          "description": "Ordinary HCV cache lifetime from a successful fetch. Use 0s to disable or a positive duration up to 24h, including subsecond values.",
           "type": "string"
         },
         "checkInterval": { "type": "string", "description": "0s disables observed HCV reconciliation; positive 1s-24h requires the local Gateway mTLS client and native stable_placeholder opt-in." },
@@ -204,6 +206,7 @@
       "additionalProperties": false,
       "properties": {
         "workspaces": {
+          "description": "One entry per workspace and Kubernetes namespace. Each entry names its service account and Vault login role.",
           "type": "array",
           "maxItems": 256,
           "uniqueItems": true,

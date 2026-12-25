@@ -22,7 +22,7 @@ For example, two namespaces can each contain an account named `vault-sa`. Their 
 
 ## Revoke access
 
-Block new requests in Gateway. Ask the Vault team to remove document access and revoke relevant live sessions if access must end immediately. Remove the delegated RoleBinding and the workspace entry, deploy the change, and test a fresh request. Removing only the RoleBinding may leave a valid Vault session usable until the next login or expiry.
+Block new requests in Gateway. Ask the Vault team to remove document access and revoke relevant live sessions if access must end immediately. Remove the delegated RoleBinding and the workspace entry, deploy the change, and test a fresh request. Removing only the RoleBinding may leave a valid Vault session usable until the next login or expiry. With a positive `broker.requestTTL`, a previously authorized field can remain in memory until its fixed deadline. Account for the [cache and delivery limits](refresh.md#delivery-limits) when planning revocation.
 
 Rotate any value already delivered to an application if necessary. Revocation cannot erase a password that a process has already received.
 

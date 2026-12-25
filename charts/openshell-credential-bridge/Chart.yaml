@@ -1,6 +1,6 @@
 apiVersion: v2
 name: openshell-credential-bridge
-description: Vault or mounted-file credentials with encrypted ObjectStore for OpenShell Gateway
+description: Workspace Broker for read-only Vault KV v2 credentials and encrypted handle storage in OpenShell Gateway
 type: application
 version: 0.3.3
 appVersion: "0.3.3"
