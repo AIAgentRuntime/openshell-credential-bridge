@@ -24,13 +24,15 @@ With checks disabled, the next Resolve can see a rotation after the cache expire
 A running sandbox receives no background notification.
 
 With checks enabled, Bridge records successful ordinary HCV batches. If a Store
-or Delete overlaps a Resolve, Bridge rechecks the recorded objects and their
-owners and versions. An unrelated workspace update no longer drops the batch.
+or Delete overlaps a Resolve, Bridge registers each observation whose stored
+owner and version still match. Rebinding one handle preserves refresh for the
+other credentials in the successful batch.
 
 Before each check, Bridge compares the observed keys with the current Provider
 and the eligible Profile keys. OpenShell redacts credential values but preserves
 key names. Removing a key from a Provider retires its observation even if the
-Profile still allows it. A missing old source can no longer block its siblings.
+Profile still allows it. If a concurrent Resolve observes a key absent from
+the snapshot, Bridge waits for fresh metadata before retiring that observation.
 
 Bridge reads every remaining observed source fresh and warms the workspace
 cache. If any read fails or the snapshot changes, Bridge skips publication.

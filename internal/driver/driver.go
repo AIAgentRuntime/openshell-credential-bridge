@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -397,12 +398,10 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		// An unrelated Store/Delete must not suppress an entire successful batch.
 		// Recheck the exact objects only if a mutation overlapped the reads.
 		if d.lifecycleEpoch != epoch {
-			for _, o := range observations {
+			observations = slices.DeleteFunc(observations, func(o HCVObservation) bool {
 				obj, err := d.get(ctx, o.Key, o.Owner)
-				if err != nil || obj.ResourceVersion != o.ResourceVersion || obj.Owner != o.Owner {
-					return result, nil
-				}
-			}
+				return err != nil || obj.ResourceVersion != o.ResourceVersion || obj.Owner != o.Owner
+			})
 		}
 		d.options.HCVObserver.ObserveHCV(observations)
 	}

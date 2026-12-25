@@ -34,9 +34,10 @@ type intent struct {
 	snapshot   []hintSnapshot // Nil only for the controlled cold bootstrap.
 }
 type hint struct {
-	observation driver.HCVObservation
-	published   *[32]byte
-	fingerprint [32]byte
+	observation  driver.HCVObservation
+	published    *[32]byte
+	fingerprint  [32]byte
+	lastObserved uint64
 }
 type hintSnapshot struct {
 	owner  storage.Owner
@@ -52,20 +53,22 @@ type providerState struct {
 // Controller supports one local Gateway/Bridge pair. Reconcile is serialized;
 // callbacks only take mu briefly and never perform RPCs or wait for publication.
 type Controller struct {
-	Gateway    Gateway
-	Driver     ReferenceDriver
-	Workspaces []string
-	Interval   time.Duration
-	Logger     *slog.Logger
-	runMu      sync.Mutex
-	mu         sync.Mutex
-	hints      map[storage.Owner]*hint
-	providers  map[string]*providerState
+	Gateway        Gateway
+	Driver         ReferenceDriver
+	Workspaces     []string
+	Interval       time.Duration
+	Logger         *slog.Logger
+	runMu          sync.Mutex
+	mu             sync.Mutex
+	hints          map[storage.Owner]*hint
+	observationSeq uint64 // Protected by mu, including when capturing the cleanup cutoff.
+	providers      map[string]*providerState
 }
 
 func (c *Controller) ObserveHCV(observations []driver.HCVObservation) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.observationSeq++
 	if c.hints == nil {
 		c.hints = make(map[storage.Owner]*hint)
 	}
@@ -77,9 +80,10 @@ func (c *Controller) ObserveHCV(observations []driver.HCVObservation) {
 		owner.ObjectID = ""
 		previous := c.hints[owner]
 		if previous != nil && previous.observation == o {
+			previous.lastObserved = c.observationSeq
 			continue
 		}
-		c.hints[owner] = &hint{observation: o}
+		c.hints[owner] = &hint{observation: o, lastObserved: c.observationSeq}
 	}
 }
 func (c *Controller) InvalidateHCV(key storage.Key) {
@@ -122,6 +126,10 @@ func (c *Controller) Reconcile(ctx context.Context) {
 		c.providers = make(map[string]*providerState)
 	}
 	for _, ws := range c.Workspaces {
+		// Gateway metadata can only retire observations that predate its lookup.
+		c.mu.Lock()
+		cutoff := c.observationSeq
+		c.mu.Unlock()
 		candidates, complete := c.list(ctx, ws)
 		if !complete {
 			c.logFailure(ws, "HCV hint discovery incomplete")
@@ -137,14 +145,14 @@ func (c *Controller) Reconcile(ctx context.Context) {
 			}
 		}
 		c.mu.Lock()
-		for owner := range c.hints {
-			if owner.Workspace == ws && !current[providerKey(ws, owner.ProviderID)] {
+		for owner, h := range c.hints {
+			if owner.Workspace == ws && !current[providerKey(ws, owner.ProviderID)] && h.lastObserved <= cutoff {
 				delete(c.hints, owner)
 			}
 		}
 		c.mu.Unlock()
 		for _, listed := range candidates {
-			c.reconcileProvider(ctx, ws, listed)
+			c.reconcileProvider(ctx, ws, listed, cutoff)
 		}
 	}
 }
@@ -208,7 +216,7 @@ func contractFingerprint(p *model.Provider, profile *pb.ProviderProfile) [32]byt
 	data, _ := proto.MarshalOptions{Deterministic: true}.Marshal(profile)
 	return sha256.Sum256(append([]byte(p.GetType()+"\x00"+p.GetProfileWorkspace()+"\x00"), data...))
 }
-func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *model.Provider) {
+func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *model.Provider, cutoff uint64) {
 	p, err := c.Gateway.GetProvider(ctx, ws, listed.GetMetadata().GetName())
 	if err != nil || !sameProvider(listed, p) || p.GetMetadata().GetResourceVersion() == 0 {
 		return
@@ -238,12 +246,17 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 	}
 	c.mu.Lock()
 	var owners []storage.Owner
-	for owner := range c.hints {
+	for owner, h := range c.hints {
 		if owner.Workspace == ws && owner.ProviderID == p.GetMetadata().GetId() {
 			// Official GetProvider preserves key names for both redacted values
 			// and external handles. A Profile may still allow a removed key.
 			_, present := p.GetCredentials()[owner.CredentialKey]
 			if !present || owner.Provider != p.GetMetadata().GetName() || !keys[owner.CredentialKey] {
+				if h.lastObserved > cutoff {
+					// Reconcile the whole Provider against fresh metadata next time.
+					c.mu.Unlock()
+					return
+				}
 				delete(c.hints, owner)
 			} else {
 				owners = append(owners, owner)

@@ -34,6 +34,7 @@ type fakeGateway struct {
 	updateErr     error
 	acceptOnError bool
 	hook          func()
+	afterGet      func()
 	incomplete    bool
 	getErr        error
 }
@@ -57,7 +58,11 @@ func (g *fakeGateway) GetProvider(_ context.Context, ws, name string) (*model.Pr
 	if g.provider == nil {
 		return nil, status.Error(codes.NotFound, "gone")
 	}
-	return proto.Clone(g.provider).(*model.Provider), nil
+	p := proto.Clone(g.provider).(*model.Provider)
+	if g.afterGet != nil {
+		g.afterGet()
+	}
+	return p, nil
 }
 func (g *fakeGateway) GetProviderProfileAtScope(_ context.Context, ws, id string) (*pb.ProviderProfile, error) {
 	return proto.Clone(g.profile).(*pb.ProviderProfile), nil
@@ -569,5 +574,63 @@ func TestUnrelatedUpdateDuringResolveAndFreshRead(t *testing.T) {
 	f.c.Reconcile(t.Context())
 	if len(f.g.mutations) != 2 {
 		t.Fatal("duplicate publication")
+	}
+}
+
+func TestBatchRebindPreservesUnchangedObservation(t *testing.T) {
+	f := newFixture(t)
+	ctx := t.Context()
+	store := &credentials.StoreCredentialRequest{
+		Workspace: "team-a", ProviderId: "uid", Provider: "provider",
+		CredentialKey: "OTHER", Value: "hcv:secret/data/app#token",
+	}
+	stored, err := f.d.StoreCredential(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := proto.Clone(f.request).(*credentials.ResolveCredentialRequest)
+	second.Handle, second.CredentialKey, second.RequestId = stored.Handle, store.CredentialKey, "other"
+	f.g.provider.Credentials[second.CredentialKey] = "REDACTED"
+	f.g.profile.Credentials[0].EnvVars = append(f.g.profile.Credentials[0].EnvVars, second.CredentialKey)
+	f.c.Reconcile(ctx)
+
+	started, release := make(chan struct{}), make(chan struct{})
+	f.r.started, f.r.release = started, release
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.d.ResolveCredentials(ctx, &credentials.ResolveCredentialsRequest{
+			Credentials: []*credentials.ResolveCredentialRequest{second, f.request},
+		})
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		close(release)
+		t.Fatal("Vault read did not start")
+	}
+	store.ExistingHandle, store.Value = stored.Handle, "hcv:secret/data/moved#token"
+	_, err = f.d.StoreCredential(ctx, store)
+	close(release)
+	if readErr := <-done; readErr != nil {
+		t.Fatal(readErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.c.hints) != 1 {
+		t.Fatalf("got %d observations, want only the unchanged credential", len(f.c.hints))
+	}
+	for owner := range f.c.hints {
+		if owner.CredentialKey != f.request.CredentialKey {
+			t.Fatal("registered the obsolete binding")
+		}
+	}
+	f.c.Reconcile(ctx)
+	f.r.value = "rotated"
+	f.c.Reconcile(ctx)
+	f.c.Reconcile(ctx)
+	if len(f.g.mutations) != 3 {
+		t.Fatalf("got %d publications, want bootstrap, baseline and rotation", len(f.g.mutations))
 	}
 }

@@ -339,3 +339,31 @@ func TestRemovedProviderKeyDoesNotBlockSibling(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderSnapshotPreservesNewObservation(t *testing.T) {
+	c, g, r, observations := batchFixture(2)
+	second := observations[1]
+	key := second.Owner.CredentialKey
+	delete(g.provider.Credentials, key)
+	c.InvalidateHCV(second.Key)
+	c.Reconcile(t.Context())
+
+	// Resolve observes the new key after GetProvider captured the old membership.
+	g.afterGet = func() {
+		g.afterGet = nil
+		g.provider.Credentials[key] = "REDACTED"
+		g.provider.Metadata.ResourceVersion++
+		c.ObserveHCV(observations[1:])
+	}
+	c.Reconcile(t.Context())
+	if c.hints[second.Owner] == nil || len(g.mutations) != 1 {
+		t.Fatalf("stale Provider snapshot: hints=%d publications=%d", len(c.hints), len(g.mutations))
+	}
+	c.Reconcile(t.Context())
+	r.values[key] = "rotated"
+	c.Reconcile(t.Context())
+	c.Reconcile(t.Context())
+	if r.reads[key] < 3 || len(g.mutations) != 3 {
+		t.Fatalf("new credential rotation: reads=%d publications=%d", r.reads[key], len(g.mutations))
+	}
+}
