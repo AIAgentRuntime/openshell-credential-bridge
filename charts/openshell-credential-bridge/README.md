@@ -7,7 +7,7 @@ The chart defaults to `broker.enabled: false`, which disables HCV. Start with
 the [Broker values](examples/workspace-policy-values.yaml). For a previous deployment,
 follow the [migration guide](../../README.md#migrate-to-broker-only-hcv) and build
 a clean values file. Preserve your existing storage settings and encryption key.
-Skip step 4 for an initialized store.
+For an initialized store, use the existing-release upgrade command in step 4 before upgrading the Gateway.
 
 Application users can go directly to the [Provider guide](../../docs/workspace-broker.md).
 
@@ -151,7 +151,7 @@ kubectl auth can-i create "serviceaccounts/$SA" --subresource=token \
 
 Expect `yes`. The check requires impersonation permission. Ask a cluster administrator to run it if your own account lacks that permission.
 
-## 4. Initialize the Bridge once
+## 4. Install or upgrade the Bridge release
 
 For a **new** Bridge only, create its encryption key and initialize its empty store. If the Secret, release or storage already exists, stop and check ownership before proceeding. Keep a protected backup of the key with the matching database. Changing the key makes old references unusable.
 
@@ -159,10 +159,15 @@ For a **new** Bridge only, create its encryption key and initialize its empty st
 openssl rand 32 | kubectl -n "$NS" create secret generic bridge-kek --from-file=kek=/dev/stdin
 helm install bridge "$CHART" -n "$NS" -f broker.yaml \
   --set storage.initialize=true --wait --wait-for-jobs --timeout 5m
-helm upgrade bridge "$CHART" -n "$NS" -f broker.yaml --wait
 ```
 
-Run each command only after the previous one succeeds. The second Helm command removes the one-time Job. The Bridge itself starts with the Gateway in step 5. The persistent volume holds reference records. Temporary login tokens and Vault values stay in memory.
+For both new and existing Bridge releases, apply the clean values to the Bridge ConfigMap before rolling out the Gateway. On a new install this also removes the one-time Job. On an existing install use the original storage and KEK with initialization disabled.
+
+```bash
+helm upgrade bridge "$CHART" -n "$NS" -f broker.yaml --set storage.initialize=false --wait
+```
+
+The Bridge itself starts with the Gateway in step 5. The persistent volume holds reference records. Temporary login tokens and Vault values stay in memory.
 
 ## 5. Attach the Bridge to the Gateway
 

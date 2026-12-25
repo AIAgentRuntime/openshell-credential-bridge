@@ -3,19 +3,21 @@ package active
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	credentials "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
 	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 type hookedStore struct {
 	storage.ObjectStore
 	afterPut     func()
+	afterGet     func(context.Context)
 	nextGetError error
 }
 
@@ -34,7 +36,11 @@ func (s *hookedStore) Get(ctx context.Context, key storage.Key) (storage.Object,
 		s.nextGetError = nil
 		return storage.Object{}, err
 	}
-	return s.ObjectStore.Get(ctx, key)
+	obj, err := s.ObjectStore.Get(ctx, key)
+	if s.afterGet != nil {
+		s.afterGet(ctx)
+	}
+	return obj, err
 }
 
 func TestIneligibleObservationsDuringDiscoveryDoNotStarveSibling(t *testing.T) {
@@ -84,7 +90,7 @@ func TestStoreRetainsObservationOfCommittedVersion(t *testing.T) {
 	}
 }
 
-func TestTransientRevalidationFailsResolveAndRetryRestoresRefresh(t *testing.T) {
+func TestUnrelatedWriteDoesNotRereadStorageDuringResolve(t *testing.T) {
 	store := &hookedStore{}
 	f := newFixtureWithStore(t, 0, store)
 	ctx := t.Context()
@@ -112,15 +118,15 @@ func TestTransientRevalidationFailsResolveAndRetryRestoresRefresh(t *testing.T) 
 	store.nextGetError = storage.ErrUnavailable
 	close(release)
 	resolveErr := <-done
-	if storeErr != nil || status.Code(resolveErr) != codes.Unavailable || len(f.c.hints) != 0 {
+	if storeErr != nil || resolveErr != nil || len(f.c.hints) != 1 || store.nextGetError == nil {
 		t.Fatalf("store=%v resolve=%v hints=%d", storeErr, resolveErr, len(f.c.hints))
 	}
-	f.resolve(t)
+	store.nextGetError = nil
 	f.c.Reconcile(ctx)
 	f.r.value = "rotated"
 	f.c.Reconcile(ctx)
 	if len(f.g.mutations) != 3 {
-		t.Fatalf("got %d publications, want bootstrap, retried baseline and rotation", len(f.g.mutations))
+		t.Fatalf("got %d publications, want bootstrap, baseline and rotation", len(f.g.mutations))
 	}
 }
 
@@ -159,5 +165,139 @@ func TestResolveDivergingFromPublicationTriggersOneCorrection(t *testing.T) {
 				t.Fatalf("delivered=%s publications=%d, want one new corrective marker", delivered, len(f.g.mutations))
 			}
 		})
+	}
+}
+
+// Pause the selected Resolve after it has read storage, before it can report
+// its observation. Concurrent RPCs still use the normal store and driver.
+func pauseStoredRead(t *testing.T, store *hookedStore, ctx context.Context, nth int) (<-chan struct{}, func()) {
+	t.Helper()
+	paused, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	store.afterGet = func(readCtx context.Context) {
+		if readCtx != ctx {
+			return
+		}
+		nth--
+		if nth == 0 {
+			close(paused)
+			<-release
+		}
+	}
+	return paused, unblock
+}
+
+func TestLateResolveOfRetiredHandlePreservesReplacement(t *testing.T) {
+	for _, retireFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retireBeforeOldResolveCompletes=%t", retireFirst), func(t *testing.T) {
+			store := &hookedStore{}
+			f := newFixtureWithStore(t, 0, store)
+			f.resolve(t)
+			f.c.Reconcile(t.Context())
+			old := f.request
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			paused, unblock := pauseStoredRead(t, store, ctx, 1)
+			done := make(chan error, 1)
+			go func() {
+				_, err := f.d.ResolveCredentials(ctx, &credentials.ResolveCredentialsRequest{Credentials: []*credentials.ResolveCredentialRequest{old}})
+				done <- err
+			}()
+			select {
+			case <-paused:
+			case <-time.After(3 * time.Second):
+				t.Fatal("old Resolve did not reach storage")
+			}
+			newRef := "hcv:secret/data/replacement#token"
+			stored, err := f.d.StoreCredential(t.Context(), &credentials.StoreCredentialRequest{
+				Workspace: old.Workspace, ProviderId: old.ProviderId, Provider: old.Provider, CredentialKey: old.CredentialKey,
+				ObjectId: "replacement", Value: newRef,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.request = proto.Clone(old).(*credentials.ResolveCredentialRequest)
+			f.request.Handle = stored.Handle
+			f.resolve(t)
+			retire := func() {
+				_, err := f.d.DeleteCredential(t.Context(), &credentials.DeleteCredentialRequest{
+					Workspace: old.Workspace, ProviderId: old.ProviderId, Provider: old.Provider,
+					CredentialKey: old.CredentialKey, Handle: old.Handle,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if retireFirst {
+				retire()
+			}
+			unblock()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if !retireFirst {
+				retire()
+			}
+			if len(f.c.hints) != 1 {
+				t.Fatalf("got %d surviving observations, want 1", len(f.c.hints))
+			}
+			for _, h := range f.c.hints {
+				if h.observation.Reference != newRef || len(h.alternates) != 0 {
+					t.Fatal("replacement was not the sole surviving handle")
+				}
+			}
+			f.c.Reconcile(t.Context())
+			f.r.value = "rotated"
+			f.c.Reconcile(t.Context())
+			f.c.Reconcile(t.Context())
+			if len(f.g.mutations) != 3 {
+				t.Fatalf("got %d publications, want initial, replacement and rotation", len(f.g.mutations))
+			}
+		})
+	}
+}
+
+func TestSlowBackgroundStorageReadDoesNotDelayOtherWorkspaceWrite(t *testing.T) {
+	store := &hookedStore{}
+	f := newFixtureWithStore(t, 0, store)
+	f.resolve(t)
+	req := &credentials.StoreCredentialRequest{Workspace: "team-b", Provider: "other", ProviderId: "other", CredentialKey: "OTHER", Value: "one"}
+	stored, err := f.d.StoreCredential(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	paused, unblock := pauseStoredRead(t, store, ctx, 2)
+	done := make(chan error, 1)
+	for _, h := range f.c.hints {
+		go func() {
+			_, err := f.d.ReadObservedHCV(ctx, h.observation)
+			done <- err
+		}()
+	}
+	select {
+	case <-paused:
+	case <-time.After(3 * time.Second):
+		t.Fatal("background read did not reach its second storage lookup")
+	}
+	req.ExistingHandle, req.Value = stored.Handle, "two"
+	write := make(chan error, 1)
+	go func() {
+		_, err := f.d.StoreCredential(t.Context(), req)
+		write <- err
+	}()
+	select {
+	case err := <-write:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("unrelated write waited for background storage")
+	}
+	unblock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

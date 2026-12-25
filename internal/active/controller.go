@@ -33,12 +33,19 @@ type intent struct {
 	generation string
 	snapshot   []hintSnapshot // Nil only for the controlled cold bootstrap.
 }
-type hint struct {
+type observedHandle struct {
 	observation  driver.HCVObservation
-	published    *[32]byte
-	expected     *[32]byte // Digest targeted by the latest publication, including an in-flight one.
-	fingerprint  [32]byte
 	lastObserved uint64
+}
+
+type hint struct {
+	observedHandle
+	// Gateway can replace a logical credential with a new handle before
+	// retiring its old one. Retain other successful reads until retirement.
+	alternates  map[storage.Key]observedHandle
+	published   *[32]byte
+	expected    *[32]byte // Digest targeted by the latest publication, including an in-flight one.
+	fingerprint [32]byte
 }
 type hintSnapshot struct {
 	owner  storage.Owner
@@ -69,7 +76,6 @@ type Controller struct {
 func (c *Controller) ObserveHCV(observations []driver.ResolvedHCV) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.observationSeq++
 	if c.hints == nil {
 		c.hints = make(map[storage.Owner]*hint)
 	}
@@ -77,29 +83,63 @@ func (c *Controller) ObserveHCV(observations []driver.ResolvedHCV) {
 		if o.Key.ObjectType != storage.TypeReference {
 			continue
 		}
+		c.observationSeq++
 		owner := o.Owner
 		owner.ObjectID = ""
 		previous := c.hints[owner]
-		if previous != nil && previous.observation.Key == o.Key && previous.observation.ResourceVersion > o.ResourceVersion {
-			// An older Resolve can finish after a newer Store is visible.
-			continue
+		var alternates map[storage.Key]observedHandle
+		if previous != nil {
+			sameHandle := previous.observation.Key == o.Key
+			known := previous.observedHandle
+			if !sameHandle {
+				known = previous.alternates[o.Key]
+			}
+			if known.observation.ResourceVersion > o.ResourceVersion {
+				continue
+			}
+			if sameHandle && previous.observation == o.HCVObservation && (previous.expected == nil || *previous.expected == o.ValueDigest) {
+				previous.lastObserved = c.observationSeq
+				continue
+			}
+			alternates = previous.alternates
+			if !sameHandle {
+				if alternates == nil {
+					alternates = make(map[storage.Key]observedHandle)
+				}
+				delete(alternates, o.Key)
+				alternates[previous.observation.Key] = previous.observedHandle
+			}
 		}
-		if previous != nil && previous.observation == o.HCVObservation && (previous.expected == nil || *previous.expected == o.ValueDigest) {
-			previous.lastObserved = c.observationSeq
-			continue
-		}
-		// Replacing the hint invalidates any pending snapshot that assumed
-		// Gateway would resolve the expected value.
-		c.hints[owner] = &hint{observation: o.HCVObservation, lastObserved: c.observationSeq}
+		c.hints[owner] = &hint{observedHandle: observedHandle{o.HCVObservation, c.observationSeq}, alternates: alternates}
 	}
 }
 func (c *Controller) InvalidateHCV(key storage.Key, throughVersion uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for owner, h := range c.hints {
-		if h.observation.Key == key && h.observation.ResourceVersion <= throughVersion {
-			delete(c.hints, owner)
+		if h.observation.Key != key {
+			if other, ok := h.alternates[key]; ok && other.observation.ResourceVersion <= throughVersion {
+				delete(h.alternates, key)
+			}
+			continue
 		}
+		if h.observation.ResourceVersion > throughVersion {
+			continue
+		}
+		if len(h.alternates) == 0 {
+			delete(c.hints, owner)
+			continue
+		}
+		// Use the most recently observed surviving handle. Start a new
+		// baseline even if an earlier publication targeted this handle.
+		var latest observedHandle
+		for _, other := range h.alternates {
+			if other.lastObserved > latest.lastObserved {
+				latest = other
+			}
+		}
+		delete(h.alternates, latest.observation.Key)
+		c.hints[owner] = &hint{observedHandle: latest, alternates: h.alternates}
 	}
 }
 func (c *Controller) Run(ctx context.Context) {

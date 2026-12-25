@@ -53,11 +53,11 @@ type Options struct {
 
 type Driver struct {
 	pb.UnimplementedCredentialDriverServer
-	store          storage.ObjectStore
-	codec          *crypto.Codec
-	options        Options
-	lifecycle      sync.RWMutex
-	lifecycleEpoch uint64
+	store     storage.ObjectStore
+	codec     *crypto.Codec
+	options   Options
+	lifecycle sync.Mutex
+	resolving map[storage.Key]*resolvingHandle
 }
 
 func New(store storage.ObjectStore, codec *crypto.Codec, options Options) *Driver {
@@ -272,9 +272,6 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 }
 
 func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredentialsRequest) (*pb.ResolveCredentialsResponse, error) {
-	d.lifecycle.RLock()
-	epoch := d.lifecycleEpoch
-	d.lifecycle.RUnlock()
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "credential request required")
 	}
@@ -287,6 +284,7 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 	}
 	queries := make([]query, len(req.Credentials))
 	ids := make(map[string]bool, len(queries))
+	var tracked []storage.Key
 	for i, c := range req.Credentials {
 		if c == nil || strings.TrimSpace(c.RequestId) == "" || len(c.RequestId) > 512 || ids[c.RequestId] {
 			return nil, status.Error(codes.InvalidArgument, "unique nonempty request_id required")
@@ -298,9 +296,16 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			return nil, err
 		}
 		queries[i] = query{key, owner}
+		if d.options.HCVObserver != nil && key.ObjectType == storage.TypeReference {
+			tracked = append(tracked, key)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, rpcError(err)
+	}
+	if len(tracked) > 0 {
+		d.trackResolves(tracked)
+		defer d.releaseResolves(tracked)
 	}
 	result := &pb.ResolveCredentialsResponse{Credentials: make([]*pb.ResolvedCredential, len(queries))}
 	// Group by workspace: each workspace reads under its own Vault identity, so
@@ -399,28 +404,8 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 	if err := ctx.Err(); err != nil {
 		return nil, rpcError(err)
 	}
-	d.lifecycle.RLock()
-	defer d.lifecycle.RUnlock()
-	if d.options.HCVObserver != nil {
-		// An unrelated Store/Delete must not suppress an entire successful batch.
-		// Recheck the exact objects only if a mutation overlapped the reads.
-		if d.lifecycleEpoch != epoch {
-			current := observations[:0]
-			for _, o := range observations {
-				obj, err := d.store.Get(ctx, o.Key)
-				if errors.Is(err, storage.ErrNotFound) {
-					continue
-				}
-				if err != nil {
-					return nil, rpcError(err)
-				}
-				if obj.ResourceVersion == o.ResourceVersion && obj.Owner == o.Owner {
-					current = append(current, o)
-				}
-			}
-			observations = current
-		}
-		d.options.HCVObserver.ObserveHCV(observations)
+	if len(observations) > 0 {
+		d.observeCurrent(observations)
 	}
 	return result, nil
 }

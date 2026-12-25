@@ -24,10 +24,8 @@ With checks disabled, the next Resolve can see a rotation after the cache expire
 A running sandbox receives no background notification.
 
 With checks enabled, Bridge records successful ordinary HCV batches. If a Store
-or Delete overlaps a Resolve, Bridge registers each observation whose stored
-owner and version still match. Rebinding one handle preserves refresh for the
-other credentials in the successful batch. If storage is temporarily unavailable
-during this check, Resolve returns `Unavailable` so Gateway can retry the batch.
+or Delete overlaps a Resolve, Bridge tracks which handle versions the write
+invalidated. It registers the remaining observations without rereading storage.
 
 Before each check, Bridge compares the observed keys with the current Provider
 and the eligible Profile keys. OpenShell redacts credential values but preserves
@@ -57,7 +55,9 @@ cannot erase a value already delivered to an application.
 
 Gateway hides credential handles. If a Provider replaces a reference under
 the same key, the Bridge may read the old source or miss the new source until
-Gateway resolves it. A marker cannot restore the old reference. Store, Delete,
+Gateway resolves it. When both handles have been resolved, deleting the old
+handle preserves the new observation, even if the old Resolve finished last.
+A marker cannot restore the old reference. Store, Delete,
 version checks and owner checks retire known obsolete observations. A partial
 Provider listing never triggers cleanup or publication.
 

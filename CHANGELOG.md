@@ -18,7 +18,8 @@ not an announcement of a published release.
 
 ### Fixed
 
-- Unrelated workspace writes no longer suppress successful HCV observations. Removing a credential key from a Provider retires its old observation before the next check, so a missing source cannot block the remaining keys.
+- Retiring a replaced handle preserves automatic refresh for its observed replacement, even when the older Resolve finishes last.
+- Unrelated workspace writes no longer trigger storage rechecks or suppress successful HCV observations. Removing a credential key from a Provider retires its old observation before the next check, so a missing source cannot block the remaining keys.
 - Helm rejects invalid `broker.requestTTL` values before deployment. A positive TTL can be shorter than one second and cannot exceed 24 hours. Expired reads never return stale values.
 - Valid private-key JWT tokens outside their refresh window skip signing-key reads. Due exchanges read the current key fresh. Token deadlines and publication retries run independently of Provider discovery.
 - Bridge no longer blocks Unix-socket startup on a live Gateway control-plane connection. After valid local config and TLS files load, the credential-driver UDS and probes become ready while Gateway dial/discovery retries in the background with bounded backoff.

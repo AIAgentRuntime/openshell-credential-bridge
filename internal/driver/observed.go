@@ -31,10 +31,60 @@ type HCVObserver interface {
 	InvalidateHCV(key storage.Key, throughVersion uint64)
 }
 
+// Keep invalidation versions only while a Resolve could return an older read.
+// Registration precedes the first storage read. Publication and invalidation
+// share a lock so a completed invalidation cannot be undone by a late callback.
+type resolvingHandle struct {
+	readers            int
+	invalidatedThrough uint64
+}
+
+func (d *Driver) trackResolves(keys []storage.Key) {
+	d.lifecycle.Lock()
+	defer d.lifecycle.Unlock()
+	if d.resolving == nil {
+		d.resolving = make(map[storage.Key]*resolvingHandle)
+	}
+	for _, key := range keys {
+		if d.resolving[key] == nil {
+			d.resolving[key] = &resolvingHandle{}
+		}
+		d.resolving[key].readers++
+	}
+}
+
+func (d *Driver) releaseResolves(keys []storage.Key) {
+	d.lifecycle.Lock()
+	defer d.lifecycle.Unlock()
+	for _, key := range keys {
+		h := d.resolving[key]
+		h.readers--
+		if h.readers == 0 {
+			delete(d.resolving, key)
+		}
+	}
+}
+
+func (d *Driver) observeCurrent(observations []ResolvedHCV) {
+	d.lifecycle.Lock()
+	defer d.lifecycle.Unlock()
+	current := observations[:0]
+	for _, o := range observations {
+		if o.ResourceVersion > d.resolving[o.Key].invalidatedThrough {
+			current = append(current, o)
+		}
+	}
+	if len(current) > 0 {
+		d.options.HCVObserver.ObserveHCV(current)
+	}
+}
+
 func (d *Driver) invalidateHCV(key storage.Key, throughVersion uint64) {
 	d.lifecycle.Lock()
 	defer d.lifecycle.Unlock()
-	d.lifecycleEpoch++
+	if h := d.resolving[key]; h != nil {
+		h.invalidatedThrough = max(h.invalidatedThrough, throughVersion)
+	}
 	if d.options.HCVObserver != nil {
 		d.options.HCVObserver.InvalidateHCV(key, throughVersion)
 	}
@@ -82,8 +132,6 @@ func (d *Driver) ReadObservedHCV(ctx context.Context, observation HCVObservation
 	if len(values) != 1 {
 		return "", status.Error(codes.Unavailable, "HCV read returned no value")
 	}
-	d.lifecycle.RLock()
-	defer d.lifecycle.RUnlock()
 	current, err := d.get(ctx, observation.Key, observation.Owner)
 	if err != nil {
 		return "", err

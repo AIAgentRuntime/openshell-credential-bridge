@@ -61,17 +61,11 @@ never renders), so its name carries the change.
 {{- define "bridge.config" -}}
 {{- $storageBackend := include "bridge.storageBackend" . -}}
 {{- $broker := .Values.broker -}}
-{{- $ttl := $broker.requestTTL -}}
-{{- $partPattern := "([0-9]+([.][0-9]*)?|[.][0-9]+)(ns|us|µs|μs|ms|s|m|h)" -}}
-{{- if not (regexMatch (printf "^[+]?(0|(%s)+)$" $partPattern) $ttl) }}{{ fail "broker.requestTTL must be a duration between 0 and 24h" }}{{ end }}
-{{- $nanos := 0.0 -}}
-{{- $scales := dict "ns" 1 "us" 1000 "µs" 1000 "μs" 1000 "ms" 1000000 "s" 1000000000 "m" 60000000000 "h" 3600000000000 -}}
-{{- range $part := regexFindAll $partPattern $ttl -1 -}}
-{{- $unit := regexFind "[^0-9.]+$" $part -}}
-{{- $nanos = addf $nanos (floor (mulf ($part | trimSuffix $unit | float64) (get $scales $unit))) -}}
-{{- end -}}
-{{- if gt $nanos 86400000000000.0 }}{{ fail "broker.requestTTL must be between 0 and 24h" }}{{ end }}
-{{- if and (not $broker.enabled) (gt $nanos 0.0) }}{{ fail "broker.requestTTL requires broker.enabled" }}{{ end }}
+{{/* mustDateModify uses Go's time.ParseDuration, just like the driver. */}}
+{{- $start := mustToDate "2006-01-02" "2000-01-01" -}}
+{{- $deadline := mustDateModify $broker.requestTTL $start -}}
+{{- if or ($deadline.Before $start) ($deadline.After (mustDateModify "24h" $start)) }}{{ fail "broker.requestTTL must be between 0 and 24h" }}{{ end }}
+{{- if and (not $broker.enabled) ($deadline.After $start) }}{{ fail "broker.requestTTL requires broker.enabled" }}{{ end }}
 {{- $checks := not (regexMatch "^(0|(0+([.]0+)?(h|m|s))+)$" $broker.checkInterval) -}}
 {{- $cadence := .Values.broker.checkInterval -}}
 {{- if and $checks (not (regexMatch "^([0-9]+([.][0-9]+)?(h|m|s))+$" $cadence)) }}{{ fail "broker.checkInterval must be 0s or a positive duration between 1s and 24h" }}{{ end }}

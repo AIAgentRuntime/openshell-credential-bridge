@@ -46,7 +46,7 @@ Repeat with a synthetic document that the same role must be denied. Expect `Perm
 | Gateway rejects the driver or socket path | Include the [Gateway overlay](../charts/openshell-credential-bridge/examples/openshell-values.yaml) and post-renderer on each upgrade. Check that the mounted TOML is a regular file. |
 | Unknown configuration field | Remove [retired settings](../README.md#migrate-to-broker-only-hcv) and verify both the sidecar and initializer use the same Broker-compatible image. |
 | Pod is Pending or the Job cannot start | Check available storage, the default StorageClass, node placement and image pull events. |
-| Credential storage unavailable | For a new empty store, run the one-time [initialization Job](../charts/openshell-credential-bridge/README.md#4-initialize-the-bridge-once). For an existing store, check the claim, permissions and matching encryption key. |
+| Credential storage unavailable | For a new empty store, run the one-time [initialization Job](../charts/openshell-credential-bridge/README.md#4-install-or-upgrade-the-bridge-release). For an existing store, check the claim, permissions and matching encryption key. |
 | Socket directory must be private | Keep the chart’s socket setup container. For custom manifests use a private directory shared by Gateway and Bridge, with no permissions for other users. |
 | Invalid encryption key | Check the Secret name and key `kek`, exactly 32 raw bytes, volume permissions and Pod group. Recover the original key for existing data. |
 | Workspace is unknown | Check OpenShell admission, the exact namespace spelling and whether the Pod restarted with the updated bindings. |
