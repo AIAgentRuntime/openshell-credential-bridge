@@ -522,3 +522,52 @@ func TestPartiallyReadBatchNeverRegisters(t *testing.T) {
 		t.Fatal("partial Vault result registered", err)
 	}
 }
+
+func TestUnrelatedUpdateDuringResolveAndFreshRead(t *testing.T) {
+	f := newFixture(t)
+	f.c.Reconcile(t.Context())
+	req := &credentials.StoreCredentialRequest{Workspace: "team-b", ProviderId: "other", Provider: "other", CredentialKey: "OTHER", Value: "managed"}
+	s, err := f.d.StoreCredential(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ExistingHandle = s.Handle
+	overlap := func(value string, read func() error) {
+		t.Helper()
+		started, release := make(chan struct{}), make(chan struct{})
+		f.r.started, f.r.release = started, release
+		done := make(chan error, 1)
+		go func() { done <- read() }()
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatal("Vault read did not start")
+		}
+		req.Value = value
+		_, err := f.d.StoreCredential(t.Context(), req)
+		close(release)
+		if readErr := <-done; readErr != nil {
+			t.Fatal(readErr)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	overlap("updated", func() error {
+		_, err := f.d.ResolveCredentials(t.Context(), &credentials.ResolveCredentialsRequest{Credentials: []*credentials.ResolveCredentialRequest{f.request}})
+		return err
+	})
+	if len(f.c.hints) != 1 {
+		t.Fatal("unrelated store dropped successful observation")
+	}
+	f.r.value = "B"
+	overlap("again", func() error { f.c.Reconcile(t.Context()); return nil })
+	if len(f.g.mutations) != 2 {
+		t.Fatal("unrelated store prevented fresh publication")
+	}
+	f.c.Reconcile(t.Context())
+	if len(f.g.mutations) != 2 {
+		t.Fatal("duplicate publication")
+	}
+}

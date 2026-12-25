@@ -392,10 +392,20 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		return nil, rpcError(err)
 	}
 	d.lifecycle.RLock()
-	if d.options.HCVObserver != nil && d.lifecycleEpoch == epoch {
+	defer d.lifecycle.RUnlock()
+	if d.options.HCVObserver != nil {
+		// An unrelated Store/Delete must not suppress an entire successful batch.
+		// Recheck the exact objects only if a mutation overlapped the reads.
+		if d.lifecycleEpoch != epoch {
+			for _, o := range observations {
+				obj, err := d.get(ctx, o.Key, o.Owner)
+				if err != nil || obj.ResourceVersion != o.ResourceVersion || obj.Owner != o.Owner {
+					return result, nil
+				}
+			}
+		}
 		d.options.HCVObserver.ObserveHCV(observations)
 	}
-	d.lifecycle.RUnlock()
 	return result, nil
 }
 
@@ -455,8 +465,6 @@ func rpcError(err error) error {
 		return status.Error(codes.Unavailable, "credential storage unavailable")
 	case errors.Is(err, backend.ErrUnauthenticated):
 		return status.Error(codes.Unauthenticated, "vault authentication failed")
-	case errors.Is(err, backend.ErrResourceExhausted):
-		return status.Error(codes.ResourceExhausted, "credential response budget exhausted")
 	case errors.Is(err, backend.ErrInvalidData):
 		return status.Error(codes.FailedPrecondition, "credential must be a nonempty string")
 	case errors.Is(err, backend.ErrTLS):

@@ -240,7 +240,10 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 	var owners []storage.Owner
 	for owner := range c.hints {
 		if owner.Workspace == ws && owner.ProviderID == p.GetMetadata().GetId() {
-			if owner.Provider != p.GetMetadata().GetName() || !keys[owner.CredentialKey] {
+			// Official GetProvider preserves key names for both redacted values
+			// and external handles. A Profile may still allow a removed key.
+			_, present := p.GetCredentials()[owner.CredentialKey]
+			if !present || owner.Provider != p.GetMetadata().GetName() || !keys[owner.CredentialKey] {
 				delete(c.hints, owner)
 			} else {
 				owners = append(owners, owner)

@@ -34,14 +34,11 @@ func (d *Driver) invalidateHCV(key storage.Key) {
 	}
 }
 
-// ReadObservedHCV revalidates the exact local object and its owner/version under
-// a Store/Delete lifecycle epoch, then strictly reads through its Broker.
+// ReadObservedHCV revalidates the exact local object and its owner/version before
+// and after the read, then strictly reads through its Broker.
 // Slow Vault reads never hold the lifecycle lock or serialize Store operations.
 // It does not claim this object is Gateway's current hidden credential handle.
 func (d *Driver) ReadObservedHCV(ctx context.Context, observation HCVObservation) (string, error) {
-	d.lifecycle.RLock()
-	epoch := d.lifecycleEpoch
-	d.lifecycle.RUnlock()
 	if observation.Key.ObjectType != storage.TypeReference {
 		return "", status.Error(codes.FailedPrecondition, "ordinary HCV observation required")
 	}
@@ -81,9 +78,6 @@ func (d *Driver) ReadObservedHCV(ctx context.Context, observation HCVObservation
 	}
 	d.lifecycle.RLock()
 	defer d.lifecycle.RUnlock()
-	if d.lifecycleEpoch != epoch {
-		return "", status.Error(codes.Aborted, "HCV observation changed during read")
-	}
 	current, err := d.get(ctx, observation.Key, observation.Owner)
 	if err != nil {
 		return "", err

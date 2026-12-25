@@ -313,3 +313,29 @@ func TestDeletedObservationsRetireProviderPendingBeforeRead(t *testing.T) {
 		})
 	}
 }
+
+func TestRemovedProviderKeyDoesNotBlockSibling(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			c, g, r, _ := batchFixture(2)
+			c.Reconcile(t.Context())
+			if pending {
+				g.updateErr = errors.New("uncertain")
+				r.values["KEY_00000"] = "B"
+				c.Reconcile(t.Context())
+				g.updateErr = nil
+			}
+			before, reads := len(g.mutations), r.reads["KEY_00000"]
+			delete(g.provider.Credentials, "KEY_00000")
+			g.provider.Metadata.ResourceVersion++
+			r.failures["KEY_00000"] = errors.New("gone")
+			r.values["KEY_00001"] = "B"
+			for range 3 {
+				c.Reconcile(t.Context())
+			}
+			if len(g.mutations) != before+1 || len(c.hints) != 1 || r.reads["KEY_00000"] != reads || g.mutations[before].generation == g.mutations[before-1].generation {
+				t.Errorf("mutations=%d reads=%v", len(g.mutations), r.reads)
+			}
+		})
+	}
+}
