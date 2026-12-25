@@ -11,10 +11,12 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	datamodel "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
 	openshell "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -67,14 +69,33 @@ type Publication struct {
 	MutationID         string
 	ResourceVersion    uint64
 	TargetReceiptCount int
+	Targets            []DeliveryTarget
+}
+
+const MaxLoggedDeliveryTargets = 16
+
+// DeliveryTarget contains only scoped acceptance identity, never a proto payload.
+type DeliveryTarget struct {
+	SandboxID               string `json:"sandbox_id"`
+	Sandbox                 string `json:"sandbox"`
+	ReceiptID               string `json:"receipt_id"`
+	ProviderResourceVersion uint64 `json:"provider_resource_version"`
+	ProviderEnvRevision     uint64 `json:"provider_env_revision"`
+	ConfigRevision          uint64 `json:"config_revision"`
 }
 
 // Client is one local Gateway control-plane connection. Workspace identity is
 // supplied per named workspace RPC; ListProviders always uses all_workspaces.
 type Client struct {
-	conn    *grpc.ClientConn
-	api     openshell.OpenShellClient
-	timeout time.Duration
+	conn                 *grpc.ClientConn
+	api                  openshell.OpenShellClient
+	timeout              time.Duration
+	publicationMu        sync.Mutex
+	publicationStopping  bool
+	publicationActive    int
+	publicationIdle      chan struct{}
+	recentDeliveryAt     time.Time
+	recentDeliveryExpiry time.Time
 }
 
 // Dial opens a TLS-only Gateway connection with the configured client
@@ -230,68 +251,6 @@ func (c *Client) RefreshOwned(ctx context.Context, workspace, providerName, cred
 	return response != nil && len(response.GetCredentials()) != 0, nil
 }
 
-// PushCredentialReference re-submits one credential's hcv: reference on the
-// named Provider so the Gateway re-stores the reference and delivers the
-// current Vault value to attached sandboxes. Only the reference crosses this
-// boundary, never a resolved value.
-func (c *Client) PushCredentialReference(ctx context.Context, workspace, providerName, credentialKey, reference string) error {
-	if strings.TrimSpace(workspace) == "" || strings.TrimSpace(providerName) == "" ||
-		strings.TrimSpace(credentialKey) == "" || strings.TrimSpace(reference) == "" {
-		return fmt.Errorf("%w: workspace, provider, credential and reference are required", ErrBinding)
-	}
-	const maxAttempts = 10
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Duration(attempt) * 5 * time.Millisecond):
-			}
-		}
-		provider, err := c.GetProvider(ctx, workspace, providerName)
-		if err != nil {
-			return err
-		}
-		if provider.GetMetadata() == nil {
-			return fmt.Errorf("%w: Gateway returned an incomplete provider", ErrBinding)
-		}
-		requestID, err := newRequestID()
-		if err != nil {
-			return errors.New("cannot allocate Gateway request ID")
-		}
-		req := &openshell.UpdateProviderRequest{
-			WorkspaceScope: namedWorkspaceScope(workspace),
-			Provider: &datamodel.Provider{
-				Metadata: &datamodel.ObjectMeta{
-					Name: providerName, Workspace: workspace,
-					ResourceVersion: provider.GetMetadata().GetResourceVersion(),
-				},
-				Type:             provider.GetType(),
-				ProfileWorkspace: provider.GetProfileWorkspace(),
-				Credentials:      map[string]string{credentialKey: reference},
-			},
-			RequestId: requestID,
-		}
-		rpcCtx, cancel := c.rpcContext(ctx)
-		response, err := c.api.UpdateProvider(rpcCtx, req)
-		cancel()
-		if err == nil {
-			if response == nil || response.GetProvider() == nil || response.GetProvider().GetMetadata() == nil {
-				return fmt.Errorf("%w: Gateway returned no provider after credential injection", ErrUncertain)
-			}
-			return nil
-		}
-		if status.Code(err) == codes.Aborted {
-			continue
-		}
-		return sanitizeRPCError(err, "Gateway provider credential injection failed")
-	}
-	return fmt.Errorf("%w: Gateway provider CAS conflicted repeatedly", ErrUncertain)
-}
-
-// Preflight re-reads and validates a discovered instance immediately before
-// publication. The credential key may be absent when a static optional
-// credential has not yet been published.
 func (c *Client) Preflight(ctx context.Context, target Target) (*datamodel.Provider, error) {
 	if err := validateTarget(target); err != nil {
 		return nil, err
@@ -348,7 +307,7 @@ func (c *Client) PublishGenerationResult(ctx context.Context, target Target, exp
 		}
 		req := updateRequest(target, provider.GetMetadata().GetResourceVersion(), expiresAt, requestID)
 		rpcCtx, cancel := c.rpcContext(ctx)
-		response, err := c.api.UpdateProvider(rpcCtx, req)
+		response, err := c.updateProvider(rpcCtx, req)
 		cancel()
 		if err == nil {
 			return publicationFromResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), response)
@@ -361,7 +320,7 @@ func (c *Client) PublishGenerationResult(ctx context.Context, target Target, exp
 				return Publication{}, ctxErr
 			}
 			replayCtx, replayCancel := c.rpcContext(ctx)
-			replay, replayErr := c.api.UpdateProvider(replayCtx, req)
+			replay, replayErr := c.updateProvider(replayCtx, req)
 			replayCancel()
 			if replayErr == nil {
 				return publicationFromResponse(target, req.GetProvider().GetMetadata().GetResourceVersion(), replay)
@@ -426,7 +385,21 @@ func publicationFromResponse(target Target, previousVersion uint64, response *op
 	if provider.GetMetadata().GetResourceVersion() <= previousVersion {
 		return Publication{}, fmt.Errorf("%w: Gateway did not advance provider resource version", ErrUncertain)
 	}
-	return Publication{MutationID: response.GetMutationId(), ResourceVersion: provider.GetMetadata().GetResourceVersion(), TargetReceiptCount: len(response.GetTargetReceipts())}, nil
+	publication := Publication{MutationID: response.GetMutationId(), ResourceVersion: provider.GetMetadata().GetResourceVersion(), TargetReceiptCount: len(response.GetTargetReceipts())}
+	for i, receipt := range response.GetTargetReceipts() {
+		if i >= MaxLoggedDeliveryTargets {
+			break
+		}
+		if receipt == nil || receipt.GetWorkspace() != target.Workspace || receipt.GetProvider() != target.ProviderName || receipt.GetMutationId() != response.GetMutationId() {
+			continue
+		}
+		desired := receipt.GetDesired()
+		if desired == nil || (desired.GetProviderId() != "" && desired.GetProviderId() != target.ProviderID) {
+			continue
+		}
+		publication.Targets = append(publication.Targets, DeliveryTarget{SandboxID: observe.SafeLabel(desired.GetSandboxId()), Sandbox: observe.SafeLabel(desired.GetSandbox()), ReceiptID: observe.SafeLabel(receipt.GetReceiptId()), ProviderResourceVersion: desired.GetProviderResourceVersion(), ProviderEnvRevision: desired.GetProviderEnvRevision(), ConfigRevision: desired.GetConfigRevision()})
+	}
+	return publication, nil
 }
 
 func isOwnedDeliveryGeneration(value string) bool {

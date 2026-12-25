@@ -1,8 +1,8 @@
 // Package identity owns everything about authenticating to Vault as a
 // persona and reading as that persona: session creation and deduplication,
 // per-identity Vault target (address, namespace, CA), bounded live sessions,
-// and revocation with cache eviction. The Credential Driver and the tenant
-// Secret Provider are consumers; neither builds Vault clients itself.
+// and revocation with cache eviction. Broker runtime factories select explicit workspace identities; callers cannot
+// override those identities through credential requests.
 package identity
 
 import (
@@ -38,13 +38,13 @@ var (
 // Enterprise namespaces or clusters are simply two Specs.
 type Spec struct {
 	TokenNamespace, ServiceAccount string // TokenRequest target, never a signed token
-	ID                             string // stable, e.g. "default", "role:tenant-a", "ns:t-50933-rt-1"
+	ID                             string // stable workspace identity, e.g. "workspace:tenant-a"
 	Address                        string
 	Namespace                      string // Vault Enterprise namespace; empty = default
 	CAFile                         string // empty = system roots
 	Mount                          string // Kubernetes auth mount
 	Role                           string
-	JWT                            string // foreign service-account JWT; empty = the Bridge's projected token
+	JWT                            string // low-level factory input; the Bridge rejects supplied JWTs and uses TokenRequest
 	Timeout                        time.Duration
 	Retry                          config.Retry
 }
@@ -52,8 +52,8 @@ type Spec struct {
 // Factory builds the underlying Vault client for a Spec. Injected for tests.
 type Factory func(Spec) (*vault.Client, error)
 
-// Identity is one live persona: a deduplicated Vault session plus a bounded
-// read cache. Sessions are shared across Specs that name the same target.
+// Identity is one live persona: a deduplicated Vault session plus an optional
+// TTL read cache. Sessions are shared across Specs that name the same target.
 type Identity struct {
 	spec     Spec
 	client   *vault.Client
@@ -70,7 +70,7 @@ func (i *Identity) ID() string { return i.spec.ID }
 func (i *Identity) Spec() Spec { return i.spec }
 
 // Read returns the KV v2 data map under this identity, without cache. The
-// tenant Secret Provider uses it for rotation refreshes.
+// Broker workspace resolver uses it for role-scoped fresh reads.
 func (i *Identity) Read(ctx context.Context, mount, path string) (map[string]any, error) {
 	i.mu.Lock()
 	revoked := i.revoked
@@ -95,12 +95,11 @@ func (i *Identity) WriteField(ctx context.Context, mount, path, key, value strin
 }
 
 // Resolver exposes the identity's cached read path to the Credential Driver.
-// It satisfies tenants.TenantResolver, which is how an onboarded tenant's
-// persona reaches the driver's per-workspace resolution.
+// Runtime Broker routing uses only explicitly configured workspace identities.
 func (i *Identity) Resolver() *cache.Resolver { return i.resolver }
 
 // Resolve and Forget forward to the identity's own cache so *Identity itself
-// satisfies tenants.TenantResolver.
+// satisfies the scoped resolver interface.
 func (i *Identity) Resolve(ctx context.Context, refs []backend.Reference) ([]string, error) {
 	return i.resolver.Resolve(ctx, refs)
 }
@@ -238,6 +237,7 @@ func (m *Manager) Revoke(id string) error {
 		for _, k := range keys {
 			if e, ok := m.live[k]; ok {
 				e.stop()
+				e.resolver.Close()
 				delete(m.live, k)
 			}
 		}

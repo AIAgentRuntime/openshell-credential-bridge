@@ -125,6 +125,19 @@ func (r *Registry) SetForProfile(workspace, profileID, fingerprint, reference, t
 }
 
 func (r *Registry) Lookup(ctx context.Context, owner Owner, reference string) (Value, bool, error) {
+	return r.lookup(ctx, owner, reference, nil)
+}
+
+// LookupObserved reports the token state observed under the existing lookup lock.
+// On refresh failure this is the last state observed before refresh/wait, not
+// an additional lookup or a claim about the state after a concurrent mutation.
+func (r *Registry) LookupObserved(ctx context.Context, owner Owner, reference string) (Value, bool, string, error) {
+	observed := "not_observed"
+	value, matched, err := r.lookup(ctx, owner, reference, &observed)
+	return value, matched, observed, err
+}
+
+func (r *Registry) lookup(ctx context.Context, owner Owner, reference string, observed *string) (Value, bool, error) {
 	if r == nil {
 		return Value{}, false, nil
 	}
@@ -137,6 +150,15 @@ func (r *Registry) Lookup(ctx context.Context, owner Owner, reference string) (V
 			return Value{}, false, nil
 		}
 		now := r.now()
+		if observed != nil {
+			*observed = "missing"
+			if current.value.Token != "" {
+				*observed = "expired"
+				if current.value.ExpiresAt.After(now) {
+					*observed = "valid"
+				}
+			}
+		}
 		if current.value.Token != "" && current.value.ExpiresAt.After(now) {
 			value := current.value
 			r.mu.Unlock()

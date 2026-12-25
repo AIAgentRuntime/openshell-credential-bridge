@@ -1,17 +1,9 @@
-# Alternative mode only. For tenant.workspaces, use workspace-policy-values.yaml.
+# Broker-only HCV example. Replace every workspace, SA and role explicitly.
 vault:
   address: https://vault.example.com:8200
-  allowedPrefixes:
-    - mount: secret
-      prefix: tenant-a/
-  auth:
-    role: team-a-openshell
-    jwtAudience: vault
-
-# Required: set driver.image.tag to an image containing the PostgreSQL backend.
+  auth: {}
 storage:
   backend: postgres
-  # The Secret item contains the DSN bytes. Do not put the DSN in this file.
   postgres:
     existingSecret: tenant-a-bridge-postgres
     secretKey: dsn
@@ -20,3 +12,11 @@ storage:
     existingSecret: tenant-a-bridge-kek
     secretKey: kek
     kekId: v1
+broker:
+  enabled: true
+  audience: vault
+tenant:
+  workspaces:
+    - workspace: tenant-a
+      sa: vault-sa
+      role: team-a-openshell

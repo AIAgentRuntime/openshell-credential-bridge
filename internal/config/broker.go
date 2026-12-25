@@ -7,16 +7,14 @@ import (
 	"time"
 )
 
-// Broker is an exclusive alternative to the static Gateway Vault identity.
+// Broker is the only HCV authentication mode; no default Vault identity exists.
 // Each binding key is both the Gateway workspace and the target Kubernetes NS.
 type Broker struct {
-	StaleIfError   time.Duration      `yaml:"staleIfError"`
-	RequestTTL     time.Duration      `yaml:"requestTTL"`
-	PolicyOnly     bool               `yaml:"policyOnly"`
-	Enabled        bool               `yaml:"enabled"`
-	Audience       string             `yaml:"audience"`
-	Bindings       map[string]Binding `yaml:"bindings"`
-	TokenDirectory string             `yaml:"tokenDirectory"`
+	CheckInterval time.Duration      `yaml:"checkInterval"`
+	RequestTTL    time.Duration      `yaml:"requestTTL"`
+	Enabled       bool               `yaml:"enabled"`
+	Audience      string             `yaml:"audience"`
+	Bindings      map[string]Binding `yaml:"-"`
 }
 
 type Binding struct {
@@ -26,38 +24,52 @@ type Binding struct {
 
 var dnsLabel = regexp.MustCompile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 
-func (c Config) validateBroker() error {
-	b := c.Broker
-	if b.StaleIfError < 0 || b.StaleIfError > 24*time.Hour || (b.StaleIfError > 0 && b.RequestTTL <= 0) {
-		return errors.New("broker.staleIfError requires positive requestTTL and a window between 0 and 24h")
+// Tenant is only the static workspace identity input, not a management API.
+type Tenant struct {
+	Workspaces []Workspace `yaml:"workspaces"`
+}
+
+type Workspace struct {
+	Workspace string `yaml:"workspace"`
+	SA        string `yaml:"sa"`
+	Role      string `yaml:"role"`
+}
+
+// Compile only validated input. Clear any previously derived map before failure;
+// repeated validation always rebuilds from the single user-facing list.
+func (c *Config) validateBroker() error {
+	c.Broker.Bindings = nil
+	bindings := make(map[string]Binding, len(c.Tenant.Workspaces))
+	for _, w := range c.Tenant.Workspaces {
+		if _, exists := bindings[w.Workspace]; exists {
+			return errors.New("duplicate tenant workspace")
+		}
+		bindings[w.Workspace] = Binding{SA: w.SA, Role: w.Role}
+	}
+	broker := c.Broker
+	broker.Bindings = bindings
+	if err := broker.Validate(); err != nil {
+		return err
+	}
+	c.Broker.Bindings = bindings
+	return nil
+}
+
+func (b Broker) Validate() error {
+	if b.CheckInterval < 0 || b.CheckInterval > 24*time.Hour || (b.CheckInterval > 0 && b.CheckInterval < time.Second) {
+		return errors.New("broker.checkInterval must be 0 or between 1s and 24h")
 	}
 	if b.RequestTTL < 0 || b.RequestTTL > 24*time.Hour {
 		return errors.New("broker.requestTTL must be between 0 and 24h")
 	}
 	if !b.Enabled {
-		if b.PolicyOnly || len(b.Bindings) > 0 || b.TokenDirectory != "" || b.RequestTTL != 0 || b.StaleIfError != 0 {
+		if len(b.Bindings) > 0 || b.RequestTTL != 0 || b.CheckInterval != 0 {
 			return errors.New("broker bindings and tokens require broker.enabled")
 		}
 		return nil
 	}
-	if c.Reader.Backend != "vault" || len(c.Vault.Auth.Roles) > 0 {
-		return errors.New("broker requires Vault without static workspace roles")
-	}
-	if c.PrivateKeyJWT.Enabled && !b.PolicyOnly {
-		return errors.New("broker privateKeyJWT requires explicit policyOnly mode")
-	}
-	if b.PolicyOnly {
-		if c.Server.AdminAddress != "" || b.TokenDirectory != "" {
-			return errors.New("policy-only broker cannot use a management API or registration tokens")
-		}
-	} else if c.Server.AdminAddress == "" {
-		return errors.New("mapping broker requires management API")
-	}
 	if !validIdentity(b.Audience) || len(b.Bindings) == 0 || len(b.Bindings) > maxWorkspaceRoles {
 		return errors.New("broker requires audience and 1-256 bindings")
-	}
-	if b.TokenDirectory != "" && !absoluteFile(b.TokenDirectory) {
-		return errors.New("broker.tokenDirectory must be absolute")
 	}
 	for ws, binding := range b.Bindings {
 		if len(ws) > 63 || !dnsLabel.MatchString(ws) || len(binding.SA) > 253 || !validIdentity(binding.Role) {

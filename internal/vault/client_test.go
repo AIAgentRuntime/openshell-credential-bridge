@@ -665,6 +665,25 @@ func TestEmptyOrMissingProjectedJWTDoesNotFallBack(t *testing.T) {
 	}
 }
 
+func TestJWTSourceFailureDoesNotReadMountedFile(t *testing.T) {
+	cfg := testConfig(t, "https://vault.invalid")
+	if err := os.WriteFile(cfg.Auth.JWTPath, []byte("mounted-file-must-not-be-used"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(cfg, WithJWTSource(func(context.Context) (string, error) {
+		return "", errors.New("token request denied")
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.http.CloseIdleConnections)
+	_, err = c.login(t.Context())
+	var detail *diagnosticError
+	if !errors.As(err, &detail) || detail.reason != "token_request_failed" || strings.Contains(err.Error(), "mounted-file-must-not-be-used") {
+		t.Fatal(err)
+	}
+}
+
 func TestGenericRevokedTokenRecoversWithoutBodyMarkers(t *testing.T) {
 	var logins, lookups atomic.Int32
 	var revoked atomic.Bool

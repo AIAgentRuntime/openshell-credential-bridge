@@ -234,3 +234,34 @@ func TestControllerRefreshSameTokenAndExpiryDoesNotRepublish(t *testing.T) {
 		t.Fatal("unchanged token and expiry caused duplicate publication or immediate remint")
 	}
 }
+
+func TestControllerWarmTokenSkipsFailingKeySourceUntilDue(t *testing.T) {
+	f := newRefreshFixture(t, 30*time.Second, 10*time.Second, 1)
+	reads := 0
+	f.c.reader = refreshReaderFunc(func(context.Context, string, string, string) (string, error) {
+		reads++
+		return "", errors.New("fixture permission denied")
+	})
+	old := f.state()
+	f.advance(20*time.Second - time.Nanosecond)
+	f.reconcile()
+	if reads != 0 || f.calls.Load() != 1 {
+		t.Fatal("warm token touched key source")
+	}
+	f.advance(time.Nanosecond)
+	f.reconcile()
+	if reads != 1 || f.calls.Load() != 1 || len(f.g.updates) != 1 || !f.state().expiresAt.Equal(old.expiresAt) {
+		t.Fatal("failed due key read exchanged or published")
+	}
+	f.advance(10 * time.Second)
+	value, err := f.c.ensureToken(t.Context(), instanceKey{workspace: "team-a", providerID: "0", credentialKey: "access_token"}, false, "memory_resolve")
+	if err == nil || value.Token != "" || len(f.g.updates) != 1 {
+		t.Fatal("expired key failure served or published token")
+	}
+}
+
+type refreshReaderFunc func(context.Context, string, string, string) (string, error)
+
+func (f refreshReaderFunc) Read(ctx context.Context, workspace, source, reference string) (string, error) {
+	return f(ctx, workspace, source, reference)
+}

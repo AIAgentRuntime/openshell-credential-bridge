@@ -99,7 +99,7 @@ func TestPostgresConnectionErrorRedactsDSN(t *testing.T) {
 
 func TestStorageStartupAndRestart(t *testing.T) {
 	t.Parallel()
-	cfg := startupConfig(t, "http://127.0.0.1:1", false)
+	cfg := startupConfig(t)
 	logger := slog.New(slog.DiscardHandler)
 	request := &pb.StoreCredentialRequest{
 		Workspace: "default", ProviderId: "sandbox-id", Provider: "sandbox-ssh-sandbox-id",

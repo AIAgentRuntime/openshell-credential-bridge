@@ -2,8 +2,6 @@ package privatejwt
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -64,39 +62,6 @@ func (g *gatedPublishGateway) PublishGeneration(ctx context.Context, target gate
 	return g.fakeControllerGateway.PublishGeneration(ctx, target, expiresAt)
 }
 
-type locatorReader struct {
-	mu         sync.Mutex
-	keys       map[string]string
-	calls      []string
-	denyPrefix string
-}
-
-func (r *locatorReader) Read(_ context.Context, _, _, locator string) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, locator)
-	if r.denyPrefix != "" && strings.HasPrefix(locator, r.denyPrefix) {
-		return "", errors.New("no output file mapping")
-	}
-	value, ok := r.keys[locator]
-	if !ok {
-		return "", errors.New("unmapped locator")
-	}
-	return value, nil
-}
-
-func (r *locatorReader) tokenRefCalls() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	n := 0
-	for _, call := range r.calls {
-		if strings.HasPrefix(call, r.denyPrefix) {
-			n++
-		}
-	}
-	return n
-}
-
 type installedBinding struct {
 	name, key, ref string
 }
@@ -135,45 +100,23 @@ func skipBinding(first, name, key string) bool {
 func TestControllerInstallsAllMemoryBindingsBeforeBlockedIO(t *testing.T) {
 	tests := []struct {
 		name         string
-		filesSource  bool
 		blockMint    bool
 		blockPublish bool
 	}{
 		{name: "blocked token exchange still has sibling memory binding", blockMint: true},
 		{name: "blocked gateway publish still has sibling memory binding", blockPublish: true},
-		{name: "files source without output mapping does not fall back during blocked exchange", filesSource: true, blockMint: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			profile := testTwoCredentialProfile()
-			for _, credential := range profile.Credentials {
-				name := credential.GetName()
-				if profile.Annotations[credentialAnnotation(name, "kind")] != KindPrivateJWTRefresh {
-					continue
-				}
-				profile.Annotations[credentialAnnotation(name, "source_poll_interval")] = "1ns"
-				if tt.filesSource {
-					profile.Annotations[credentialAnnotation(name, "source")] = "files"
-				}
-			}
 			innerGateway := &fakeControllerGateway{
 				providers: []*datamodel.Provider{testProviderType("p1", "one", "billing-oidc")},
 				profiles:  map[string]*openshell.ProviderProfile{"billing-oidc": profile},
 			}
 			gate := newIOGate()
 			reader := Reader(&fakeControllerReader{values: []string{"key-a", "key-b", "key-c", "key-d"}})
-			var loc *locatorReader
-			if tt.filesSource {
-				loc = &locatorReader{
-					keys: map[string]string{
-						"hcv:secret/data/keys/api#private_key":     "key-a",
-						"hcv:secret/data/keys/billing#private_key": "key-b",
-					},
-					denyPrefix: "hcv:secret/data/tokens/",
-				}
-				reader = loc
-			}
+
 			controller, err := NewController(nil, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: innerGateway}}, reader, &fakeControllerWriter{}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -221,11 +164,7 @@ func TestControllerInstallsAllMemoryBindingsBeforeBlockedIO(t *testing.T) {
 			if checked == 0 {
 				t.Fatalf("first IO %q left no sibling binding to observe", first)
 			}
-			if loc != nil {
-				if n := loc.tokenRefCalls(); n != 0 {
-					t.Fatalf("files mode read access_token_ref %d times without an output mapping", n)
-				}
-			}
+
 			release()
 			<-done
 		})

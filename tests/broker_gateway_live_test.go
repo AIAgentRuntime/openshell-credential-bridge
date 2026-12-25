@@ -24,7 +24,7 @@ import (
 
 // TestLiveBrokerGateway requires two preconfigured synthetic workspaces and a
 // test-only mTLS operator. See docs/broker-acceptance.md for the fixture.
-// It never changes the workspace mapping, Vault policy or KV data.
+// It never changes workspace bindings, Vault policy or KV data.
 func TestLiveBrokerGateway(t *testing.T) {
 	address := os.Getenv("OCB_QA_GATEWAY")
 	if address == "" {
@@ -79,16 +79,19 @@ func TestLiveBrokerGateway(t *testing.T) {
 						}
 					})
 				}
-				if source != target {
-					if status.Code(err) != codes.PermissionDenied {
-						t.Fatalf("expected cross-workspace denial, got %s", status.Code(err))
-					}
+				if source != target && status.Code(err) == codes.PermissionDenied {
 					return
 				}
 				if err != nil {
 					t.Fatalf("create provider: %s", status.Code(err))
 				}
 				out, err := client.GetProviderCredentials(ctx, &gateway.GetProviderCredentialsRequest{WorkspaceScope: scope, Name: name, CredentialKeys: []string{key}})
+				if source != target {
+					if status.Code(err) != codes.PermissionDenied {
+						t.Fatal("cross-workspace document read was not denied")
+					}
+					return
+				}
 				if err != nil {
 					t.Fatalf("resolve provider: %s", status.Code(err))
 				}

@@ -8,6 +8,7 @@ import (
 
 var (
 	ErrForbidden         = errors.New("vault permission denied")
+	ErrFieldMissing      = errors.New("credential field missing")
 	ErrNotFound          = errors.New("credential not found")
 	ErrTransient         = errors.New("vault temporarily unavailable")
 	ErrUnauthenticated   = errors.New("vault authentication failed")
@@ -40,10 +41,25 @@ type Reference struct {
 	Key   string
 }
 
-// Prefix allows an exact logical KV path, or descendants of a logical directory
-// when it ends with a slash, on exactly one mount. Empty or "*" allows all
-// logical paths on that mount.
-type Prefix struct {
-	Mount  string `yaml:"mount"`
-	Prefix string `yaml:"prefix"`
+// ReadDiagnostic preserves only a bounded HTTP status alongside a sanitized cause.
+// Its cause must be a public backend category, never an SDK error.
+type ReadDiagnostic struct {
+	cause  error
+	status int
+}
+
+func (e *ReadDiagnostic) Error() string { return e.cause.Error() }
+func (e *ReadDiagnostic) Unwrap() error { return e.cause }
+func WithReadStatus(cause error, status int) error {
+	if status < 100 || status > 599 {
+		return cause
+	}
+	return &ReadDiagnostic{cause: cause, status: status}
+}
+func ReadStatus(err error) int {
+	var detail *ReadDiagnostic
+	if errors.As(err, &detail) {
+		return detail.status
+	}
+	return 0
 }

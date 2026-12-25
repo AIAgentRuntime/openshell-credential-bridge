@@ -1,6 +1,6 @@
 # Documentation
 
-New here? Start with the [one-minute overview](../README.md). These guides use OpenShell Gateway 0.1.11 and Vault KV v2. The main setup uses `tenant.workspaces` and lets Vault policies control access.
+New here? Start with the [one-minute overview](../README.md). These guides use OpenShell Gateway 0.1.11 and Vault KV v2. The main setup uses explicit `tenant.workspaces`; only the selected workspace Vault role authorizes HCV documents.
 
 | Task | Guide |
 | --- | --- |
@@ -17,8 +17,5 @@ New here? Start with the [one-minute overview](../README.md). These guides use O
 
 These topics are independent of the first installation.
 
-- [Optional field registration](tenant-api-testing.md) applies only to installations that enable the management API.
-- [Managing tenants with ocbctl](ocbctl.md) uses the management API from inside the Bridge container, without curl.
-- [Vault inject](use-case-vault-inject.md) pushes mapped value changes into Gateway provider credentials for registration-based installations.
-- [Other credential sources and storage options](advanced.md) covers static Vault access, mounted files, PostgreSQL and token exchange.
+- [Other credential sources and storage options](advanced.md) covers encrypted storage, PostgreSQL and Broker-backed token exchange.
 - [Contributing](../CONTRIBUTING.md), [security reporting](../SECURITY.md), [release process](releasing.md) and [version history](../CHANGELOG.md).

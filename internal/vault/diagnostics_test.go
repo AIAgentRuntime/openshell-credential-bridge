@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/cache"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/observe"
 )
 
@@ -278,5 +279,43 @@ func TestDeletedSecretDiagnosticsPreserveHTTPStatus(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("deleted secret failure not logged")
+	}
+}
+
+func TestReadDiagnosticSurvivesCache(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "http404", true: "fieldMissing"}[missing], func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/login") {
+					authJSON(t, w, "diagnostic-token-canary", 3600, true)
+					return
+				}
+				if !missing {
+					writeJSON(t, w, 404, map[string]any{"errors": []string{"diagnostic-body-canary"}})
+					return
+				}
+				writeJSON(t, w, 200, map[string]any{"data": map[string]any{"data": map[string]any{"other": "diagnostic-body-canary"}, "metadata": map[string]any{"version": 1}}})
+			}))
+			defer s.Close()
+			c := newClient(t, testConfig(t, s.URL))
+			var logs bytes.Buffer
+			c.SetObserver(observe.New(slog.New(slog.NewJSONHandler(&logs, nil))))
+			resolver, err := cache.New(c, "", cache.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = resolver.Resolve(t.Context(), []backend.Reference{{Mount: "private-mount", Path: "private-path", Key: "private_key"}})
+			if !errors.Is(err, backend.ErrNotFound) {
+				t.Fatal(err)
+			}
+			if missing {
+				if !errors.Is(err, backend.ErrFieldMissing) || backend.ReadStatus(err) != 0 {
+					t.Fatal("field missing confused with HTTP404")
+				}
+			} else if backend.ReadStatus(err) != 404 || errors.Is(err, backend.ErrFieldMissing) {
+				t.Fatal("HTTP404 metadata lost")
+			}
+			diagnosticLogs(t, &logs)
+		})
 	}
 }

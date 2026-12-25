@@ -121,6 +121,7 @@ func testResolver(t *testing.T, reader backend.Reader, options Options) (*Resolv
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(r.Close)
 	clock := &testClock{}
 	r.now = clock.now
 	return r, clock
@@ -153,7 +154,6 @@ func TestNewRejectsInvalidOptions(t *testing.T) {
 		options Options
 	}{
 		{"negative ttl", Options{TTL: -time.Second}},
-		{"zero capacity", Options{TTL: time.Minute}},
 		{"negative capacity", Options{TTL: time.Minute, MaxEntries: -1}},
 	}
 	for _, tc := range cases {
@@ -437,6 +437,9 @@ func TestResolveZeroTTLAlwaysReadsAndNeverFallsBack(t *testing.T) {
 	}
 	if got := r.Stats(); got != (Stats{Miss: 3}) {
 		t.Fatalf("Stats = %+v, want 3 misses only", got)
+	}
+	if r.timer != nil || r.lru.Len() != 0 || r.expires.Len() != 0 || r.paths != nil || r.gates != nil {
+		t.Fatal("TTL zero allocated cache state or scheduled expiry")
 	}
 	// Disabled caching does not impose a capacity.
 	if _, err := New(reader, "", Options{MaxEntries: -1}); err != nil {

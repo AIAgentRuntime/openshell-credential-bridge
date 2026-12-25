@@ -54,7 +54,7 @@ func diagnosticFailure(ctx context.Context, err error, operation string, auth bo
 	if errors.As(err, &response) {
 		detail.status = response.StatusCode
 	}
-	return detail
+	return backend.WithReadStatus(detail, detail.status)
 }
 
 func diagnosticCause(err, cause error) error {

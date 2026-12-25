@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"unicode"
 
 	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/credentials/v1"
@@ -36,25 +37,14 @@ type Resolver interface {
 }
 
 type Options struct {
-	// PolicyOnlyBroker delegates Vault path authority to an explicitly selected
-	// workspace identity. Active reads still require AuthorizeField + Resolvers.
-	PolicyOnlyBroker bool
-	AuthorizeField   func(string, backend.Reference) bool
-	Logger           *slog.Logger
-	AllowedPrefixes  []backend.Prefix
-	AllowManaged     bool
-	// Resolvers gives a workspace its own Vault identity and cache. A workspace
-	// it does not recognize uses the default resolver passed to New.
-	//
-	// Optional and consulted per call, so a late registrant (an API-onboarded
-	// tenant) takes effect without rebuilding the driver. The lookup must be
-	// safe for concurrent use; returning nil means "use the default".
-	Resolvers func(workspace string) Resolver
-	// WorkspacePrefixes narrows reference authorization per workspace, e.g.
-	// to the prefixes derived from that workspace's onboarded tenant
-	// mappings. When it returns false the workspace is unconstrained beyond
-	// AllowedPrefixes.
-	WorkspacePrefixes func(workspace string) ([]backend.Prefix, bool)
+	// HCVObserver receives only completed ordinary reference batches.
+	HCVObserver  HCVObserver
+	Logger       *slog.Logger
+	AllowManaged bool
+	// BrokerResolvers returns only explicitly configured workspace Broker identities.
+	// Nil means denied, never a default identity or ambient reader.
+	BrokerResolvers func(string) Resolver
+
 	// MemoryTokens contains only explicitly registered private_key_jwt bindings.
 	// Ordinary references continue through the configured resolver.
 	MemoryTokens *tokenregistry.Registry
@@ -62,25 +52,24 @@ type Options struct {
 
 type Driver struct {
 	pb.UnimplementedCredentialDriverServer
-	resolver Resolver
-	store    storage.ObjectStore
-	codec    *crypto.Codec
-	options  Options
+	store          storage.ObjectStore
+	codec          *crypto.Codec
+	options        Options
+	lifecycle      sync.RWMutex
+	lifecycleEpoch uint64
 }
 
-func New(resolver Resolver, store storage.ObjectStore, codec *crypto.Codec, options Options) *Driver {
-	return &Driver{resolver: resolver, store: store, codec: codec, options: options}
+func New(store storage.ObjectStore, codec *crypto.Codec, options Options) *Driver {
+	return &Driver{store: store, codec: codec, options: options}
 }
 
 // resolverFor selects the identity a workspace resolves under. Each identity
 // owns a separate cache, so one workspace never reads another's cached value.
 func (d *Driver) resolverFor(workspace string) Resolver {
-	if d.options.Resolvers != nil {
-		if r := d.options.Resolvers(workspace); r != nil {
-			return r
-		}
+	if workspace != "" && d.options.BrokerResolvers != nil {
+		return d.options.BrokerResolvers(workspace)
 	}
-	return d.resolver
+	return nil
 }
 
 func (d *Driver) GetCapabilities(_ context.Context, req *pb.GetCredentialDriverCapabilitiesRequest) (*pb.GetCredentialDriverCapabilitiesResponse, error) {
@@ -207,11 +196,14 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 		if err := d.put(ctx, key, owner, ref.Reference, req.Value, condition); err != nil {
 			return nil, rpcError(err)
 		}
+		d.invalidateHCV(key)
 		if kind == storage.TypeReference {
 			// An out-of-scope old reference may still be replaced or deleted.
 			ref, err := ParseReference(previous)
 			if err == nil {
-				d.resolverFor(owner.Workspace).Forget(ref)
+				if r := d.resolverFor(owner.Workspace); r != nil {
+					r.Forget(ref)
+				}
 			}
 		}
 		return &pb.StoreCredentialResponse{Handle: d.makeHandle(key, owner)}, nil
@@ -243,6 +235,7 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 	for range 4 {
 		obj, err := d.get(ctx, key, owner)
 		if status.Code(err) == codes.NotFound {
+			d.invalidateHCV(key)
 			return &pb.DeleteCredentialResponse{}, nil
 		}
 		if err != nil {
@@ -266,8 +259,11 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 		if err != nil {
 			return nil, rpcError(err)
 		}
+		d.invalidateHCV(key)
 		if key.ObjectType == storage.TypeReference {
-			d.resolverFor(owner.Workspace).Forget(ref)
+			if r := d.resolverFor(owner.Workspace); r != nil {
+				r.Forget(ref)
+			}
 		}
 		return &pb.DeleteCredentialResponse{}, nil
 	}
@@ -275,6 +271,9 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 }
 
 func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredentialsRequest) (*pb.ResolveCredentialsResponse, error) {
+	d.lifecycle.RLock()
+	epoch := d.lifecycleEpoch
+	d.lifecycle.RUnlock()
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "credential request required")
 	}
@@ -306,15 +305,18 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 	// Group by workspace: each workspace reads under its own Vault identity, so
 	// one batch cannot borrow another workspace's authorization.
 	type referenceBatch struct {
-		refs       []backend.Reference
-		indices    []int
-		transforms []fieldTransform
+		refs           []backend.Reference
+		indices        []int
+		transforms     []fieldTransform
+		memoryBindings []string
 	}
 	batches := make(map[string]*referenceBatch)
 	var order []string
+	var observations []HCVObservation
 	for i, q := range queries {
 		obj, err := d.get(ctx, q.key, q.owner)
 		if err != nil {
+			d.logHandleResolveFailure(ctx, q.owner, req.Credentials[i].RequestId, err)
 			return nil, err
 		}
 		value, err := d.decode(obj)
@@ -327,25 +329,28 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			if err != nil {
 				return nil, err
 			}
+			memoryBinding := "disabled"
 			if d.options.MemoryTokens != nil {
+				memoryBinding = "unmatched"
 				owner := tokenregistry.Owner{Workspace: q.owner.Workspace, ProviderID: q.owner.ProviderID, Provider: q.owner.Provider, CredentialKey: q.owner.CredentialKey}
 				profileID := d.options.MemoryTokens.ProfileID(owner, value)
-				memory, matched, err := d.options.MemoryTokens.Lookup(ctx, owner, value)
+				memory, matched, memoryState, err := d.options.MemoryTokens.LookupObserved(ctx, owner, value)
 				if matched {
 					if profileID == "" {
 						profileID = d.options.MemoryTokens.ProfileID(owner, value)
 					}
 					if err != nil {
-						d.logMemory("memory_token_resolve_failed", owner, profileID, req.Credentials[i].RequestId, memoryTokenCategory(err))
+						d.logMemory(ctx, "memory_token_resolve_failed", owner, profileID, req.Credentials[i].RequestId, memoryState, err)
 						return nil, memoryTokenError(err)
 					}
-					d.logMemory("memory_token_cache_hit", owner, profileID, req.Credentials[i].RequestId, "")
+					d.logMemory(ctx, "memory_token_cache_hit", owner, profileID, req.Credentials[i].RequestId, memoryState, nil)
 					c.Value = memory.Token
 					c.ExpirationTime = timestamppb.New(memory.ExpiresAt)
 					result.Credentials[i] = c
 					continue
 				}
 			}
+			observations = append(observations, HCVObservation{Key: q.key, Owner: obj.Owner, ResourceVersion: obj.ResourceVersion, Reference: value})
 			b := batches[q.owner.Workspace]
 			if b == nil {
 				b = &referenceBatch{}
@@ -355,6 +360,7 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			b.refs = append(b.refs, ref.Reference)
 			b.transforms = append(b.transforms, ref.transform)
 			b.indices = append(b.indices, i)
+			b.memoryBindings = append(b.memoryBindings, memoryBinding)
 		} else {
 			c.Value = value
 		}
@@ -362,8 +368,16 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 	}
 	for _, workspace := range order {
 		b := batches[workspace]
-		values, err := d.resolverFor(workspace).Resolve(ctx, b.refs)
+		resolver := d.resolverFor(workspace)
+		if resolver == nil {
+			return nil, status.Error(codes.PermissionDenied, "workspace Broker identity required")
+		}
+		values, err := resolver.Resolve(ctx, b.refs)
 		if err != nil {
+			for i, at := range b.indices {
+				d.logOrdinaryResolveFailure(ctx, queries[at].owner, req.Credentials[at].RequestId, b.refs[i], len(b.refs), b.memoryBindings[i], err)
+			}
+
 			return nil, rpcError(err)
 		}
 		for i, at := range b.indices {
@@ -374,24 +388,15 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 			result.Credentials[at].Value = value
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, rpcError(err)
+	}
+	d.lifecycle.RLock()
+	if d.options.HCVObserver != nil && d.lifecycleEpoch == epoch {
+		d.options.HCVObserver.ObserveHCV(observations)
+	}
+	d.lifecycle.RUnlock()
 	return result, nil
-}
-
-func (d *Driver) logMemory(event string, owner tokenregistry.Owner, profileID, requestID, category string) {
-	logger := d.options.Logger
-	if logger == nil {
-		return
-	}
-	attrs := []any{
-		"workspace", owner.Workspace, "provider_id", owner.ProviderID, "provider_name", owner.Provider,
-		"credential_key", owner.CredentialKey, "profile_id", profileID, "request_id", safeRequestID(requestID),
-	}
-	if category != "" {
-		attrs = append(attrs, "error_category", category)
-		logger.Warn("private_key_jwt "+event, attrs...)
-		return
-	}
-	logger.Debug("private_key_jwt "+event, attrs...)
 }
 
 func memoryTokenCategory(err error) string {

@@ -1,33 +1,33 @@
-# Alternative mode only. For tenant.workspaces, use workspace-policy-values.yaml.
+# Broker-only HCV example. Replace every workspace, SA and role explicitly.
 vault:
   address: https://vault.example.com:8200
-  allowedPrefixes:
-    - mount: secret
-      prefix: keys/
-    - mount: secret
-      prefix: tokens/     # stable access_token_ref bindings must be readable
-  auth:
-    role: credential-bridge
-
+  auth: {}
 storage:
-  # Legacy managed credentials may coexist; privatejwt tokens stay in memory.
   allowManaged: true
   encryption:
     existingSecret: privatejwt-bridge-kek
-
 gateway:
-  # Secret volume files use 0440 and this fsGroup for the nonroot Bridge sidecar.
   fsGroup: 65532
-
 gatewayClient:
   target: https://openshell-gateway.example.com:443
   existingSecret: openshell-credential-bridge-operator-tls
-  # Same-CA mode: client Secret ca.crt must also trust the Gateway server.
   serverCA: {}
   serverName: openshell-gateway
   timeout: 5s
-
 privateKeyJWT:
   enabled: true
   gatewayCredentialDriver: credential-bridge
   gatewayCredentialRuntime: true
+broker:
+  enabled: true
+  audience: vault
+  # Ordinary HCV request caching only: 0s always reads Vault; errors never serve stale.
+  requestTTL: 0s
+  # Official OpenShell v0.1.11 has no committed HCV binding inventory API.
+  # 0s disables ordinary HCV checks. PKJWT scheduling is independent.
+  checkInterval: 0s
+tenant:
+  workspaces:
+    - workspace: tenant-a
+      sa: vault-sa
+      role: credential-bridge

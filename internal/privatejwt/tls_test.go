@@ -11,16 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/config"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/mountedfile"
 )
 
 func TestHTTPMinterSelfSignedRequiresInsecureSkipVerify(t *testing.T) {
@@ -113,54 +107,6 @@ func TestHTTPMinterInsecureSkipVerifyDoesNotMutateDefaultTransportOrSibling(t *t
 	}
 	if _, err := secure.Mint(context.Background(), keyPEM); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestFilesSourceSelfSignedTokenEndpointHonorsInsecureSkipVerify(t *testing.T) {
-	keyPEM, _ := makeRSAKey(t)
-	root := t.TempDir()
-	keyFile := filepath.Join(root, "private_key")
-	if err := os.WriteFile(keyFile, []byte(keyPEM), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	reader, err := mountedfile.New(config.FilesReader{
-		MountRoots: []string{root},
-		Mappings:   []config.FileMapping{{Mount: "secret", Path: "keys/service", Key: "private_key", File: keyFile}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reader.Close()
-	ref, err := hcv.ParseReference("hcv:secret/data/keys/service#private_key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pem, err := reader.ReadField(context.Background(), ref)
-	if err != nil || pem != keyPEM {
-		t.Fatalf("mapped file read = %q err=%v", pem, err)
-	}
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-files", "expires_in": 60})
-	}))
-	defer server.Close()
-	cfg := Config{TokenEndpoint: server.URL, ClientID: "client", AssertionTTL: 120 * time.Second, TokenTimeout: 5 * time.Second}
-	secure, err := NewHTTPMinter(cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer secure.Close()
-	if _, err := secure.Mint(context.Background(), pem); err == nil {
-		t.Fatal("files source default TLS unexpectedly succeeded")
-	}
-	cfg.InsecureSkipVerify = true
-	insecure, err := NewHTTPMinter(cfg, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer insecure.Close()
-	token, err := insecure.Mint(context.Background(), pem)
-	if err != nil || token.AccessToken != "tok-files" {
-		t.Fatalf("files source insecure mint = %#v err=%v", token, err)
 	}
 }
 

@@ -94,7 +94,15 @@ func testDriver(t *testing.T, r Resolver, allowManaged bool) *Driver {
 			t.Error(err)
 		}
 	})
-	return New(r, db, codec, Options{AllowedPrefixes: []backend.Prefix{{Mount: "secret", Prefix: "team/"}}, AllowManaged: allowManaged})
+	if r == nil {
+		r = &identityResolver{allowed: "no-grant"}
+	}
+	return New(db, codec, Options{BrokerResolvers: func(ws string) Resolver {
+		if ws == "tenant" {
+			return r
+		}
+		return nil
+	}, AllowManaged: allowManaged})
 }
 
 func stored(t *testing.T, d *Driver, key, reference string) *pb.ResolveCredentialRequest {
@@ -176,9 +184,7 @@ func TestReferenceLifecycle(t *testing.T) {
 }
 
 func TestMemoryTokenBindingResolvesWithoutBackendAndSingleflight(t *testing.T) {
-	for _, broker := range []bool{false, true} {
-		t.Run(fmt.Sprint("broker=", broker), func(t *testing.T) { testMemoryTokenBinding(t, broker) })
-	}
+	testMemoryTokenBinding(t, true)
 }
 
 func testMemoryTokenBinding(t *testing.T, broker bool) {
@@ -193,8 +199,7 @@ func testMemoryTokenBinding(t *testing.T, broker bool) {
 	}
 	d := testDriver(t, r, true)
 	if broker {
-		d.options.Resolvers = func(string) Resolver { return r }
-		d.options.AuthorizeField = func(ws string, _ backend.Reference) bool { return ws == "tenant" }
+		d.options.BrokerResolvers = func(string) Resolver { return r }
 	}
 
 	registry := tokenregistry.New()
@@ -344,5 +349,42 @@ func TestBatchValidationAndErrors(t *testing.T) {
 	}
 	if resp, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{}); err != nil || len(resp.Credentials) != 0 {
 		t.Fatal("empty batch failed")
+	}
+}
+
+func TestOrdinaryResolveFailureDiagnostics(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		var logs bytes.Buffer
+		r, err := cache.New(readerFunc(func(context.Context, string, string) (map[string]any, error) {
+			if missing {
+				return map[string]any{"other": "TOKEN-CANARY"}, nil
+			}
+			return nil, backend.WithReadStatus(fmt.Errorf("https://invalid.example/?token=TOKEN-CANARY: %w", fmt.Errorf("PEM-TOKEN-CANARY: %w", backend.ErrNotFound)), 404)
+		}), "", cache.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := testDriver(t, r, true)
+		d.options.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		d.options.MemoryTokens = tokenregistry.New()
+		req := stored(t, d, "TOKEN", "hcv:secret/data/team/a/service.principal#base64(access.token)")
+		sibling := stored(t, d, "SIBLING", "hcv:secret/data/team/b/another.doc#sibling.key")
+		if _, err := d.ResolveCredentials(t.Context(), &pb.ResolveCredentialsRequest{Credentials: []*pb.ResolveCredentialRequest{req, sibling}}); status.Code(err) != codes.NotFound {
+			t.Fatal(err)
+		}
+		reason := "document_not_found"
+		if missing {
+			reason = "field_missing"
+		}
+		for _, want := range []string{`"stage":"ordinary_hcv_read"`, `"memory_binding":"unmatched"`, `"level":"WARN"`, `"candidate_mount":"secret"`, `"candidate_logical_path":"team/a/service.principal"`, `"candidate_field":"access.token"`, `"candidate_field":"sibling.key"`, `"batch_size":2`, `"read_reason":"` + reason + `"`} {
+			if !strings.Contains(logs.String(), want) {
+				t.Fatal(logs.String())
+			}
+		}
+		for _, secret := range []string{"TOKEN-CANARY", "PEM-TOKEN-CANARY", "hcv:", "https://invalid.example", `"field":`, `"logical_path":`} {
+			if strings.Contains(logs.String(), secret) {
+				t.Fatal("sensitive diagnostic")
+			}
+		}
 	}
 }

@@ -41,8 +41,8 @@ you create the provider.
 ```
 
 Each template reads one field and applies up to eight filters in order. OCB checks access to `api_key`, runs the filters, and gives the text to
-Gateway when it requests the credential. In registration mode, register the
-plain key `api_key`.
+Gateway when it requests the credential. The selected workspace Vault role
+authorizes the document, including its sibling fields.
 
 The template must start with one field. Usually this is `.Data.data.field`.
 If the field name has characters such as `-`, start with `index` instead:
@@ -110,22 +110,13 @@ If a read fails, verify the workspace, case of the field name and the `/data/` s
 
 ## Private-key JWT sources
 
-Explicit policy-only broker mode supports `privateKeyJWT.enabled` through the existing Gateway
-client-mTLS discovery path. Each discovered workspace uses its approved broker
-binding and current registration. Unknown workspaces and unavailable or replaced
-registrations fail closed; there is no default Vault identity fallback.
-
-Policy-only Vault broker private-key sources use the explicitly configured
-workspace identity and its Vault ACLs rather than `vault.allowedPrefixes`. A
-KV path grant includes every field in that object; configure exact path grants.
-Legacy/static sources retain their prefix protection. Mapping broker mode with PKJWT is rejected:
-existing mappings also refresh fields into tenant runtime values, so private PEM
-sources must not be added there merely to authorize PKJWT reads. There is no
-private-key mapping bypass or new mapping category. The source is read fresh through the broker
-resolver, bypassing any configured request TTL and stale fallback. Configuring
-a source prefix does not grant Vault permission. File-backed and legacy non-broker sources retain
-their existing constraints. No system RPC identity is inferred: providers without
-a concrete workspace cannot use broker private-key sources.
+Private-key JWT uses the same explicit workspace Broker identity as ordinary
+HCV reads. Sources must be Vault-backed `hcv:` locators. Every signing input is
+read fresh, bypassing request TTL. Absent/wrong workspace,
+invalid selectors, unavailable bindings and Vault denials fail closed. There is
+no static/files/system identity fallback or field registration step. Vault ACLs
+are document/path granular, so sibling fields of an authorized document can be
+selected. Keep signing material in a suitably isolated Vault document.
 
 Refresh occurs inclusively at the refresh-before deadline even when PEM is
 unchanged. When the lead covers the token lifetime, the next deadline uses half
@@ -136,9 +127,110 @@ token's expiry. Publication tracks both token value and expiry, and stale RPC
 completions cannot overwrite a replacement binding or a newer output.
 
 Synthetic outputs remain owner-bound, expiring process memory. They are not
-written to Vault or routed through VaultInject. Automatic ordinary HCV refresh
-is a separate opt-in feature; see [active HCV refresh](../README.md#active-hcv-binding-refresh-local-protocol-extension)
-for its local Gateway dependency, TTL/stale rules and compatibility boundary.
-VaultInject authorization is unchanged. Tests use fake identities, in-memory
+written to Vault or routed through VaultInject. Ordinary HCV resolves on request. Optional positive `broker.checkInterval`
+uses native stable placeholders and observed-source metadata nudges with one
+local Gateway/Bridge pair; it is not a committed-handle inventory. With zero or
+omission there is no background notification; see [refresh compatibility](../README.md#refresh-and-official-openshell-compatibility).
+The former mapping-driven injection and management API are removed. Tests use fake identities, in-memory
 storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
 Vault, Gateway or identity-provider deployment.
+
+### Explicit Base64 private-key sources
+
+PKJWT profiles may use `#base64(private_key)` or `#base64url(private_key)` in
+`credentials.<name>.private_key_ref`. Encode the complete PEM once, including its
+BEGIN/END lines and newlines. Standard Base64 requires padding; Base64url accepts
+padded or unpadded input. Plain `#private_key` keeps the PEM unchanged, with no
+automatic decoding. Base64 is an encoding, not encryption.
+
+Only the private-key source annotation accepts these wrappers. The synthetic
+`access_token_ref` must remain canonical and differ from the underlying source
+field. Reads still use the exact workspace Broker role, bypass request caching,
+and reject invalid decoded text with sanitized errors. A role grant covers the
+whole Vault KV document, including sibling fields; encoding adds no authority.
+
+### Periodic PKJWT token snapshots and replica limits
+
+Each discovered managed credential emits one INFO `private_key_jwt token_scan`
+before the periodic reconcile decides to wait for retry, skip work, reuse a token,
+or exchange it. The initial reconcile also emits this event. `scanned_at` uses the
+controller clock; `token_state` is `missing`, `valid`, or `expired` at that instant.
+Known `expires_at` and `next_refresh_at` are included, and unavailable timestamps
+are omitted. The event identifies workspace, provider, profile and native
+credential. It contains no token, key value, digest, locator or URL.
+
+`snapshot_scope=replica_local` means this Bridge process only. Credentials sharing
+a synthetic output within the process use the same observed shared expiry and
+refresh time. Token memory and singleflight/output locks are process-local; they
+are lost on restart and are not shared by Bridge replicas. A new process can mint
+a cold token only after it has discovered the profile and registered the exact
+owner/reference binding, and only with working Gateway connectivity and authorized
+source access. Broker workspace authentication remains required. Before a matching
+memory binding exists, the ordinary HCV path can attempt to read the synthetic
+output locator and return Vault 404.
+
+Multiple Gateway/Bridge instances also require consistent live Provider/profile
+metadata and bound references, and compatible Bridge handle storage and encryption
+keys for any handles routed between instances. Sharing metadata or a PostgreSQL
+handle store does not share PKJWT tokens or locks. Independent processes may mint
+duplicate tokens and issue competing Provider CAS updates; existing CAS/replay
+handling does not provide a cluster-wide refresh coordinator. IdP-specific
+multiple-token/invalidation behavior still matters. Other credentials and IdPs
+continue through their existing paths. This local diagnostic change implements
+no HA coordination and does not establish production multi-replica end-to-end
+support; the single-active-Gateway recommendation in [design.md](design.md)
+remains. A token snapshot or accepted publication receipt also does not establish
+Supervisor application. Planned SIGTERM uses only a bounded recent-delivery
+opportunity while keeping UDS available, not an installation-confirmation barrier;
+see the [shutdown boundary](../README.md#refresh-and-official-openshell-compatibility).
+For installation evidence, use the existing `GetSandboxProviderStatus` receipts for
+that observation.
+
+### Resolve failure boundaries
+
+Ordinary credential RPC logs, including `GetCapabilities`, contain method/status/duration but no cumulative `cache_hit` or `cache_miss` attributes. Internal cache statistics retain their existing hit/miss semantics; sanitized failure diagnostics remain.
+
+Driver failure logs identify the caller boundary as `resolve_origin=gateway_rpc`;
+they do not identify a sandbox because ResolveCredentials has no sandbox identity.
+`memory_binding=matched` with `fallback=false` means an owner/reference matched
+this process's PKJWT binding. `memory_state_at_lookup` is observed under the
+registry's original lock, before a failing refresh or wait; it is not an extra
+lookup or a later global-state assertion. A source Vault HTTP 404 can therefore
+appear as `upstream_vault_http_status=404` while the outgoing `grpc_code` is
+`Unavailable`. The driver does not retry that request through ordinary HCV.
+
+An unmatched or disabled registry enters the ordinary resolver. Its batch warning
+includes sanitized request IDs, `candidate_*` locator metadata, `batch_size` and
+`failure_scope=batch`; candidates are not all claimed to have failed. Only a typed
+Vault dependency status permits `vault_http_status`. An enabled lookup that is
+unmatched uses `fallback=true` and `hcv_fallback` (or `vault_fallback` with typed
+Vault status). With the registry disabled, the read is direct: `fallback=false`
+and `hcv_direct` (or `vault_direct` with typed Vault status).
+Missing fields and untyped backend failures do not invent HTTP statuses.
+`memory_binding=disabled` is distinct from `unmatched`, and an arbitrary ordinary
+reference is not labeled PKJWT. A stored handle lookup failure is separately marked
+`input_phase=stored_handle_lookup` with `memory_binding=not_checked` and no fallback.
+
+Source read warnings distinguish a missing document, missing field, invalid data,
+and authorization failure using fixed categories and an actual typed HTTP status
+when available. PKJWT key decoding/PEM parsing and token exchange use separate
+stages. Warning metadata may include canonical mount, logical path and normalized
+field (bounded and validated); protect diagnostic log access accordingly. Raw
+locators, values, SDK response bodies, PEM and token contents are never logged.
+Ordinary batch fields are candidates, not proof that each field failed. Gateway
+publication diagnostics retain only bounded, owner-scoped target identity and
+revision metadata and explicitly report Supervisor application as unobserved.
+
+### Single identity configuration source
+
+Both Helm values and hand-written Bridge configuration use only
+`tenant.workspaces`, a list of `{workspace, sa, role}` entries. `broker` controls
+enablement, audience, request TTL and a reserved zero-only background check interval; it
+contains no user mapping.
+Loading/validation derives an internal workspace binding map from the list. This
+map is not a second serialized configuration source. Duplicate workspaces and
+invalid namespace/service-account/role entries fail closed. `broker.bindings`
+is rejected, including when mixed with the list. `tenant.mappings`, `tenant.admin`,
+registration tokens, policyOnly flags, prefixes, static/files HCV and VaultInject
+remain unsupported. This change does not add field-level authorization: the
+selected Vault role still authorizes whole KV documents.

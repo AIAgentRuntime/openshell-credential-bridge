@@ -23,7 +23,7 @@ not an announcement of a published release.
 
 ### Fixed
 
-- Helm now exposes and renders `privateKeyJWT.providerPollInterval` (default `60s`) as the global Gateway provider-discovery interval. It remains distinct from token TTL and per-profile `sourcePollInterval`; duration range checks stay in Go configuration validation.
+- Refresh configuration is reduced to ordinary `broker.requestTTL`, reserved `broker.checkInterval` (`0s` or omission only on official OpenShell v0.1.11), and native PKJWT `refresh_before` (default `60s`). Expired HCV read failures never serve stale values. Warm PKJWT tokens skip signing-key reads; deadline-driven exchange and publication retries no longer wait for provider discovery. Retired stale/enable/source/provider polling settings are rejected. Protocol sources and generated clients now use official v0.1.11 without a custom inventory RPC; unavailable ordinary HCV background checks are rejected explicitly.
 - Bridge no longer blocks Unix-socket startup on a live Gateway control-plane connection. After valid local config and TLS files load, the credential-driver UDS and probes become ready while Gateway dial/discovery retries in the background with bounded backoff.
 - private_key_jwt control-plane ListProviders failures record the existing `error` metric outcome and keep detailed gRPC categories in sanitized logs, so Unavailable and authorization failures still increment the reconcile error counter.
 

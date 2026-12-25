@@ -18,7 +18,7 @@ func loadText(t *testing.T, text string) (Config, error) {
 	return Load(path)
 }
 
-const minimal = "vault:\n  address: https://vault.example.com\n  auth:\n    role: tenant\n"
+const minimal = "broker:\n  enabled: true\n  audience: vault\ntenant:\n  workspaces: [{workspace: tenant, sa: vault-sa, role: tenant-role}]\nvault:\n  address: https://vault.example.com\n"
 
 func TestLoadDefaultsAndOverrides(t *testing.T) {
 	t.Parallel()
@@ -28,16 +28,17 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 	want := defaults()
 	want.Vault.Address = "https://vault.example.com"
-	want.Vault.Auth.Role = "tenant"
+	want.Broker = Broker{Enabled: true, Audience: "vault"}
+	want.Tenant.Workspaces = []Workspace{{Workspace: "tenant", SA: "vault-sa", Role: "tenant-role"}}
+	want.Broker.Bindings = map[string]Binding{"tenant": {SA: "vault-sa", Role: "tenant-role"}}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("defaults mismatch: got %#v, want %#v", cfg, want)
 	}
-	cfg, err = loadText(t, minimal+"  namespace: engineering/team-a\n  timeout: 2s\n  tls:\n    caFile: /etc/vault/ca.pem\n  allowedPrefixes: [{mount: kv, prefix: team/}]\nserver:\n  socketPath: /run/driver.sock\ncache:\n  ttl: 10s\n  maxEntries: 4\nstorage:\n  allowManaged: true\n  sqlite: {path: /var/data/bridge.db}\n  encryption: {kekFile: /etc/private/key, kekId: qa}\n")
+	cfg, err = loadText(t, minimal+"  namespace: engineering/team-a\n  timeout: 2s\n  tls:\n    caFile: /etc/vault/ca.pem\nserver:\n  socketPath: /run/driver.sock\nstorage:\n  allowManaged: true\n  sqlite: {path: /var/data/bridge.db}\n  encryption: {kekFile: /etc/private/key, kekId: qa}\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Vault.Namespace != "engineering/team-a" || cfg.Vault.Timeout != 2*time.Second || cfg.Vault.TLS.CAFile != "/etc/vault/ca.pem" || cfg.Server.SocketPath != "/run/driver.sock" || cfg.Cache != (Cache{TTL: 10 * time.Second, MaxEntries: 4}) ||
-		len(cfg.Vault.AllowedPrefixes) != 1 || cfg.Vault.AllowedPrefixes[0].Mount != "kv" || cfg.Vault.AllowedPrefixes[0].Prefix != "team/" ||
+	if cfg.Vault.Namespace != "engineering/team-a" || cfg.Vault.Timeout != 2*time.Second || cfg.Vault.TLS.CAFile != "/etc/vault/ca.pem" || cfg.Server.SocketPath != "/run/driver.sock" ||
 		!cfg.Storage.AllowManaged || cfg.Storage.SQLite.Path != "/var/data/bridge.db" ||
 		cfg.Storage.Encryption != (Encryption{KEKFile: "/etc/private/key", KEKID: "qa"}) {
 		t.Fatalf("overrides lost: %#v", cfg)
@@ -51,28 +52,6 @@ func TestLogLevels(t *testing.T) {
 			cfg, err := loadText(t, minimal+"server:\n  logLevel: "+level+"\n")
 			if err != nil || cfg.Server.LogLevel != level {
 				t.Fatalf("log level lost: %v", err)
-			}
-		})
-	}
-}
-
-func TestNestedMountAllowlist(t *testing.T) {
-	t.Parallel()
-	for _, prefix := range []string{"key", "team/", "", "*"} {
-		t.Run(prefix, func(t *testing.T) {
-			cfg, err := loadText(t, minimal+"  allowedPrefixes: [{mount: '12345/global/app/kv', prefix: '"+prefix+"'}]\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := cfg.Vault.AllowedPrefixes; len(got) != 1 || got[0].Mount != "12345/global/app/kv" || got[0].Prefix != prefix {
-				t.Fatalf("allowlist lost: %#v", got)
-			}
-		})
-	}
-	for _, mount := range []string{"/12345/global/app/kv", "12345//kv", "12345/../kv", "12345/kv/", "12345%2Fkv"} {
-		t.Run("reject/"+mount, func(t *testing.T) {
-			if _, err := loadText(t, minimal+"  allowedPrefixes: [{mount: '"+mount+"', prefix: key}]\n"); err == nil {
-				t.Fatal("unsafe mount accepted")
 			}
 		})
 	}
@@ -132,8 +111,6 @@ func TestLoadRejectsInvalidDocuments(t *testing.T) {
 		{"merge", minimal + "cache:\n  <<: {ttl: 1s}\n"},
 		{"duplicate field", minimal + "  address: https://other.example.com\n"},
 		{"missing address", "vault:\n  auth:\n    role: tenant\n"},
-		{"missing role", "vault:\n  address: https://vault.example.com\n"},
-		{"empty document", ""},
 		{"wrong root", "- one\n- two\n"},
 		{"malformed yaml", "vault: [accidental-secret\n"},
 		{"invalid log level", minimal + "server:\n  logLevel: accidental-secret\n"},
@@ -158,6 +135,8 @@ func TestValidateRejectsUnsafeParameters(t *testing.T) {
 	t.Parallel()
 	base := defaults()
 	base.Vault.Address = "https://vault.example.com"
+	base.Broker = Broker{Enabled: true, Audience: "vault"}
+	base.Tenant.Workspaces = []Workspace{{Workspace: "tenant", SA: "vault-sa", Role: "reader"}}
 	base.Vault.Auth.Role = "tenant"
 	cases := []struct {
 		name   string
@@ -190,13 +169,9 @@ func TestValidateRejectsUnsafeParameters(t *testing.T) {
 		{"unsafe key ID", func(c *Config) { c.Storage.Encryption.KEKID = "one/two" }},
 		{"zero timeout", func(c *Config) { c.Vault.Timeout = 0 }},
 		{"negative timeout", func(c *Config) { c.Vault.Timeout = -time.Second }},
-		{"role whitespace", func(c *Config) { c.Vault.Auth.Role = " tenant" }},
-		{"jwt relative", func(c *Config) { c.Vault.Auth.JWTPath = "token" }},
 		{"ca relative", func(c *Config) { c.Vault.TLS.CAFile = "ca.pem" }},
 		{"socket relative", func(c *Config) { c.Server.SocketPath = "driver.sock" }},
 		{"socket traversal", func(c *Config) { c.Server.SocketPath = "/run/../driver.sock" }},
-		{"negative ttl", func(c *Config) { c.Cache.TTL = -time.Second }},
-		{"zero entries", func(c *Config) { c.Cache.MaxEntries = 0 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,17 +189,6 @@ func TestValidateRejectsUnsafeParameters(t *testing.T) {
 	}
 }
 
-func TestCacheDisabledIgnoresOtherSettings(t *testing.T) {
-	t.Parallel()
-	cfg, err := loadText(t, minimal+"cache:\n  ttl: 0s\n  maxEntries: -100\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Cache.TTL != 0 {
-		t.Fatal("secret cache was not disabled")
-	}
-}
-
 func TestPostgresStorageConfiguration(t *testing.T) {
 	t.Parallel()
 	cfg, err := loadText(t, minimal+"storage:\n  backend: postgres\n  postgres:\n    dsnFile: /etc/credentials/postgres-dsn\n")
@@ -237,62 +201,6 @@ func TestPostgresStorageConfiguration(t *testing.T) {
 	cfg.Storage.Postgres.DSNFile = "relative"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("relative postgres DSN file succeeded")
-	}
-}
-
-func TestFilesReaderDoesNotRequireVaultAuthentication(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	file := filepath.Join(root, "token")
-	cfg, err := loadText(t, "reader:\n  backend: files\n  files:\n    mountRoots:\n      - "+root+"\n    mappings:\n      - mount: secret\n        path: team/service\n        key: token\n        file: "+file+"\nvault:\n  allowedPrefixes:\n    - mount: secret\n      prefix: team/\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Reader.Backend != "files" || cfg.Vault.Address != "" || cfg.Vault.Auth.Role != "" {
-		t.Fatalf("unexpected file reader config: %+v", cfg)
-	}
-}
-
-func TestFilesReaderValidation(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	base := FilesReader{
-		MountRoots: []string{root},
-		Mappings:   []FileMapping{{Mount: "secret", Path: "team/service", Key: "token", File: filepath.Join(root, "token")}},
-	}
-	if err := base.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	for _, mount := range []string{"data", "data/kv", "platform/kv"} {
-		cfg := base
-		cfg.Mappings = []FileMapping{{Mount: mount, Path: "team/service", Key: "token", File: filepath.Join(root, "token")}}
-		if err := cfg.Validate(); err != nil {
-			t.Fatalf("round-trip-safe mount %q rejected: %v", mount, err)
-		}
-	}
-	cases := []struct {
-		name string
-		edit func(*FilesReader)
-	}{
-		{name: "relative root", edit: func(c *FilesReader) { c.MountRoots[0] = "relative" }},
-		{name: "duplicate root", edit: func(c *FilesReader) { c.MountRoots = append(c.MountRoots, c.MountRoots[0]) }},
-		{name: "no mappings", edit: func(c *FilesReader) { c.Mappings = nil }},
-		{name: "duplicate mapping", edit: func(c *FilesReader) { c.Mappings = append(c.Mappings, c.Mappings[0]) }},
-		{name: "outside root", edit: func(c *FilesReader) { c.Mappings[0].File = filepath.Join(filepath.Dir(root), "outside") }},
-		{name: "unsafe reference", edit: func(c *FilesReader) { c.Mappings[0].Path = "../escape" }},
-		{name: "ambiguous mount data segment", edit: func(c *FilesReader) { c.Mappings[0].Mount = "platform/data/kv" }},
-		{name: "ambiguous mount data suffix", edit: func(c *FilesReader) { c.Mappings[0].Mount = "platform/data" }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := base
-			cfg.MountRoots = append([]string(nil), base.MountRoots...)
-			cfg.Mappings = append([]FileMapping(nil), base.Mappings...)
-			tc.edit(&cfg)
-			if err := cfg.Validate(); err == nil {
-				t.Fatal("invalid files reader configuration succeeded")
-			}
-		})
 	}
 }
 

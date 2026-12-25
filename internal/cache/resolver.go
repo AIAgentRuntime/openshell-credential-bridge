@@ -1,4 +1,4 @@
-// Package cache resolves requested Vault fields with an optional bounded memory cache.
+// Package cache resolves requested Vault fields with an optional TTL memory cache.
 package cache
 
 import (
@@ -18,10 +18,9 @@ import (
 
 // Options controls secret caching independently of the Vault client's token cache.
 type Options struct {
-	StaleIfError time.Duration
-	TTL          time.Duration
-	MaxEntries   int
-	FileBudget   *ByteBudget
+	TTL        time.Duration
+	MaxEntries int // Zero has no entry-count limit; positive values enable LRU eviction.
+	FileBudget *ByteBudget
 }
 
 // Stats contains cumulative per-reference counters, including duplicate
@@ -54,6 +53,7 @@ type cacheEntry struct {
 	key       string
 	value     string
 	fetchedAt time.Time
+	expiry    *list.Element // Position in fetch order, independent of LRU hits.
 }
 
 // A gate serializes refreshes, not their results: a waiter rechecks the cache
@@ -73,12 +73,16 @@ type Resolver struct {
 	now       func() time.Time
 	observer  *observe.Observer
 
-	mu    sync.Mutex
-	paths map[pathID]map[string]*list.Element
-	lru   list.List
-	gates map[pathID]*pathGate
-	hit   atomic.Uint64
-	miss  atomic.Uint64
+	mu              sync.Mutex
+	paths           map[pathID]map[string]*list.Element
+	lru             list.List
+	gates           map[pathID]*pathGate
+	expires         list.List // LRU elements ordered by successful fetch time.
+	timer           *time.Timer
+	timerGeneration uint64
+	closed          bool
+	hit             atomic.Uint64
+	miss            atomic.Uint64
 }
 
 // Stats returns thread-safe cumulative counters without credential identifiers.
@@ -97,15 +101,12 @@ func New(reader backend.Reader, namespace string, options Options) (*Resolver, e
 	if reader == nil {
 		return nil, errors.New("cache reader is required")
 	}
-	if options.StaleIfError < 0 || options.StaleIfError > 24*time.Hour || (options.StaleIfError > 0 && options.TTL <= 0) {
-		return nil, errors.New("stale-if-error requires positive TTL and a window between 0 and 24h")
-	}
 	if options.TTL < 0 {
 		return nil, errors.New("cache ttl must not be negative")
 	}
 	if options.TTL > 0 {
-		if options.MaxEntries <= 0 {
-			return nil, errors.New("cache max entries must be positive")
+		if options.MaxEntries < 0 {
+			return nil, errors.New("cache max entries must not be negative")
 		}
 	}
 	r := &Resolver{
@@ -285,9 +286,6 @@ func (r *Resolver) resolvePath(ctx context.Context, group pathRequest, refs []ba
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		if errors.Is(err, backend.ErrTransient) && ctx.Value(freshReadKey{}) != true && r.staleValues(group, refs, values, gate, generation) {
-			return nil
-		}
 		return err
 	}
 
@@ -295,7 +293,7 @@ func (r *Resolver) resolvePath(ctx context.Context, group pathRequest, refs []ba
 	for _, i := range group.indices {
 		raw, exists := data[refs[i].Key]
 		if !exists {
-			valueErr = backend.ErrNotFound
+			valueErr = errors.Join(backend.ErrNotFound, backend.ErrFieldMissing)
 			break
 		}
 		value, ok := raw.(string)
@@ -316,7 +314,7 @@ func (r *Resolver) resolvePath(ctx context.Context, group pathRequest, refs []ba
 				r.remove(element)
 			}
 		}
-		if valueErr == nil && ctxErr == nil && gate.generation == generation {
+		if valueErr == nil && ctxErr == nil && !r.closed && gate.generation == generation {
 			fetchedAt := r.now()
 			for _, i := range group.indices {
 				r.store(group.path, refs[i].Key, values[i], fetchedAt)
@@ -345,9 +343,7 @@ func (r *Resolver) cachedValues(group pathRequest, refs []backend.Reference, val
 		}
 		entry := element.Value.(*cacheEntry)
 		if now.Sub(entry.fetchedAt) >= r.options.TTL {
-			if now.Sub(entry.fetchedAt) >= r.options.TTL+r.options.StaleIfError {
-				r.remove(element)
-			}
+			r.remove(element)
 			allFresh = false
 			continue
 		}
@@ -370,17 +366,23 @@ func (r *Resolver) store(path pathID, key, value string, fetchedAt time.Time) {
 		entry := element.Value.(*cacheEntry)
 		entry.value, entry.fetchedAt = value, fetchedAt
 		r.lru.MoveToFront(element)
+		r.expires.MoveToBack(entry.expiry)
+		r.scheduleExpiry()
 		return
 	}
 	if entries == nil {
 		entries = make(map[string]*list.Element)
 		r.paths[path] = entries
 	}
-	entries[key] = r.lru.PushFront(&cacheEntry{path: path, key: key, value: value, fetchedAt: fetchedAt})
-	if r.lru.Len() > r.options.MaxEntries {
+	entry := &cacheEntry{path: path, key: key, value: value, fetchedAt: fetchedAt}
+	element := r.lru.PushFront(entry)
+	entries[key] = element
+	entry.expiry = r.expires.PushBack(element)
+	if r.options.MaxEntries > 0 && r.lru.Len() > r.options.MaxEntries {
 		r.remove(r.lru.Back())
 		r.observer.Cache("eviction", 1)
 	}
+	r.scheduleExpiry()
 	r.observer.Entries(r.lru.Len())
 }
 
@@ -392,7 +394,58 @@ func (r *Resolver) remove(element *list.Element) {
 		delete(r.paths, entry.path)
 	}
 	r.lru.Remove(element)
+	r.expires.Remove(entry.expiry)
+	if r.expires.Len() == 0 {
+		if r.timer != nil {
+			r.timer.Stop()
+			r.timer = nil
+			r.timerGeneration++
+		}
+		r.paths = make(map[pathID]map[string]*list.Element)
+	}
 	r.observer.Entries(r.lru.Len())
+}
+
+// scheduleExpiry requires mu. A single demand-driven timer reaps the expired
+// prefix even without requests. Hits never reorder expiry; fixed TTL and fetch
+// times taken under mu keep this queue ordered without scanning live entries.
+func (r *Resolver) scheduleExpiry() {
+	if r.closed || r.timer != nil || r.expires.Len() == 0 {
+		return
+	}
+	first := r.expires.Front().Value.(*list.Element).Value.(*cacheEntry)
+	r.timerGeneration++
+	generation := r.timerGeneration
+	r.timer = time.AfterFunc(first.fetchedAt.Add(r.options.TTL).Sub(r.now()), func() { r.expire(generation) })
+}
+
+func (r *Resolver) expire(generation uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if generation != r.timerGeneration {
+		return // A stopped callback must not displace a newer timer.
+	}
+	r.timer = nil
+	now := r.now()
+	for r.expires.Len() > 0 {
+		element := r.expires.Front().Value.(*list.Element)
+		if now.Sub(element.Value.(*cacheEntry).fetchedAt) < r.options.TTL {
+			break
+		}
+		r.remove(element)
+	}
+	r.scheduleExpiry()
+}
+
+// Close releases cached values and stops idle expiry work. Reads already in
+// flight cannot repopulate this retired cache. It does not close the reader.
+func (r *Resolver) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	for r.lru.Len() > 0 {
+		r.remove(r.lru.Back())
+	}
 }
 
 // Forget evicts a reference after its registration is changed or deleted.
@@ -460,33 +513,8 @@ func readError(err error) error {
 		backend.ErrTransient,
 	} {
 		if errors.Is(err, category) {
-			return category
+			return backend.WithReadStatus(category, backend.ReadStatus(err))
 		}
 	}
 	return backend.ErrUnavailable
-}
-
-// staleValues is only reached after an actual transient read failure. It never
-// changes fetchedAt, cannot resurrect invalidated data, and is all-or-nothing.
-func (r *Resolver) staleValues(group pathRequest, refs []backend.Reference, values []string, gate *pathGate, generation uint64) bool {
-	if r.options.TTL <= 0 || r.options.StaleIfError <= 0 || gate == nil {
-		return false
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if gate.generation != generation {
-		return false
-	}
-	now := r.now()
-	for _, i := range group.indices {
-		e := r.paths[group.path][refs[i].Key]
-		if e == nil || now.Sub(e.Value.(*cacheEntry).fetchedAt) >= r.options.TTL+r.options.StaleIfError {
-			return false
-		}
-	}
-	for _, i := range group.indices {
-		values[i] = r.paths[group.path][refs[i].Key].Value.(*cacheEntry).value
-	}
-	r.observer.Cache("stale_if_error", uint64(len(group.indices)))
-	return true
 }

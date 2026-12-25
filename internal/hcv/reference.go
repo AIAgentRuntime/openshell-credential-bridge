@@ -37,23 +37,6 @@ func ParseReference(value string) (backend.Reference, error) {
 	return backend.Reference{Mount: mount, Path: path, Key: key}, nil
 }
 
-// AuthorizeReference applies process-wide and workspace-specific prefix checks.
-func AuthorizeReference(value, workspace string, allowed []backend.Prefix, workspacePrefixes func(string) ([]backend.Prefix, bool)) (backend.Reference, error) {
-	ref, err := ParseReference(value)
-	if err != nil {
-		return backend.Reference{}, err
-	}
-	if !prefixAllowed(allowed, ref) {
-		return backend.Reference{}, status.Error(codes.PermissionDenied, "Vault reference is outside allowed prefixes")
-	}
-	if workspacePrefixes != nil {
-		if scopes, constrained := workspacePrefixes(workspace); constrained && !prefixAllowed(scopes, ref) {
-			return backend.Reference{}, status.Error(codes.PermissionDenied, "Vault reference is outside the workspace's onboarded prefixes")
-		}
-	}
-	return ref, nil
-}
-
 func referenceRune(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.'
 }
@@ -68,14 +51,4 @@ func segment(s string) bool {
 		}
 	}
 	return true
-}
-
-func prefixAllowed(scopes []backend.Prefix, ref backend.Reference) bool {
-	for _, scope := range scopes {
-		if scope.Mount == ref.Mount && (scope.Prefix == "" || scope.Prefix == "*" || scope.Prefix == ref.Path ||
-			strings.HasSuffix(scope.Prefix, "/") && strings.HasPrefix(ref.Path, scope.Prefix)) {
-			return true
-		}
-	}
-	return false
 }

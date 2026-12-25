@@ -1,0 +1,27 @@
+# Illustrative Helm values, not a production-ready environment configuration.
+# One Gateway/Bridge pair. Replace namespaces, Vault URL, roles and existing Secrets.
+# Import hcv-refresh-profile.yaml BEFORE starting the sandbox process.
+broker:
+  enabled: true
+  audience: vault # Must match the Vault Kubernetes role's accepted audience.
+  requestTTL: 1m # Ordinary request cache; zero disables it. Errors never serve stale.
+  checkInterval: 5s # Optional strict source checks; zero disables background work.
+tenant:
+  workspaces:
+    - workspace: team-a
+      sa: vault-app
+      role: team-a-reader
+vault:
+  address: https://vault.example.com:8200
+  tls:
+    existingConfigMap: vault-ca # Real Vault trust CA, not a credential.
+gateway:
+  fsGroup: 65532
+gatewayClient:
+  target: https://127.0.0.1:8080 # Same Pod's Gateway; remote/HA pairs are unsupported.
+  existingSecret: bridge-operator-tls # Existing authorized mTLS cert/key and ca.crt.
+  serverName: openshell.local # Replace with the actual Gateway server certificate SAN.
+storage:
+  allowManaged: true # Preserve Gateway-managed objects, e.g. sandbox SSH identities.
+  encryption:
+    existingSecret: bridge-kek # Existing KEK; never replace a key for a live store.

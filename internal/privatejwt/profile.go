@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	openshell "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/hcv"
 )
 
 const (
@@ -20,10 +21,9 @@ const (
 
 	KindPrivateJWTRefresh = "private_jwt_refresh"
 
-	DefaultAssertionTTL       = 120 * time.Second
-	DefaultRefreshBefore      = 60 * time.Second
-	DefaultSourcePollInterval = 60 * time.Second
-	DefaultTokenTimeout       = 5 * time.Second
+	DefaultAssertionTTL  = 120 * time.Second
+	DefaultRefreshBefore = 60 * time.Second
+	DefaultTokenTimeout  = 5 * time.Second
 )
 
 // ErrNotManaged means no credential on the profile opted in to Bridge private_jwt_refresh.
@@ -48,7 +48,6 @@ type Contract struct {
 	Scope                 string
 	AssertionTTL          time.Duration
 	RefreshBefore         time.Duration
-	SourcePollInterval    time.Duration
 	TokenTimeout          time.Duration
 	InsecureSkipVerify    bool
 	Fingerprint           string
@@ -126,13 +125,16 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 	privateKeyRef := get("private_key_ref")
 	accessTokenRef := get("access_token_ref")
 	clientID := get("client_id")
-	if _, err := parseHCV(privateKeyRef); err != nil {
+	plainKeyRef, _, err := hcv.SplitPrivateKey(privateKeyRef)
+	if err != nil {
 		return Contract{}, errors.New("private_key_ref is required and invalid")
 	}
-	if _, err := parseHCV(accessTokenRef); err != nil {
+	if _, err := hcv.ParseReference(accessTokenRef); err != nil {
 		return Contract{}, errors.New("access_token_ref is required and invalid")
 	}
-	if privateKeyRef == accessTokenRef {
+	keyRef, _ := hcv.ParseReference(plainKeyRef)
+	outputRef, _ := hcv.ParseReference(accessTokenRef)
+	if keyRef == outputRef {
 		return Contract{}, errors.New("private_key_ref and access_token_ref must differ")
 	}
 	if clientID == "" || len(clientID) > 512 || strings.ContainsFunc(clientID, unicode.IsControl) {
@@ -154,8 +156,8 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 		return Contract{}, err
 	}
 	source := strings.ToLower(get("source"))
-	if source != "" && source != "vault" && source != "files" {
-		return Contract{}, errors.New("source must be vault or files")
+	if source != "" && source != "vault" {
+		return Contract{}, errors.New("source must be vault (workspace Broker)")
 	}
 	assertionTTL, err := parseDuration(get("assertion_ttl"), DefaultAssertionTTL)
 	if err != nil {
@@ -168,9 +170,8 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 			return Contract{}, errors.New("refresh.refresh_before is invalid")
 		}
 	}
-	sourcePoll, err := parseDuration(get("source_poll_interval"), DefaultSourcePollInterval)
-	if err != nil {
-		return Contract{}, fmt.Errorf("source_poll_interval is invalid: %w", err)
+	if _, retired := annotations[credentialAnnotation(name, "source_poll_interval")]; retired {
+		return Contract{}, errors.New("source_poll_interval is removed; private keys are read only when a token needs minting")
 	}
 	tokenTimeout, err := parseDuration(get("token_timeout"), DefaultTokenTimeout)
 	if err != nil {
@@ -212,7 +213,6 @@ func parseCredentialContract(profileID string, credential *openshell.ProviderPro
 		Scope:                 strings.Join(refresh.GetScopes(), " "),
 		AssertionTTL:          assertionTTL,
 		RefreshBefore:         refreshBefore,
-		SourcePollInterval:    sourcePoll,
 		TokenTimeout:          tokenTimeout,
 		InsecureSkipVerify:    insecure,
 	}
@@ -243,7 +243,6 @@ func registrationFromContract(contract Contract, defaultSource string) Registrat
 		CredentialKey:         contract.CredentialKey,
 		AssertionTTL:          contract.AssertionTTL,
 		RefreshBefore:         contract.RefreshBefore,
-		SourcePollInterval:    contract.SourcePollInterval,
 		TokenTimeout:          contract.TokenTimeout,
 	}
 }
@@ -252,13 +251,13 @@ func contractFingerprint(contract Contract) string {
 	value, _ := json.Marshal(struct {
 		CredentialName, CredentialKey, SourceMode, PrivateKeyRef, AccessTokenRef, TokenEndpoint, ClientID, Audience, Scope, AssertionAlgorithm, CertificateThumbprint string
 		EnvVars                                                                                                                                                       []string
-		AssertionTTL, RefreshBefore, SourcePollInterval, TokenTimeout                                                                                                 int64
+		AssertionTTL, RefreshBefore, TokenTimeout                                                                                                                     int64
 		InsecureSkipVerify                                                                                                                                            bool
 	}{
 		contract.CredentialName, contract.CredentialKey, contract.SourceMode, contract.PrivateKeyRef, contract.AccessTokenRef,
 		contract.TokenEndpoint, contract.ClientID, contract.Audience, contract.Scope, contract.AssertionAlgorithm, contract.CertificateThumbprint, contract.EnvVars,
 		contract.AssertionTTL.Nanoseconds(), contract.RefreshBefore.Nanoseconds(),
-		contract.SourcePollInterval.Nanoseconds(), contract.TokenTimeout.Nanoseconds(),
+		contract.TokenTimeout.Nanoseconds(),
 		contract.InsecureSkipVerify,
 	})
 	digest := sha256.Sum256(value)
@@ -285,13 +284,6 @@ func parseDuration(raw string, fallback time.Duration) (time.Duration, error) {
 		return 0, errors.New("duration is invalid")
 	}
 	return value, nil
-}
-
-func parseHCV(raw string) (string, error) {
-	if raw == "" || !strings.HasPrefix(raw, "hcv:") || strings.ContainsAny(raw, "\r\n\t ") {
-		return "", errors.New("invalid hcv reference")
-	}
-	return raw, nil
 }
 
 func validHTTPSURL(raw string) bool {

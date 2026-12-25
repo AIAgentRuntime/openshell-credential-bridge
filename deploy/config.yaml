@@ -1,17 +1,10 @@
-# Static mode example only. For the workspace broker, use the Helm guide.
+# Broker-only example. Configure narrow TokenRequest RBAC and Vault role ACLs.
 vault:
   address: https://vault.example.com:8200
   namespace: "" # Enterprise: engineering/team-a
-  allowedPrefixes:
-    - mount: secret
-      prefix: tenant-a/ # includes private_key_jwt input and output refs
-  # private_key_jwt input and stable output bindings require read access above.
-  # No Vault write allowlist is required for privatejwt.
   auth:
     method: kubernetes
     mount: kubernetes
-    role: team-a-openshell
-    jwtPath: /var/run/secrets/credential-bridge/token
   tls:
     caFile: /etc/vault/ca.crt
   timeout: 5s
@@ -25,27 +18,19 @@ server:
   logLevel: info # Set debug to include successful Vault requests and cache statistics.
   socketPath: /run/openshell/credential-bridge.sock
   metricsAddress: "127.0.0.1:9091"
-cache:
-  ttl: 60s
-  maxEntries: 256
-# Optional vault inject: push mapped Vault value changes into Gateway provider
-# credentials. Targets are optional `inject` lists on tenant mapping entries
-# (PUT /api/v1/tenants); it uses the gateway.* client mTLS settings and
-# requires reader.backend: vault. See docs/use-case-vault-inject.md.
-# vaultInject:
-#   enabled: true
-# gateway:
-#   target: https://openshell-gateway.example.com:443
-#   # The Helm chart renders these paths from gatewayClient.existingSecret.
-#   caFile: /run/secrets/gateway/ca.crt
-#   clientCertFile: /run/secrets/gateway/tls.crt
-#   clientKeyFile: /run/secrets/gateway/tls.key
-#   serverName: openshell-gateway
-#   timeout: 5s
-# Optional OAuth exchange uses ProviderProfile annotations. See docs/advanced.md.
+broker:
+  enabled: true
+  audience: vault
+  requestTTL: 0s # 0 disables ordinary HCV value caching; expired failures never serve stale.
+  checkInterval: 0s # 0s off; positive 1s-24h requires local Gateway mTLS and native stable placeholders.
+tenant:
+  workspaces:
+    - workspace: tenant-a
+      sa: vault-sa
+      role: tenant-a-reader
 storage:
   backend: sqlite
-  allowManaged: true # Legacy managed credentials may coexist with privatejwt.
+  allowManaged: true # Managed bootstrap credentials may coexist with privatejwt.
   sqlite:
     path: /data/credentials.db
   encryption:

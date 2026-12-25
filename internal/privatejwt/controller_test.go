@@ -151,15 +151,6 @@ func (w *fakeControllerWriter) Write(_ context.Context, _, reference, value stri
 	return nil
 }
 
-func (w *fakeControllerWriter) latest() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.values) == 0 {
-		return ""
-	}
-	return w.values[len(w.values)-1]
-}
-
 type fakeSandbox struct {
 	value string
 }
@@ -219,11 +210,10 @@ func testManagedProfile(id, credentialKey, privateKeyRef, accessTokenRef, endpoi
 	return &openshell.ProviderProfile{
 		Id: id,
 		Annotations: map[string]string{
-			credentialAnnotation(name, "kind"):                 KindPrivateJWTRefresh,
-			credentialAnnotation(name, "private_key_ref"):      privateKeyRef,
-			credentialAnnotation(name, "access_token_ref"):     accessTokenRef,
-			credentialAnnotation(name, "client_id"):            clientID,
-			credentialAnnotation(name, "source_poll_interval"): "1ns",
+			credentialAnnotation(name, "kind"):             KindPrivateJWTRefresh,
+			credentialAnnotation(name, "private_key_ref"):  privateKeyRef,
+			credentialAnnotation(name, "access_token_ref"): accessTokenRef,
+			credentialAnnotation(name, "client_id"):        clientID,
 		},
 		Credentials: []*openshell.ProviderProfileCredential{{
 			Name: name, EnvVars: []string{credentialKey},
@@ -254,7 +244,7 @@ func testRegistrationValues(profileID, registrationID, source, privateKeyRef, en
 		PrivateKeyRef: privateKeyRef, AccessTokenRef: accessTokenRef,
 		TokenEndpoint: endpoint, ClientID: clientID, Audience: audience,
 		CredentialKey: credentialKey, AssertionTTL: DefaultAssertionTTL,
-		RefreshBefore: defaultRefreshBefore, SourcePollInterval: time.Nanosecond, TokenTimeout: defaultTokenTimeout,
+		RefreshBefore: defaultRefreshBefore, TokenTimeout: defaultTokenTimeout,
 	}
 }
 
@@ -267,7 +257,7 @@ func TestControllerAllWorkspaceDiscoveryDynamicLifecycleAndRestart(t *testing.T)
 		profiles: map[string]*openshell.ProviderProfile{"profile": testProfile()},
 	}
 	reader := &fakeControllerReader{values: []string{"key-a", "key-b"}}
-	controller, err := NewControllerWithGateway(gatewayFake, time.Minute, reader, "vault", nil, nil, tokenregistry.New())
+	controller, err := NewControllerWithGateway(gatewayFake, reader, "vault", nil, nil, tokenregistry.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +284,7 @@ func TestControllerAllWorkspaceDiscoveryDynamicLifecycleAndRestart(t *testing.T)
 		t.Fatalf("deleted workspace token remained available: matched=%v err=%v", matched, err)
 	}
 
-	restarted, err := NewControllerWithGateway(gatewayFake, time.Minute, &fakeControllerReader{values: []string{"key-restart"}}, "vault", nil, nil, tokenregistry.New())
+	restarted, err := NewControllerWithGateway(gatewayFake, &fakeControllerReader{values: []string{"key-restart"}}, "vault", nil, nil, tokenregistry.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +301,7 @@ func TestControllerRecoversWhenGatewayBecomesAvailable(t *testing.T) {
 		providers: []*datamodel.Provider{{Metadata: &datamodel.ObjectMeta{Id: "a", Name: "provider-a", Workspace: "team-a", ResourceVersion: 3}, Type: "profile"}},
 		profiles:  map[string]*openshell.ProviderProfile{"profile": testProfile()},
 	}
-	controller, err := NewControllerWithGateway(gatewayFake, time.Hour, &fakeControllerReader{values: []string{"key-a"}}, "vault", nil, nil, tokenregistry.New())
+	controller, err := NewControllerWithGateway(gatewayFake, &fakeControllerReader{values: []string{"key-a"}}, "vault", nil, nil, tokenregistry.New())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +368,7 @@ func TestControllerControlPlaneFailuresIncrementErrorMetric(t *testing.T) {
 			logger := slog.New(slog.NewJSONHandler(logs, nil))
 			obs := observe.New(nil)
 			gatewayFake := &fakeControllerGateway{listErr: status.Error(tc.code, "gateway-secret-canary")}
-			controller, err := NewControllerWithGateway(gatewayFake, time.Minute, &fakeControllerReader{}, "vault", logger, obs, tokenregistry.New())
+			controller, err := NewControllerWithGateway(gatewayFake, &fakeControllerReader{}, "vault", logger, obs, tokenregistry.New())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -416,43 +406,6 @@ func TestNewControllerAppliesRefreshBeforeDefault(t *testing.T) {
 	}
 }
 
-func TestControllerUsesExplicitFilesSourceMode(t *testing.T) {
-	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile()}
-	reader := &fakeControllerReader{values: []string{"key-a"}}
-	writer := &fakeControllerWriter{}
-	controller, err := NewController([]Registration{testRegistration("files")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
-	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
-	if len(reader.modes) != 1 || reader.modes[0] != "files" {
-		t.Fatalf("source modes = %v, want [files]", reader.modes)
-	}
-}
-
-func TestControllerFilesSourceRotationUsesMemoryToken(t *testing.T) {
-	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile()}
-	reader := &fakeControllerReader{values: []string{"key-a", "key-b"}}
-	writer := &fakeControllerWriter{}
-	controller, err := NewController([]Registration{testRegistration("files")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	controller.minterFactory = func(Contract) (Minter, error) { return fakeControllerMinter{}, nil }
-	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
-	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-a" {
-		t.Fatalf("memory output after first exchange = %q, want access-key-a", got)
-	}
-	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
-	if got := registeredToken(t, controller, "p1", "one", "ACCESS_TOKEN", "hcv:secret/data/tokens#access_token"); got != "access-key-b" {
-		t.Fatalf("memory output after rotation = %q, want access-key-b", got)
-	}
-	if len(writer.values) != 0 || len(gatewayFake.updates) != 2 {
-		t.Fatalf("memory writes/updates = %d/%d, want 0/2", len(writer.values), len(gatewayFake.updates))
-	}
-}
-
 func TestControllerMutationRedeliversGenerationAndNewSandboxResolvesLatest(t *testing.T) {
 	gatewayFake := &fakeControllerGateway{providers: []*datamodel.Provider{testProvider("p1", "one")}, profile: testProfile()}
 	reader := &fakeControllerReader{values: []string{"key-a", "key-b"}}
@@ -471,6 +424,16 @@ func TestControllerMutationRedeliversGenerationAndNewSandboxResolvesLatest(t *te
 	if oldSandbox.value != "access-key-a" {
 		t.Fatalf("old sandbox initial value = %q, want access-key-a", oldSandbox.value)
 	}
+
+	// Key rotation is consumed only when the access token enters its lead window.
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if reader.calls != 1 {
+		t.Fatal("warm token reread signing key")
+	}
+	controller.stateMu.Lock()
+	deadline := controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "access_token"}].expiresAt.Add(-DefaultRefreshBefore)
+	controller.stateMu.Unlock()
+	controller.now = func() time.Time { return deadline }
 
 	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
 	if oldSandbox.value != "access-key-b" {
@@ -493,7 +456,7 @@ func TestControllerSharesMemoryTokenAndPublishesEachProvider(t *testing.T) {
 		providers: []*datamodel.Provider{testProvider("p1", "one"), testProvider("p2", "two")},
 		profile:   testProfile(),
 	}
-	reader := &fakeControllerReader{values: []string{"key-a", "key-a", "key-b", "key-b"}}
+	reader := &fakeControllerReader{values: []string{"key-a", "key-b"}}
 	writer := &fakeControllerWriter{}
 	controller, err := NewController([]Registration{testRegistration("vault")}, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, logger, observe.New(logger))
 	if err != nil {
@@ -516,6 +479,16 @@ func TestControllerSharesMemoryTokenAndPublishesEachProvider(t *testing.T) {
 	if len(writer.values) != 0 {
 		t.Fatalf("writer received token values: %d", len(writer.values))
 	}
+
+	// Key rotation is consumed only when the access token enters its lead window.
+	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
+	if reader.calls != 1 {
+		t.Fatal("warm token reread signing key")
+	}
+	controller.stateMu.Lock()
+	deadline := controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "access_token"}].expiresAt.Add(-DefaultRefreshBefore)
+	controller.stateMu.Unlock()
+	controller.now = func() time.Time { return deadline }
 
 	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
 	if len(writer.values) != 0 || len(gatewayFake.updates) != 4 {
@@ -556,8 +529,8 @@ func TestControllerRetriesGenerationAfterGatewayFailure(t *testing.T) {
 	if len(writer.values) != 0 || len(gatewayFake.updates) != 1 {
 		t.Fatalf("after retry writes/updates = %d/%d, want 0/1", len(writer.values), len(gatewayFake.updates))
 	}
-	if reader.calls != 2 {
-		t.Fatalf("reader calls = %d, want source fingerprint reread during pending retry", reader.calls)
+	if reader.calls != 1 {
+		t.Fatalf("reader calls = %d, want no reread during valid pending publication", reader.calls)
 	}
 }
 
@@ -694,7 +667,7 @@ func TestControllerIsolatesProfilesAndProviderInstances(t *testing.T) {
 		},
 		profiles: map[string]*openshell.ProviderProfile{"profile-a": profileA, "profile-b": profileB},
 	}
-	reader := &fakeControllerReader{values: []string{"key-a", "key-a", "key-b", "key-b"}}
+	reader := &fakeControllerReader{values: []string{"key-a", "key-b"}}
 	writer := &fakeControllerWriter{}
 	controller, err := NewController(nil, []Workspace{{Name: "team-a", PollInterval: time.Minute, Gateway: gatewayFake}}, reader, writer, nil, nil)
 	if err != nil {
@@ -798,8 +771,6 @@ func TestControllerIsolatesSharedOutputAcrossProfiles(t *testing.T) {
 
 func TestControllerTwoExternalCredentialsIndependent(t *testing.T) {
 	profile := testTwoCredentialProfile()
-	profile.Annotations[credentialAnnotation("api_token", "source_poll_interval")] = "1ns"
-	profile.Annotations[credentialAnnotation("billing_token", "source_poll_interval")] = "1ns"
 	gatewayFake := &fakeControllerGateway{
 		providers: []*datamodel.Provider{testProviderType("p1", "one", "billing-oidc")},
 		profiles:  map[string]*openshell.ProviderProfile{"billing-oidc": profile},
@@ -914,11 +885,10 @@ func TestControllerCredentialRenameKeepsRegistryBinding(t *testing.T) {
 	}
 	profile.Credentials[0].Name = "api_token"
 	profile.Annotations = map[string]string{
-		credentialAnnotation("api_token", "kind"):                 KindPrivateJWTRefresh,
-		credentialAnnotation("api_token", "private_key_ref"):      "hcv:secret/data/keys#private_key",
-		credentialAnnotation("api_token", "access_token_ref"):     "hcv:secret/data/tokens#access_token",
-		credentialAnnotation("api_token", "client_id"):            "client",
-		credentialAnnotation("api_token", "source_poll_interval"): "1ns",
+		credentialAnnotation("api_token", "kind"):             KindPrivateJWTRefresh,
+		credentialAnnotation("api_token", "private_key_ref"):  "hcv:secret/data/keys#private_key",
+		credentialAnnotation("api_token", "access_token_ref"): "hcv:secret/data/tokens#access_token",
+		credentialAnnotation("api_token", "client_id"):        "client",
 	}
 	controller.reconcileWorkspace(context.Background(), controller.workspaces[0])
 	if _, ok := controller.instances[instanceKey{workspace: "team-a", providerID: "p1", credentialKey: "access_token"}]; ok {

@@ -1,231 +1,454 @@
-// Package active reconciles committed HCV bindings without storage enumeration.
+// Package active reconciles observed HCV hints through official metadata APIs.
+// Hints are not an inventory of Gateway's hidden committed credential handles.
 package active
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
+	"log/slog"
+	"sort"
+	"sync"
+	"time"
+
 	model "github.com/AIAgentRuntime/openshell-credential-bridge/gen/datamodel/v1"
 	pb "github.com/AIAgentRuntime/openshell-credential-bridge/gen/openshell/v1"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/backend"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
-	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/privatejwt"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/gateway"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
-	"google.golang.org/grpc/status"
-	"log/slog"
-	"strings"
-	"time"
+	"google.golang.org/protobuf/proto"
 )
 
-type pendingPublication struct {
-	revision   uint64 // Original CAS revision; never advanced on retry.
-	generation string
-	digest     [32]byte
-}
-
 type Gateway interface {
-	ListActiveBindings(context.Context, string, string, string) (*pb.ListActiveCredentialBindingsResponse, error)
+	ListWorkspaceProviders(context.Context, string, string) ([]*model.Provider, string, error)
 	GetProvider(context.Context, string, string) (*model.Provider, error)
 	GetProviderProfileAtScope(context.Context, string, string) (*pb.ProviderProfile, error)
-	PublishActiveGeneration(context.Context, *pb.ActiveCredentialBinding, string) error
+	PublishHCVHint(context.Context, gateway.Target, uint64, string) error
 }
 type ReferenceDriver interface {
-	ActiveReference(context.Context, storage.Owner, *model.CredentialHandle) (string, error)
-	ReadActiveReference(context.Context, storage.Owner, *model.CredentialHandle, string) (string, error)
+	ReadObservedHCV(context.Context, driver.HCVObservation) (string, error)
 }
 
+type intent struct {
+	revision   uint64
+	generation string
+	snapshot   []hintSnapshot // Nil only for the controlled cold bootstrap.
+}
+type hint struct {
+	observation driver.HCVObservation
+	published   *[32]byte
+	fingerprint [32]byte
+}
+type hintSnapshot struct {
+	owner  storage.Owner
+	hint   *hint
+	digest [32]byte
+}
+type providerState struct {
+	fingerprint  [32]byte
+	bootstrapped bool
+	pending      *intent
+}
+
+// Controller supports one local Gateway/Bridge pair. Reconcile is serialized;
+// callbacks only take mu briefly and never perform RPCs or wait for publication.
 type Controller struct {
-	PolicyOnlyBroker bool
-	Gateway          Gateway
-	Driver           ReferenceDriver
-	Workspaces       []string
-	AllowedPrefixes  []backend.Prefix
-	Interval         time.Duration
-	Logger           *slog.Logger
-	// Only successful publications seed this baseline, never ordinary cache reads.
-	published map[string][32]byte
-	pending   map[string]pendingPublication
+	Gateway    Gateway
+	Driver     ReferenceDriver
+	Workspaces []string
+	Interval   time.Duration
+	Logger     *slog.Logger
+	runMu      sync.Mutex
+	mu         sync.Mutex
+	hints      map[storage.Owner]*hint
+	providers  map[string]*providerState
 }
 
+func (c *Controller) ObserveHCV(observations []driver.HCVObservation) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hints == nil {
+		c.hints = make(map[storage.Owner]*hint)
+	}
+	for _, o := range observations {
+		if o.Key.ObjectType != storage.TypeReference {
+			continue
+		}
+		owner := o.Owner
+		owner.ObjectID = ""
+		previous := c.hints[owner]
+		if previous != nil && previous.observation == o {
+			continue
+		}
+		c.hints[owner] = &hint{observation: o}
+	}
+}
+func (c *Controller) InvalidateHCV(key storage.Key) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for owner, h := range c.hints {
+		if h.observation.Key == key {
+			delete(c.hints, owner)
+		}
+	}
+}
 func (c *Controller) Run(ctx context.Context) {
-	c.published = make(map[string][32]byte)
-	c.pending = make(map[string]pendingPublication)
+	if c.Interval <= 0 {
+		return
+	}
 	c.Reconcile(ctx)
-	tick := time.NewTicker(c.Interval)
-	defer tick.Stop()
+	ticker := time.NewTicker(c.Interval)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-ticker.C:
 			c.Reconcile(ctx)
 		}
 	}
 }
-
-// Reconcile never removes state based on absence from a cursor page. Each
-// candidate is independently validated and a conflict waits for the next list.
-func (c *Controller) Reconcile(ctx context.Context) {
-	if c.published == nil {
-		c.published = make(map[string][32]byte)
-		c.pending = make(map[string]pendingPublication)
+func (c *Controller) logFailure(workspace, event string) {
+	if c.Logger != nil {
+		c.Logger.Warn(event, "workspace", workspace)
 	}
-	observed := make(map[string][32]byte)
-	for _, workspace := range c.Workspaces {
-		page := ""
-		seen := map[string]bool{}
-		var candidates []*pb.ActiveCredentialBinding
-		complete := false
-		for {
-			result, err := c.Gateway.ListActiveBindings(ctx, workspace, driver.Name, page)
-			if err != nil {
-				c.Logger.Warn("active inventory unavailable", "workspace", workspace)
-				break
-			}
-			candidates = append(candidates, result.GetBindings()...)
-			if len(candidates) > 20000 {
-				c.Logger.Warn("active inventory exceeds controller capacity", "workspace", workspace)
-				break
-			}
-			page = result.GetNextPageToken()
-			if page == "" {
-				complete = true
-				break
-			}
-			if seen[page] {
-				break
-			}
-			seen[page] = true
-		}
-		// Fetch every metadata page before doing any Vault or mutation RPCs.
-		// Incomplete/expired snapshots are discarded, never treated as removal.
+}
+func (c *Controller) Reconcile(ctx context.Context) {
+	c.runMu.Lock()
+	defer c.runMu.Unlock()
+	if c.Interval <= 0 || ctx.Err() != nil {
+		return
+	}
+	if c.providers == nil {
+		c.providers = make(map[string]*providerState)
+	}
+	for _, ws := range c.Workspaces {
+		candidates, complete := c.list(ctx, ws)
 		if !complete {
+			c.logFailure(ws, "HCV hint discovery incomplete")
 			continue
 		}
-		current := make(map[string]bool, len(candidates))
-		valid := true
-		for _, b := range candidates {
-			if b.GetWorkspace() != workspace {
-				valid = false
-				break
-			}
-			current[bindingKey(b)] = true
+		current := make(map[string]bool)
+		for _, p := range candidates {
+			current[providerKey(ws, p.GetMetadata().GetId())] = true
 		}
-		if !valid {
-			continue
-		}
-		// Only a complete scoped snapshot may retire publication bookkeeping.
-		// This does not claim runtime revocation or infer removal from pages.
-		for key := range c.published {
-			if strings.HasPrefix(key, workspace+"/") && !current[key] {
-				delete(c.published, key)
+		for key := range c.providers {
+			if !current[key] && len(key) > len(ws) && key[:len(ws)+1] == ws+"/" {
+				delete(c.providers, key)
 			}
 		}
-		for key := range c.pending {
-			if strings.HasPrefix(key, workspace+"/") && !current[key] {
-				delete(c.pending, key)
+		c.mu.Lock()
+		for owner := range c.hints {
+			if owner.Workspace == ws && !current[providerKey(ws, owner.ProviderID)] {
+				delete(c.hints, owner)
 			}
 		}
-		c.Logger.Debug("active HCV inventory complete", "workspace", workspace, "bindings", len(candidates))
-		for _, b := range candidates {
-			if b.GetWorkspace() == workspace {
-				c.reconcileBinding(ctx, b, observed)
-			}
+		c.mu.Unlock()
+		for _, listed := range candidates {
+			c.reconcileProvider(ctx, ws, listed)
 		}
 	}
 }
+func providerKey(ws, id string) string { return ws + "/" + id }
+func (c *Controller) list(ctx context.Context, ws string) ([]*model.Provider, bool) {
+	var providers []*model.Provider
+	seen := make(map[string]bool)
+	ids := make(map[string]bool)
+	page := ""
+	for {
+		batch, next, err := c.Gateway.ListWorkspaceProviders(ctx, ws, page)
+		if err != nil || ctx.Err() != nil {
+			return nil, false
+		}
+		for _, p := range batch {
+			m := p.GetMetadata()
+			if m.GetWorkspace() != ws || m.GetId() == "" || m.GetName() == "" || ids[m.GetId()] {
+				return nil, false
+			}
+			ids[m.GetId()] = true
+			providers = append(providers, p)
+		}
+		if next == "" {
+			return providers, true
+		}
+		if seen[next] {
+			return nil, false
+		}
+		seen[next] = true
+		page = next
+	}
+}
+func sameProvider(a, b *model.Provider) bool {
+	x, y := a.GetMetadata(), b.GetMetadata()
+	return x.GetId() != "" && x.GetId() == y.GetId() && x.GetName() == y.GetName() && x.GetWorkspace() == y.GetWorkspace() && a.GetType() == b.GetType() && a.GetProfileWorkspace() == b.GetProfileWorkspace()
+}
 
-func (c *Controller) reconcileBinding(ctx context.Context, b *pb.ActiveCredentialBinding, observed map[string][32]byte) {
-	if b.GetProviderId() == "" || b.GetProviderResourceVersion() == 0 || b.GetHandle() == nil {
+// stableKeys is logical opt-in, never proof that a hidden handle is HCV.
+// Any refresh/token-owned or ambiguous key is excluded independently of cold
+// PKJWT registry population. A malformed private-JWT declaration also excludes.
+func stableKeys(profile *pb.ProviderProfile) map[string]bool {
+	keys := make(map[string]bool)
+	counts := make(map[string]int)
+	for _, credential := range profile.GetCredentials() {
+		eligible := credential.GetStablePlaceholder() && credential.GetRefresh() == nil && credential.GetTokenGrant() == nil && len(credential.GetTokenGrantOwners()) == 0 && profile.GetAnnotations()["openshell.ai/credential-bridge/v1/credentials."+credential.GetName()+".kind"] == ""
+		for _, key := range credential.GetEnvVars() {
+			counts[key]++
+			if eligible && key != "" {
+				keys[key] = true
+			}
+		}
+	}
+	for key := range keys {
+		if counts[key] != 1 {
+			delete(keys, key)
+		}
+	}
+	return keys
+}
+func contractFingerprint(p *model.Provider, profile *pb.ProviderProfile) [32]byte {
+	data, _ := proto.MarshalOptions{Deterministic: true}.Marshal(profile)
+	return sha256.Sum256(append([]byte(p.GetType()+"\x00"+p.GetProfileWorkspace()+"\x00"), data...))
+}
+func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *model.Provider) {
+	p, err := c.Gateway.GetProvider(ctx, ws, listed.GetMetadata().GetName())
+	if err != nil || !sameProvider(listed, p) || p.GetMetadata().GetResourceVersion() == 0 {
 		return
 	}
-	p, err := c.Gateway.GetProvider(ctx, b.GetWorkspace(), b.GetProvider())
-	if err != nil || p.GetMetadata().GetId() != b.GetProviderId() || p.GetMetadata().GetName() != b.GetProvider() || p.GetMetadata().GetWorkspace() != b.GetWorkspace() || p.GetMetadata().GetResourceVersion() != b.GetProviderResourceVersion() {
-		return
-	}
-	if p.GetProfileWorkspace() != "" && p.GetProfileWorkspace() != b.GetWorkspace() {
+	if p.GetProfileWorkspace() != "" && p.GetProfileWorkspace() != ws {
 		return
 	}
 	profile, err := c.Gateway.GetProviderProfileAtScope(ctx, p.GetProfileWorkspace(), p.GetType())
-	if err != nil {
+	if err != nil || profile.GetId() != p.GetType() {
 		return
 	}
-	contracts, failures := privatejwt.ParseContracts(profile)
-	if len(failures) != 0 {
-		return
-	}
-	owner := storage.Owner{Workspace: b.GetWorkspace(), ProviderID: b.GetProviderId(), Provider: b.GetProvider(), CredentialKey: b.GetCredentialKey()}
-	reference, err := c.Driver.ActiveReference(ctx, owner, b.GetHandle())
-	if err != nil {
-		return
-	}
-	// Contract exclusion is independent of registry population at cold start.
-	for _, contract := range contracts {
-		for _, key := range contract.EnvVars {
-			if key == b.GetCredentialKey() {
-				return
+	keys := stableKeys(profile)
+	fp := contractFingerprint(p, profile)
+	key := providerKey(ws, p.GetMetadata().GetId())
+	state := c.providers[key]
+	if state == nil || state.fingerprint != fp {
+		state = &providerState{fingerprint: fp}
+		c.providers[key] = state
+		c.mu.Lock()
+		for owner, h := range c.hints {
+			if owner.Workspace == ws && owner.ProviderID == p.GetMetadata().GetId() {
+				h.published = nil
+				h.fingerprint = fp
 			}
 		}
-		if contract.AccessTokenRef == reference || contract.CredentialKey == b.GetCredentialKey() {
-			return
+		c.mu.Unlock()
+	}
+	c.mu.Lock()
+	var owners []storage.Owner
+	for owner := range c.hints {
+		if owner.Workspace == ws && owner.ProviderID == p.GetMetadata().GetId() {
+			if owner.Provider != p.GetMetadata().GetName() || !keys[owner.CredentialKey] {
+				delete(c.hints, owner)
+			} else {
+				owners = append(owners, owner)
+			}
 		}
 	}
-	if c.PolicyOnlyBroker {
-		// The driver authenticates the stored owner and workspace identity;
-		// Vault supplies path ACLs. Keep canonical syntax/transform validation.
-		if _, err := driver.ParseReference(reference); err != nil {
-			return
-		}
-	} else if _, err := driver.AuthorizeActiveReference(reference, b.GetWorkspace(), c.AllowedPrefixes, nil); err != nil {
+	// Retire snapshots whose observed membership changed before any slow read.
+	// Otherwise an empty index (or a failing surviving source) could retain
+	// deleted observations forever in a Provider-level uncertain intent.
+	if pending := state.pending; pending != nil && pending.snapshot != nil && !c.snapshotCurrent(pending.snapshot, p) {
+		resetSnapshot(pending.snapshot, c.hints)
+		state.pending = nil
+	}
+	c.mu.Unlock()
+	if len(keys) == 0 {
 		return
 	}
-	readKey := b.GetWorkspace() + "/" + reference
-	digest, found := observed[readKey]
-	if !found {
-		value, err := c.Driver.ReadActiveReference(ctx, owner, b.GetHandle(), reference)
-		if err != nil {
-			c.Logger.Warn("active HCV read failed", "workspace", b.GetWorkspace(), "provider", b.GetProvider(), "code", status.Code(err).String())
+	if len(owners) == 0 {
+		// One controlled cold nudge per UID/contract, not per self-created RV. Failed
+		// delivery is rebuilt by official Gateway; no targets may remain idle.
+		if state.bootstrapped {
 			return
 		}
-		digest = sha256.Sum256([]byte(value))
-		observed[readKey] = digest
-		c.Logger.Debug("active HCV fresh read completed", "workspace", b.GetWorkspace(), "provider", b.GetProvider())
-	}
-
-	key := bindingKey(b)
-	// Resolve pending intent before comparing the observed source with the
-	// confirmed baseline. A source can return to A while B is still uncertain.
-	if pending := c.pending[key]; pending.generation != "" {
-		if p.GetConfig()["openshell.ai/credential-bridge.hcv_generation"] == pending.generation && b.GetProviderResourceVersion() > pending.revision {
-			c.published[key] = pending.digest
-			delete(c.pending, key)
-		} else if pending.digest != digest || b.GetProviderResourceVersion() != pending.revision {
-			// Never replay obsolete intent to find out whether it committed.
-			// A fresh current-value CAS also fences a still-running old request:
-			// either it wins this revision, or the next snapshot reconciles it.
-			delete(c.pending, key)
-			delete(c.published, key)
+		credentialKey := ""
+		for k := range keys {
+			if _, ok := p.GetCredentials()[k]; ok {
+				credentialKey = k
+				break
+			}
 		}
-	}
-	if baseline, ok := c.published[key]; ok && baseline == digest {
+		if credentialKey == "" {
+			return
+		}
+		if state.pending != nil && p.GetConfig()[gateway.HCVGenerationConfig] == state.pending.generation && p.GetMetadata().GetResourceVersion() > state.pending.revision {
+			state.bootstrapped = true
+			state.pending = nil
+			return
+		}
+		if state.pending != nil && state.pending.revision != p.GetMetadata().GetResourceVersion() {
+			state.pending = nil
+		}
+		if state.pending == nil {
+			generation, err := gateway.NewHCVGeneration()
+			if err != nil {
+				return
+			}
+			state.pending = &intent{revision: p.GetMetadata().GetResourceVersion(), generation: generation}
+		}
+		if c.Gateway.PublishHCVHint(ctx, target(p, credentialKey), state.pending.revision, state.pending.generation) == nil {
+			state.bootstrapped = true
+			state.pending = nil
+		}
 		return
 	}
-	if c.pending[key].generation == "" {
-		// Reconcile admits at most 20,000 bindings per complete workspace
-		// snapshot and prunes this workspace before processing it. The union
-		// of pending and published keys is therefore bounded by that snapshot;
-		// other workspaces and overlapping entries must not consume its slots.
-		c.pending[key] = pendingPublication{generation: "hcv:" + rand.Text(), revision: b.GetProviderResourceVersion(), digest: digest}
+	state.bootstrapped = true
+	// Cold intent carries no source snapshot; normal observation starts its own
+	// safe baseline nudge, preserving the existing two-step cold contract.
+	if state.pending != nil && state.pending.snapshot == nil {
+		state.pending = nil
 	}
-	if err := c.Gateway.PublishActiveGeneration(ctx, b, c.pending[key].generation); err != nil {
-		c.Logger.Warn("active HCV publication pending", "workspace", b.GetWorkspace(), "provider", b.GetProvider(), "code", status.Code(err).String())
-		return
-	}
-	c.published[key] = c.pending[key].digest
-	delete(c.pending, key)
-	c.Logger.Info("active HCV generation accepted", "workspace", b.GetWorkspace(), "provider", b.GetProvider(), "supervisor_applied", false)
+	sort.Slice(owners, func(i, j int) bool { return owners[i].CredentialKey < owners[j].CredentialKey })
+	c.reconcileHints(ctx, p, fp, state, owners)
+}
+func target(p *model.Provider, key string) gateway.Target {
+	m := p.GetMetadata()
+	return gateway.Target{Workspace: m.GetWorkspace(), ProviderID: m.GetId(), ProviderName: m.GetName(), ProviderType: p.GetType(), CredentialKey: key}
 }
 
-func bindingKey(b *pb.ActiveCredentialBinding) string {
-	return b.GetWorkspace() + "/" + b.GetProviderId() + "/" + b.GetCredentialKey() + "/" + b.GetHandle().GetHandle()
+// snapshotCurrent requires mu. A callback can replace/remove an observation or
+// add a sibling while reads/publication are in flight. Such a partial snapshot
+// must never confirm a complete Provider baseline.
+func (c *Controller) snapshotCurrent(snapshot []hintSnapshot, p *model.Provider) bool {
+	for _, sample := range snapshot {
+		if c.hints[sample.owner] != sample.hint {
+			return false
+		}
+	}
+	count := 0
+	for owner := range c.hints {
+		if owner.Workspace == p.GetMetadata().GetWorkspace() && owner.ProviderID == p.GetMetadata().GetId() {
+			count++
+		}
+	}
+	return count == len(snapshot)
+}
+func sameSnapshot(a, b []hintSnapshot) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// A partially invalidated intent may already have delivered a sibling value.
+// Surviving observations must reconcile again even if their source went A→B→A.
+func resetSnapshot(snapshot []hintSnapshot, hints map[storage.Owner]*hint) {
+	for _, sample := range snapshot {
+		if hints[sample.owner] == sample.hint {
+			sample.hint.published = nil
+		}
+	}
+}
+func confirmSnapshot(snapshot []hintSnapshot) {
+	for _, sample := range snapshot {
+		digest := sample.digest
+		sample.hint.published = &digest
+	}
+}
+func (c *Controller) reconcileHints(ctx context.Context, p *model.Provider, fp [32]byte, state *providerState, owners []storage.Owner) {
+	c.mu.Lock()
+	snapshot := make([]hintSnapshot, 0, len(owners))
+	for _, owner := range owners {
+		h := c.hints[owner]
+		if h == nil {
+			c.mu.Unlock()
+			return
+		}
+		if h.fingerprint != fp {
+			h.fingerprint = fp
+			h.published = nil
+		}
+		snapshot = append(snapshot, hintSnapshot{owner: owner, hint: h})
+	}
+	c.mu.Unlock()
+	// Prewarm every observed ordinary source before any marker can trigger
+	// Gateway re-entry. No read result is itself publication evidence.
+	for i := range snapshot {
+		value, err := c.Driver.ReadObservedHCV(ctx, snapshot[i].hint.observation)
+		if err != nil || ctx.Err() != nil {
+			c.logFailure(snapshot[i].owner.Workspace, "HCV hint fresh read failed")
+			return
+		}
+		snapshot[i].digest = sha256.Sum256([]byte(value))
+	}
+	current, err := c.Gateway.GetProvider(ctx, p.GetMetadata().GetWorkspace(), p.GetMetadata().GetName())
+	if err != nil || !sameProvider(p, current) || current.GetMetadata().GetResourceVersion() != p.GetMetadata().GetResourceVersion() {
+		return
+	}
+	latest, err := c.Gateway.GetProviderProfileAtScope(ctx, p.GetProfileWorkspace(), p.GetType())
+	if err != nil || contractFingerprint(current, latest) != fp || ctx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	if !c.snapshotCurrent(snapshot, current) {
+		c.mu.Unlock()
+		return
+	}
+	if pending := state.pending; pending != nil {
+		if current.GetConfig()[gateway.HCVGenerationConfig] == pending.generation && current.GetMetadata().GetResourceVersion() > pending.revision {
+			// Accepted lost response confirms only the exact saved snapshot; a
+			// newly read change below still requires its own single publication.
+			if c.snapshotCurrent(pending.snapshot, current) {
+				confirmSnapshot(pending.snapshot)
+			} else {
+				resetSnapshot(pending.snapshot, c.hints)
+			}
+			state.pending = nil
+		} else if pending.revision != current.GetMetadata().GetResourceVersion() || !sameSnapshot(pending.snapshot, snapshot) {
+			state.pending = nil
+			// The uncertain old intent may have delivered an intermediate value.
+			// Even a return to a former baseline needs a new marker (A→B→A).
+			for _, sample := range snapshot {
+				sample.hint.published = nil
+			}
+		}
+	}
+	changed := false
+	for _, sample := range snapshot {
+		if sample.hint.published == nil || *sample.hint.published != sample.digest {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		c.mu.Unlock()
+		return
+	}
+	if state.pending == nil {
+		generation, err := gateway.NewHCVGeneration()
+		if err != nil {
+			c.mu.Unlock()
+			return
+		}
+		state.pending = &intent{revision: current.GetMetadata().GetResourceVersion(), generation: generation, snapshot: snapshot}
+	}
+	pending := state.pending
+	c.mu.Unlock()
+	// No controller lock across RPC: delivery can synchronously Resolve.
+	err = c.Gateway.PublishHCVHint(ctx, target(current, owners[0].CredentialKey), pending.revision, pending.generation)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if state.pending != pending {
+		return
+	}
+	if !c.snapshotCurrent(pending.snapshot, current) {
+		resetSnapshot(pending.snapshot, c.hints)
+		state.pending = nil
+		return
+	}
+	if err == nil {
+		if c.Logger != nil {
+			c.Logger.Info("HCV metadata nudge accepted; application not confirmed", "workspace", current.GetMetadata().GetWorkspace(), "provider", current.GetMetadata().GetName())
+		}
+		confirmSnapshot(pending.snapshot)
+		state.pending = nil
+	}
 }

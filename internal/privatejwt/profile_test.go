@@ -149,3 +149,57 @@ func TestParseContractsProtoCloneIndependent(t *testing.T) {
 		t.Fatal("clone mutated base")
 	}
 }
+
+func TestRejectRemovedFilesAndStaticHCVSources(t *testing.T) {
+	for _, source := range []string{"files", "static"} {
+		profile := testProfile()
+		name := profile.Credentials[0].GetName()
+		profile.Annotations[credentialAnnotation(name, "source")] = source
+		contracts, rejected := ParseContracts(profile)
+		if len(contracts) != 0 || len(rejected) == 0 {
+			t.Fatal("removed non-Broker HCV source accepted")
+		}
+		if _, err := NewController([]Registration{testRegistration(source)}, nil, &fakeControllerReader{}, nil, nil, nil); err == nil {
+			t.Fatal("non-Broker registration accepted")
+		}
+	}
+}
+
+func TestPrivateKeyTransforms(t *testing.T) {
+	for _, selector := range []string{"private_key", "base64(private_key)", "base64url(private_key)"} {
+		p := testProfile()
+		p.Annotations[credentialAnnotation("access_token", "private_key_ref")] = "hcv:secret/data/keys#" + selector
+		if _, rejected := ParseContracts(p); len(rejected) != 0 {
+			t.Fatal(rejected)
+		}
+	}
+	for _, selector := range []string{"base64(private_key", "base64(base64(private_key))", "hex(private_key)", "base64()", "{{.Data.data.private_key}}", "base64(../key)"} {
+		p := testProfile()
+		p.Annotations[credentialAnnotation("access_token", "private_key_ref")] = "hcv:secret/data/keys#" + selector
+		if _, rejected := ParseContracts(p); len(rejected) == 0 {
+			t.Fatal("invalid transform accepted")
+		}
+	}
+	for _, selector := range []string{"private_key", "base64(private_key)", "base64url(private_key)"} {
+		p := testProfile()
+		p.Annotations[credentialAnnotation("access_token", "private_key_ref")] = "hcv:secret/data/keys#" + selector
+		p.Annotations[credentialAnnotation("access_token", "access_token_ref")] = "hcv:secret/data/keys#private_key"
+		if _, rejected := ParseContracts(p); len(rejected) == 0 {
+			t.Fatal("source/output alias accepted")
+		}
+	}
+	p := testProfile()
+	p.Annotations[credentialAnnotation("access_token", "access_token_ref")] = "hcv:secret/data/output#base64(token)"
+	if _, rejected := ParseContracts(p); len(rejected) == 0 {
+		t.Fatal("output transform accepted")
+	}
+}
+
+func TestParseContractsRejectsRetiredSourceCadence(t *testing.T) {
+	profile := testProfile()
+	profile.Annotations[credentialAnnotation("access_token", "source_poll_interval")] = "60s"
+	contracts, rejected := ParseContracts(profile)
+	if len(contracts) != 0 || len(rejected) != 1 || !strings.Contains(rejected[0].Error(), "source_poll_interval") {
+		t.Fatalf("retired cadence accepted: %v %v", contracts, rejected)
+	}
+}

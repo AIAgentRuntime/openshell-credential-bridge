@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -116,7 +118,7 @@ func (f *fakeOpenShell) UpdateProvider(ctx context.Context, req *openshell.Updat
 		f.provider.Metadata.ResourceVersion++
 	}
 	response := &openshell.ProviderResponse{
-		Provider:   &datamodel.Provider{Metadata: proto.Clone(f.provider.Metadata).(*datamodel.ObjectMeta), Type: f.provider.Type, Credentials: map[string]string{"ACCESS_TOKEN": "<redacted>"}},
+		Provider:   &datamodel.Provider{Metadata: proto.Clone(f.provider.Metadata).(*datamodel.ObjectMeta), Type: f.provider.Type, Config: proto.Clone(f.provider).(*datamodel.Provider).Config, Credentials: map[string]string{"ACCESS_TOKEN": "<redacted>"}},
 		MutationId: "mutation-1",
 	}
 	if !f.sameReferenceNoop && !f.noDeliveryOnce {
@@ -396,59 +398,35 @@ func TestClientPreflightRejectsBindingAndRefreshOwnership(t *testing.T) {
 		})
 	}
 }
-
-func TestPushCredentialReferenceSendsOnlyReferenceWithCASRetry(t *testing.T) {
-	fake := baseFake()
-	fake.abortedOnce = true
-	client, cleanup := startFakeGateway(t, fake)
-	defer cleanup()
-
-	const reference = "hcv:secret/data/app/db#password"
-	if err := client.PushCredentialReference(t.Context(), "isolated", "provider-name", "DB_PASSWORD", reference); err != nil {
+func TestPublicationExtractsOnlyBoundedScopedTargetMetadata(t *testing.T) {
+	target := fakeTarget()
+	provider := proto.Clone(baseFake().provider).(*datamodel.Provider)
+	provider.Metadata.ResourceVersion++
+	response := &openshell.ProviderResponse{Provider: provider, MutationId: "mutation-1"}
+	for i := 0; i < 20; i++ {
+		response.TargetReceipts = append(response.TargetReceipts, &openshell.ProviderMutationReceipt{ReceiptId: fmt.Sprintf("receipt-%d", i), MutationId: "mutation-1", Provider: target.ProviderName, Workspace: target.Workspace, Desired: &openshell.ProviderDesiredIdentity{SandboxId: fmt.Sprintf("sandbox-id-%d", i), Sandbox: fmt.Sprintf("sandbox-%d", i), ProviderId: target.ProviderID, ProviderResourceVersion: 8, ProviderEnvRevision: 4, ConfigRevision: 3, PolicyHash: "POLICY-SECRET-CANARY", AttachmentEpoch: "UNUSED-SECRET-CANARY"}})
+	}
+	response.TargetReceipts[1].ReceiptId = "https://unsafe.example/?token=SECRET-CANARY"
+	response.TargetReceipts[1].Desired.Sandbox = "name\nSECRET-CANARY"
+	response.TargetReceipts[2].Workspace = "foreign-workspace"
+	publication, err := publicationFromResponse(target, 7, response)
+	if err != nil {
 		t.Fatal(err)
 	}
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	if len(fake.updates) != 2 {
-		t.Fatalf("updates = %d, want 2 (one Aborted retry)", len(fake.updates))
+	if publication.TargetReceiptCount != 20 || len(publication.Targets) != MaxLoggedDeliveryTargets-1 {
+		t.Fatalf("wrong bounded count: %+v", publication)
 	}
-	req := fake.updates[1]
-	if got := req.GetProvider().GetCredentials()["DB_PASSWORD"]; got != reference {
-		t.Fatalf("credential = %q, want the hcv reference only", got)
+	first := publication.Targets[0]
+	if first.SandboxID != "sandbox-id-0" || first.Sandbox != "sandbox-0" || first.ReceiptID != "receipt-0" || first.ProviderEnvRevision != 4 {
+		t.Fatal(first)
 	}
-	if len(req.GetProvider().GetCredentials()) != 1 {
-		t.Fatalf("credentials = %v, want only the targeted key", req.GetProvider().GetCredentials())
+	if publication.Targets[1].ReceiptID != "redacted" || publication.Targets[1].Sandbox != "redacted" {
+		t.Fatal("unsafe identity retained")
 	}
-	if req.GetWorkspaceScope().GetWorkspace() != "isolated" {
-		t.Fatalf("workspace scope = %v", req.GetWorkspaceScope())
-	}
-	if req.GetRequestId() == "" {
-		t.Fatal("request_id is empty")
-	}
-	if len(fake.authValues) != 0 {
-		t.Fatalf("unexpected authorization metadata: %v", fake.authValues)
-	}
-}
-
-func TestPushCredentialReferenceRequiresFields(t *testing.T) {
-	client, cleanup := startFakeGateway(t, baseFake())
-	defer cleanup()
-	if err := client.PushCredentialReference(t.Context(), "", "provider-name", "KEY", "hcv:secret/data/app#k"); err == nil {
-		t.Fatal("empty workspace must be rejected")
-	}
-}
-
-func TestPushCredentialReferenceOutlastsConcurrentConflicts(t *testing.T) {
-	fake := baseFake()
-	fake.abortedRemaining = 7
-	client, cleanup := startFakeGateway(t, fake)
-	defer cleanup()
-	if err := client.PushCredentialReference(t.Context(), "isolated", "provider-name", "DB_PASSWORD", "hcv:secret/data/app/db#password"); err != nil {
-		t.Fatal(err)
-	}
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	if len(fake.updates) != 8 {
-		t.Fatalf("updates = %d, want 8", len(fake.updates))
+	raw := fmt.Sprintf("%+v", publication)
+	for _, forbidden := range []string{"SECRET-CANARY", "POLICY-SECRET-CANARY", "UNUSED-SECRET-CANARY", "foreign-workspace", "sandbox-id-2 "} {
+		if strings.Contains(raw, forbidden) {
+			t.Fatal("unexpected metadata retained")
+		}
 	}
 }

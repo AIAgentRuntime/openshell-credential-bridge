@@ -3,7 +3,12 @@ Tag: v0.1.11
 Commit: 2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2
 License: Apache-2.0; see licenses/OpenShell-Apache-2.0.txt
 
-The following files are unmodified copies from the exact commit above:
+The following files are unmodified copies from the exact commit above. Verified
+against HTTPS raw content at that commit and the official v0.1.11 tag:
+- proto/credential_driver.proto
+  SHA256: b71f239a1b7fa6b458c70874717e53b44cf385eef69f0009d3ab8c0f13ab4750
+- proto/extension.proto
+  SHA256: 60f28ee9dc846d41152f4db7e82a439c78d024786efaceb464900d1d1ad129ad
 - proto/datamodel.proto
   SHA256: e50bd875a760f54b80269c65ee47984cae424fb623b7f59551ba62550c23e70b
 - proto/options.proto
@@ -13,8 +18,11 @@ The following files are unmodified copies from the exact commit above:
 - proto/sandbox.proto
   SHA256: b16aca95bb9f8d3fe1a70ff0b7f95269b926f93187401fa231309364e0152806
 
-The existing Bridge proto files are generated with the same official datamodel/options
-sources. `openshell.proto` imports the complete `datamodel.proto`, `options.proto`,
+All six source files above are official copies with no Bridge-only RPCs.
+Source URL shape:
+  https://raw.githubusercontent.com/ai-openshell/openshell/2b03ec2d43c574ebe8df85426ddb7ceb98fc50c2/proto/<filename>
+
+The Bridge proto files are generated with these official sources. `openshell.proto` imports the complete `datamodel.proto`, `options.proto`,
 and `sandbox.proto` closure; well-known google/protobuf imports come from protoc.
 
 OpenShell license source SHA256:
@@ -22,7 +30,7 @@ OpenShell license source SHA256:
   d07c0367e2861e7fe70fa1b679f879f4fa2f9138ade4457d44ecf8b2e135bb45
 
 Generation toolchain verified locally:
-- protoc libprotoc 36.2
+- protoc libprotoc 37.0
 - protoc-gen-go v1.36.5
 - protoc-gen-go-grpc 1.5.1
 
@@ -47,3 +55,6 @@ Equivalent command shape:
     proto/*.proto
 
 Generated bindings are checked in. protoc is not required at normal build time.
+The full `make generate` output was compared byte-for-byte with an independent
+generation from the verified official copies. The offline verification script
+pins both source files and the generated OpenShell client hashes.

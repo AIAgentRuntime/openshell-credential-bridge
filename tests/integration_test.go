@@ -52,20 +52,18 @@ func (l *safeLogs) String() string { l.Lock(); defer l.Unlock(); return l.data.S
 
 func TestUDSToVaultLifecycle(t *testing.T) {
 	for _, tc := range []struct {
-		name, mount, path, prefix, field string
+		name, mount, path, field string
 	}{
-		{"single mount", "secret", "team/service", "team/", "pat"},
-		{"nested mount", "12345/global/app/kv", "key", "key", "key"},
-		{"empty prefix", "12345/global/app/kv", "key", "", "key"},
-		{"star prefix", "12345/global/app/kv", "key", "*", "key"},
+		{"single mount", "secret", "team/service", "pat"},
+		{"nested mount", "12345/global/app/kv", "key", "key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testUDSToVaultLifecycle(t, tc.mount, tc.path, tc.prefix, tc.field)
+			testUDSToVaultLifecycle(t, tc.mount, tc.path, tc.field)
 		})
 	}
 }
 
-func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
+func testUDSToVaultLifecycle(t *testing.T, mount, path, field string) {
 	var mu sync.Mutex
 	logins, reads, writes := 0, 0, 0
 	value := "credential-sentinel-do-not-log"
@@ -115,13 +113,9 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	jwtPath := filepath.Join(dir, "jwt")
-	if err := os.WriteFile(jwtPath, []byte("synthetic-jwt"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	socket := filepath.Join(dir, "driver.sock")
 	configPath := filepath.Join(dir, "config.yaml")
-	yaml := fmt.Sprintf("vault:\n  address: %s\n  namespace: tenant-a\n  auth:\n    role: tenant-role\n    jwtPath: %s\n  allowedPrefixes: [{mount: %s, prefix: %q}]\nserver:\n  socketPath: %s\ncache:\n  ttl: 0s\nstorage:\n  allowManaged: true\n", api.URL, jwtPath, mount, prefix, socket)
+	yaml := fmt.Sprintf("broker:\n  enabled: true\n  audience: vault\ntenant:\n  workspaces: [{workspace: tenant, sa: fixture, role: tenant-role}]\nvault:\n  address: %s\n  namespace: tenant-a\nserver:\n  socketPath: %s\nstorage:\n  allowManaged: true\n", api.URL, socket)
 	if err := os.WriteFile(configPath, []byte(yaml), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -129,11 +123,12 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	backend, err := vault.New(cfg.Vault)
+	cfg.Vault.Auth.Role = "tenant-role"
+	backend, err := vault.New(cfg.Vault, vault.WithJWTSource(func(context.Context) (string, error) { return "synthetic-jwt", nil }))
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver, err := cache.New(backend, cfg.Vault.Namespace, cache.Options{TTL: cfg.Cache.TTL, MaxEntries: cfg.Cache.MaxEntries})
+	resolver, err := cache.New(backend, cfg.Vault.Namespace, cache.Options{TTL: cfg.Broker.RequestTTL, MaxEntries: 256})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,13 +142,18 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	service := driver.New(resolver, db, codec, driver.Options{AllowedPrefixes: cfg.Vault.AllowedPrefixes, AllowManaged: cfg.Storage.AllowManaged})
+	service := driver.New(db, codec, driver.Options{BrokerResolvers: func(ws string) driver.Resolver {
+		if ws == "tenant" {
+			return resolver
+		}
+		return nil
+	}, AllowManaged: cfg.Storage.AllowManaged})
 	logs := &safeLogs{ready: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	stopped := make(chan error, 1)
 	go func() {
-		stopped <- server.Serve(ctx, socket, service, time.Second, slog.New(slog.NewJSONHandler(logs, nil)), nil, nil, nil)
+		stopped <- server.Serve(ctx, socket, service, time.Second, slog.New(slog.NewJSONHandler(logs, nil)), nil, nil)
 	}()
 	select {
 	case <-logs.ready:
@@ -231,10 +231,6 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
 	if status.Code(err) != codes.PermissionDenied || resp != nil {
 		t.Fatalf("ACL code=%v", status.Code(err))
 	}
-	outsidePathCode := codes.PermissionDenied
-	if prefix == "" || prefix == "*" {
-		outsidePathCode = codes.OK
-	}
 	for _, invalid := range []struct {
 		value string
 		code  codes.Code
@@ -242,10 +238,10 @@ func testUDSToVaultLifecycle(t *testing.T, mount, path, prefix, field string) {
 		{"hcv:secret/team/service#x", codes.InvalidArgument},
 		{"hcv:secret/metadata/team/service#x", codes.InvalidArgument},
 		{"hcv:secret/data/team/../other#x", codes.InvalidArgument},
-		{"hcv:secret/data/team-other/service#x", codes.PermissionDenied},
-		{"hcv:other/data/team/service#x", codes.PermissionDenied},
-		{"hcv:" + mount + "/data/outside/key#x", outsidePathCode},
-		{"hcv:" + mount + "-other/data/" + path + "#x", codes.PermissionDenied},
+		{"hcv:secret/data/team-other/service#x", codes.OK},
+		{"hcv:other/data/team/service#x", codes.OK},
+		{"hcv:" + mount + "/data/outside/key#x", codes.OK},
+		{"hcv:" + mount + "-other/data/" + path + "#x", codes.OK},
 	} {
 		if _, err := client.StoreCredential(t.Context(), &pb.StoreCredentialRequest{
 			Workspace: "tenant", ProviderId: "provider-id", Provider: "service",
