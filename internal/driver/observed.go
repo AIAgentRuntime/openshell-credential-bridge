@@ -19,18 +19,24 @@ type HCVObservation struct {
 	Reference       string
 }
 
-// HCVObserver callbacks must be nonblocking and must never call Gateway APIs.
-type HCVObserver interface {
-	ObserveHCV([]HCVObservation)
-	InvalidateHCV(storage.Key)
+// ResolvedHCV includes the digest of the transformed value returned to Gateway.
+type ResolvedHCV struct {
+	HCVObservation
+	ValueDigest [32]byte
 }
 
-func (d *Driver) invalidateHCV(key storage.Key) {
+// HCVObserver callbacks must be nonblocking and must never call Gateway APIs.
+type HCVObserver interface {
+	ObserveHCV([]ResolvedHCV)
+	InvalidateHCV(key storage.Key, throughVersion uint64)
+}
+
+func (d *Driver) invalidateHCV(key storage.Key, throughVersion uint64) {
 	d.lifecycle.Lock()
 	defer d.lifecycle.Unlock()
 	d.lifecycleEpoch++
 	if d.options.HCVObserver != nil {
-		d.options.HCVObserver.InvalidateHCV(key)
+		d.options.HCVObserver.InvalidateHCV(key, throughVersion)
 	}
 }
 

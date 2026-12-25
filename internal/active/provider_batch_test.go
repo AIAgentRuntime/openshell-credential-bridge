@@ -2,6 +2,7 @@ package active
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"testing"
@@ -30,9 +31,9 @@ func (r *snapshotReader) ReadObservedHCV(_ context.Context, o driver.HCVObservat
 	}
 	return r.values[key], r.failures[key]
 }
-func batchFixture(n int) (*Controller, *fakeGateway, *snapshotReader, []driver.HCVObservation) {
+func batchFixture(n int) (*Controller, *fakeGateway, *snapshotReader, []driver.ResolvedHCV) {
 	keys := make([]string, n)
-	observations := make([]driver.HCVObservation, n)
+	observations := make([]driver.ResolvedHCV, n)
 	g := &fakeGateway{provider: &model.Provider{Metadata: &model.ObjectMeta{Id: "uid", Name: "provider", Workspace: "team-a", ResourceVersion: 1}, Type: "profile", Credentials: map[string]string{}}}
 	r := &snapshotReader{values: map[string]string{}, reads: map[string]int{}, failures: map[string]error{}}
 	for i := range n {
@@ -40,7 +41,7 @@ func batchFixture(n int) (*Controller, *fakeGateway, *snapshotReader, []driver.H
 		keys[i] = key
 		g.provider.Credentials[key] = "REDACTED"
 		r.values[key] = "A"
-		observations[i] = driver.HCVObservation{Key: storage.Key{ObjectType: storage.TypeReference, ID: key}, Owner: storage.Owner{Workspace: "team-a", ProviderID: "uid", Provider: "provider", CredentialKey: key}, ResourceVersion: 1, Reference: "hcv:secret/data/fixture#" + key}
+		observations[i] = driver.ResolvedHCV{HCVObservation: driver.HCVObservation{Key: storage.Key{ObjectType: storage.TypeReference, ID: key}, Owner: storage.Owner{Workspace: "team-a", ProviderID: "uid", Provider: "provider", CredentialKey: key}, ResourceVersion: 1, Reference: "hcv:secret/data/fixture#" + key}, ValueDigest: sha256.Sum256([]byte("A"))}
 	}
 	g.profile = &pb.ProviderProfile{Id: "profile", Credentials: []*pb.ProviderProfileCredential{{Name: "ordinary", EnvVars: keys, StablePlaceholder: true}}}
 	c := &Controller{Gateway: g, Driver: r, Workspaces: []string{"team-a"}, Interval: time.Second}
@@ -160,7 +161,7 @@ func TestProviderSnapshotInvalidationAndRebindDoNotConfirmSiblings(t *testing.T)
 				r.values[k] = "B"
 			}
 			invalidate := func() {
-				c.InvalidateHCV(observations[0].Key)
+				c.InvalidateHCV(observations[0].Key, observations[0].ResourceVersion)
 				observations[0].ResourceVersion++
 				c.ObserveHCV(observations[:1])
 			}
@@ -206,7 +207,7 @@ func TestObservationBeyondTwentyThousandIsRefreshedAndCleaned(t *testing.T) {
 	if r.reads[key] != 3 || len(g.mutations) != 2 {
 		t.Fatal("beyond-cap change did not publish once")
 	}
-	c.InvalidateHCV(last.Key)
+	c.InvalidateHCV(last.Key, last.ResourceVersion)
 	if len(c.hints) != count-1 {
 		t.Fatal("beyond-cap lifecycle cleanup failed")
 	}
@@ -249,12 +250,12 @@ func TestProviderInvalidatedPendingCannotSwallowSiblingABA(t *testing.T) {
 			g.updateErr = status.Error(codes.Unavailable, "lost")
 			g.acceptOnError = true
 			if when == "during-publication" {
-				g.hook = func() { c.InvalidateHCV(o[0].Key) }
+				g.hook = func() { c.InvalidateHCV(o[0].Key, o[0].ResourceVersion) }
 			}
 			c.Reconcile(t.Context())
 			g.hook = nil
 			if when == "after-lost-response" {
-				c.InvalidateHCV(o[0].Key)
+				c.InvalidateHCV(o[0].Key, o[0].ResourceVersion)
 			}
 			r.values["KEY_00001"] = "A"
 			g.updateErr = nil
@@ -269,7 +270,7 @@ func TestProviderInvalidatedPendingCannotSwallowSiblingABA(t *testing.T) {
 }
 func TestNewSiblingDuringFreshReadDefersWholeSnapshot(t *testing.T) {
 	c, g, r, o := batchFixture(3)
-	c.InvalidateHCV(o[2].Key)
+	c.InvalidateHCV(o[2].Key, o[2].ResourceVersion)
 	r.hook = func(observation driver.HCVObservation) {
 		if observation.Owner.CredentialKey == "KEY_00001" {
 			c.ObserveHCV(o[2:])
@@ -298,7 +299,7 @@ func TestDeletedObservationsRetireProviderPendingBeforeRead(t *testing.T) {
 			g.updateErr = status.Error(codes.Unavailable, "lost")
 			c.Reconcile(t.Context())
 			for i := remaining; i < len(o); i++ {
-				c.InvalidateHCV(o[i].Key)
+				c.InvalidateHCV(o[i].Key, o[i].ResourceVersion)
 			}
 			if remaining > 0 {
 				r.failures[o[0].Owner.CredentialKey] = errors.New("fixture denied")
@@ -345,7 +346,7 @@ func TestProviderSnapshotPreservesNewObservation(t *testing.T) {
 	second := observations[1]
 	key := second.Owner.CredentialKey
 	delete(g.provider.Credentials, key)
-	c.InvalidateHCV(second.Key)
+	c.InvalidateHCV(second.Key, second.ResourceVersion)
 	c.Reconcile(t.Context())
 
 	// Resolve observes the new key after GetProvider captured the old membership.

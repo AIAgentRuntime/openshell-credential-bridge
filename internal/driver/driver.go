@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
-	"slices"
+	"math"
 	"strings"
 	"sync"
 	"unicode"
@@ -197,7 +197,7 @@ func (d *Driver) StoreCredential(ctx context.Context, req *pb.StoreCredentialReq
 		if err := d.put(ctx, key, owner, ref.Reference, req.Value, condition); err != nil {
 			return nil, rpcError(err)
 		}
-		d.invalidateHCV(key)
+		d.invalidateHCV(key, obj.ResourceVersion)
 		if kind == storage.TypeReference {
 			// An out-of-scope old reference may still be replaced or deleted.
 			ref, err := ParseReference(previous)
@@ -236,7 +236,7 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 	for range 4 {
 		obj, err := d.get(ctx, key, owner)
 		if status.Code(err) == codes.NotFound {
-			d.invalidateHCV(key)
+			d.invalidateHCV(key, math.MaxUint64)
 			return &pb.DeleteCredentialResponse{}, nil
 		}
 		if err != nil {
@@ -260,7 +260,7 @@ func (d *Driver) DeleteCredential(ctx context.Context, req *pb.DeleteCredentialR
 		if err != nil {
 			return nil, rpcError(err)
 		}
-		d.invalidateHCV(key)
+		d.invalidateHCV(key, obj.ResourceVersion)
 		if key.ObjectType == storage.TypeReference {
 			if r := d.resolverFor(owner.Workspace); r != nil {
 				r.Forget(ref)
@@ -310,10 +310,11 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		indices        []int
 		transforms     []fieldTransform
 		memoryBindings []string
+		observations   []HCVObservation
 	}
 	batches := make(map[string]*referenceBatch)
 	var order []string
-	var observations []HCVObservation
+	var observations []ResolvedHCV
 	for i, q := range queries {
 		obj, err := d.get(ctx, q.key, q.owner)
 		if err != nil {
@@ -351,12 +352,15 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 					continue
 				}
 			}
-			observations = append(observations, HCVObservation{Key: q.key, Owner: obj.Owner, ResourceVersion: obj.ResourceVersion, Reference: value})
+
 			b := batches[q.owner.Workspace]
 			if b == nil {
 				b = &referenceBatch{}
 				batches[q.owner.Workspace] = b
 				order = append(order, q.owner.Workspace)
+			}
+			if d.options.HCVObserver != nil {
+				b.observations = append(b.observations, HCVObservation{Key: q.key, Owner: obj.Owner, ResourceVersion: obj.ResourceVersion, Reference: value})
 			}
 			b.refs = append(b.refs, ref.Reference)
 			b.transforms = append(b.transforms, ref.transform)
@@ -387,6 +391,9 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 				return nil, err
 			}
 			result.Credentials[at].Value = value
+			if d.options.HCVObserver != nil {
+				observations = append(observations, ResolvedHCV{HCVObservation: b.observations[i], ValueDigest: sha256.Sum256([]byte(value))})
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -398,10 +405,20 @@ func (d *Driver) ResolveCredentials(ctx context.Context, req *pb.ResolveCredenti
 		// An unrelated Store/Delete must not suppress an entire successful batch.
 		// Recheck the exact objects only if a mutation overlapped the reads.
 		if d.lifecycleEpoch != epoch {
-			observations = slices.DeleteFunc(observations, func(o HCVObservation) bool {
-				obj, err := d.get(ctx, o.Key, o.Owner)
-				return err != nil || obj.ResourceVersion != o.ResourceVersion || obj.Owner != o.Owner
-			})
+			current := observations[:0]
+			for _, o := range observations {
+				obj, err := d.store.Get(ctx, o.Key)
+				if errors.Is(err, storage.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return nil, rpcError(err)
+				}
+				if obj.ResourceVersion == o.ResourceVersion && obj.Owner == o.Owner {
+					current = append(current, o)
+				}
+			}
+			observations = current
 		}
 		d.options.HCVObserver.ObserveHCV(observations)
 	}

@@ -26,21 +26,24 @@ A running sandbox receives no background notification.
 With checks enabled, Bridge records successful ordinary HCV batches. If a Store
 or Delete overlaps a Resolve, Bridge registers each observation whose stored
 owner and version still match. Rebinding one handle preserves refresh for the
-other credentials in the successful batch.
+other credentials in the successful batch. If storage is temporarily unavailable
+during this check, Resolve returns `Unavailable` so Gateway can retry the batch.
 
 Before each check, Bridge compares the observed keys with the current Provider
 and the eligible Profile keys. OpenShell redacts credential values but preserves
 key names. Removing a key from a Provider retires its observation even if the
 Profile still allows it. If a concurrent Resolve observes a key absent from
 the snapshot, Bridge waits for fresh metadata before retiring that observation.
+It continues checking the eligible keys in the meantime.
 
 Bridge reads every remaining observed source fresh and warms the workspace
 cache. If any read fails or the snapshot changes, Bridge skips publication.
 When a value changes, one compare-and-swap (CAS) update sends a random,
 non-secret marker for the Provider. Gateway resolves its own current credentials.
-The marker contains no value, reference or expiry. Ordinary Resolve calls do
-not advance the publication baseline. Unchanged values do not trigger repeated
-updates.
+The marker contains no value, reference or expiry. If a successful Resolve
+returns a different value from the one targeted by the latest marker, Bridge
+checks the source again and publishes a correction, even if the source has
+returned to its earlier value. Matching reads do not trigger another update.
 
 ## Delivery limits
 

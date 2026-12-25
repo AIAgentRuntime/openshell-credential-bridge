@@ -15,6 +15,7 @@ import (
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/crypto"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/driver"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/gateway"
+	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/storage/gormstore"
 	"github.com/AIAgentRuntime/openshell-credential-bridge/internal/tokenregistry"
 	"google.golang.org/grpc/codes"
@@ -120,6 +121,11 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newFixtureWithStore(t, time.Hour, nil)
+}
+
+func newFixtureWithStore(t *testing.T, ttl time.Duration, hooks *hookedStore) *fixture {
+	t.Helper()
 	g := &fakeGateway{provider: &model.Provider{Metadata: &model.ObjectMeta{Id: "uid", Name: "provider", Workspace: "team-a", ResourceVersion: 1}, Type: "profile", Credentials: map[string]string{"TOKEN": "REDACTED"}}, profile: &pb.ProviderProfile{Id: "profile", Credentials: []*pb.ProviderProfileCredential{{Name: "token", EnvVars: []string{"TOKEN"}, StablePlaceholder: true}}}}
 	c := &Controller{Gateway: g, Workspaces: []string{"team-a"}, Interval: time.Second}
 	codec, err := crypto.New(make([]byte, 32), "test")
@@ -136,12 +142,17 @@ func newFixture(t *testing.T) *fixture {
 		}
 	})
 	r := &vaultReader{value: "A"}
-	resolver, err := cache.New(r, "", cache.Options{TTL: time.Hour, MaxEntries: 16})
+	resolver, err := cache.New(r, "", cache.Options{TTL: ttl, MaxEntries: 16})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(resolver.Close)
-	d := driver.New(db, codec, driver.Options{AllowManaged: true, HCVObserver: c, BrokerResolvers: func(ws string) driver.Resolver {
+	var store storage.ObjectStore = db
+	if hooks != nil {
+		hooks.ObjectStore = db
+		store = hooks
+	}
+	d := driver.New(store, codec, driver.Options{AllowManaged: true, HCVObserver: c, BrokerResolvers: func(ws string) driver.Resolver {
 		if ws == "team-a" {
 			return resolver
 		}
@@ -372,7 +383,7 @@ func TestStoreDeleteAndProviderRebindInvalidate(t *testing.T) {
 	if err != nil || len(f.c.hints) != 0 {
 		t.Fatal("Delete did not invalidate", err)
 	}
-	f.c.ObserveHCV([]driver.HCVObservation{old})
+	f.c.ObserveHCV([]driver.ResolvedHCV{{HCVObservation: old}})
 	f.g.provider.Metadata.Id = "new-uid"
 	f.c.Reconcile(t.Context())
 	if len(f.c.hints) != 0 {

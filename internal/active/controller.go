@@ -36,6 +36,7 @@ type intent struct {
 type hint struct {
 	observation  driver.HCVObservation
 	published    *[32]byte
+	expected     *[32]byte // Digest targeted by the latest publication, including an in-flight one.
 	fingerprint  [32]byte
 	lastObserved uint64
 }
@@ -65,7 +66,7 @@ type Controller struct {
 	providers      map[string]*providerState
 }
 
-func (c *Controller) ObserveHCV(observations []driver.HCVObservation) {
+func (c *Controller) ObserveHCV(observations []driver.ResolvedHCV) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.observationSeq++
@@ -79,18 +80,24 @@ func (c *Controller) ObserveHCV(observations []driver.HCVObservation) {
 		owner := o.Owner
 		owner.ObjectID = ""
 		previous := c.hints[owner]
-		if previous != nil && previous.observation == o {
+		if previous != nil && previous.observation.Key == o.Key && previous.observation.ResourceVersion > o.ResourceVersion {
+			// An older Resolve can finish after a newer Store is visible.
+			continue
+		}
+		if previous != nil && previous.observation == o.HCVObservation && (previous.expected == nil || *previous.expected == o.ValueDigest) {
 			previous.lastObserved = c.observationSeq
 			continue
 		}
-		c.hints[owner] = &hint{observation: o, lastObserved: c.observationSeq}
+		// Replacing the hint invalidates any pending snapshot that assumed
+		// Gateway would resolve the expected value.
+		c.hints[owner] = &hint{observation: o.HCVObservation, lastObserved: c.observationSeq}
 	}
 }
-func (c *Controller) InvalidateHCV(key storage.Key) {
+func (c *Controller) InvalidateHCV(key storage.Key, throughVersion uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for owner, h := range c.hints {
-		if h.observation.Key == key {
+		if h.observation.Key == key && h.observation.ResourceVersion <= throughVersion {
 			delete(c.hints, owner)
 		}
 	}
@@ -229,6 +236,12 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 		return
 	}
 	keys := stableKeys(profile)
+	// GetProvider redacts values but retains the names of bound credentials.
+	for k := range keys {
+		if _, present := p.GetCredentials()[k]; !present {
+			delete(keys, k)
+		}
+	}
 	fp := contractFingerprint(p, profile)
 	key := providerKey(ws, p.GetMetadata().GetId())
 	state := c.providers[key]
@@ -248,16 +261,10 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 	var owners []storage.Owner
 	for owner, h := range c.hints {
 		if owner.Workspace == ws && owner.ProviderID == p.GetMetadata().GetId() {
-			// Official GetProvider preserves key names for both redacted values
-			// and external handles. A Profile may still allow a removed key.
-			_, present := p.GetCredentials()[owner.CredentialKey]
-			if !present || owner.Provider != p.GetMetadata().GetName() || !keys[owner.CredentialKey] {
-				if h.lastObserved > cutoff {
-					// Reconcile the whole Provider against fresh metadata next time.
-					c.mu.Unlock()
-					return
+			if owner.Provider != p.GetMetadata().GetName() || !keys[owner.CredentialKey] {
+				if h.lastObserved <= cutoff {
+					delete(c.hints, owner)
 				}
-				delete(c.hints, owner)
 			} else {
 				owners = append(owners, owner)
 			}
@@ -266,7 +273,7 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 	// Retire snapshots whose observed membership changed before any slow read.
 	// Otherwise an empty index (or a failing surviving source) could retain
 	// deleted observations forever in a Provider-level uncertain intent.
-	if pending := state.pending; pending != nil && pending.snapshot != nil && !c.snapshotCurrent(pending.snapshot, p) {
+	if pending := state.pending; pending != nil && pending.snapshot != nil && !c.snapshotCurrent(pending.snapshot, p, keys) {
 		resetSnapshot(pending.snapshot, c.hints)
 		state.pending = nil
 	}
@@ -282,13 +289,8 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 		}
 		credentialKey := ""
 		for k := range keys {
-			if _, ok := p.GetCredentials()[k]; ok {
-				credentialKey = k
-				break
-			}
-		}
-		if credentialKey == "" {
-			return
+			credentialKey = k
+			break
 		}
 		if state.pending != nil && p.GetConfig()[gateway.HCVGenerationConfig] == state.pending.generation && p.GetMetadata().GetResourceVersion() > state.pending.revision {
 			state.bootstrapped = true
@@ -318,7 +320,7 @@ func (c *Controller) reconcileProvider(ctx context.Context, ws string, listed *m
 		state.pending = nil
 	}
 	sort.Slice(owners, func(i, j int) bool { return owners[i].CredentialKey < owners[j].CredentialKey })
-	c.reconcileHints(ctx, p, fp, state, owners)
+	c.reconcileHints(ctx, p, fp, state, owners, keys)
 }
 func target(p *model.Provider, key string) gateway.Target {
 	m := p.GetMetadata()
@@ -328,15 +330,20 @@ func target(p *model.Provider, key string) gateway.Target {
 // snapshotCurrent requires mu. A callback can replace/remove an observation or
 // add a sibling while reads/publication are in flight. Such a partial snapshot
 // must never confirm a complete Provider baseline.
-func (c *Controller) snapshotCurrent(snapshot []hintSnapshot, p *model.Provider) bool {
+func (c *Controller) snapshotCurrent(snapshot []hintSnapshot, p *model.Provider, keys map[string]bool) bool {
+	meta := p.GetMetadata()
+	eligible := func(owner storage.Owner) bool {
+		return owner.Workspace == meta.GetWorkspace() && owner.ProviderID == meta.GetId() &&
+			owner.Provider == meta.GetName() && keys[owner.CredentialKey]
+	}
 	for _, sample := range snapshot {
-		if c.hints[sample.owner] != sample.hint {
+		if !eligible(sample.owner) || c.hints[sample.owner] != sample.hint {
 			return false
 		}
 	}
 	count := 0
 	for owner := range c.hints {
-		if owner.Workspace == p.GetMetadata().GetWorkspace() && owner.ProviderID == p.GetMetadata().GetId() {
+		if eligible(owner) {
 			count++
 		}
 	}
@@ -369,7 +376,7 @@ func confirmSnapshot(snapshot []hintSnapshot) {
 		sample.hint.published = &digest
 	}
 }
-func (c *Controller) reconcileHints(ctx context.Context, p *model.Provider, fp [32]byte, state *providerState, owners []storage.Owner) {
+func (c *Controller) reconcileHints(ctx context.Context, p *model.Provider, fp [32]byte, state *providerState, owners []storage.Owner, keys map[string]bool) {
 	c.mu.Lock()
 	snapshot := make([]hintSnapshot, 0, len(owners))
 	for _, owner := range owners {
@@ -404,7 +411,7 @@ func (c *Controller) reconcileHints(ctx context.Context, p *model.Provider, fp [
 		return
 	}
 	c.mu.Lock()
-	if !c.snapshotCurrent(snapshot, current) {
+	if !c.snapshotCurrent(snapshot, current, keys) {
 		c.mu.Unlock()
 		return
 	}
@@ -412,7 +419,7 @@ func (c *Controller) reconcileHints(ctx context.Context, p *model.Provider, fp [
 		if current.GetConfig()[gateway.HCVGenerationConfig] == pending.generation && current.GetMetadata().GetResourceVersion() > pending.revision {
 			// Accepted lost response confirms only the exact saved snapshot; a
 			// newly read change below still requires its own single publication.
-			if c.snapshotCurrent(pending.snapshot, current) {
+			if c.snapshotCurrent(pending.snapshot, current, keys) {
 				confirmSnapshot(pending.snapshot)
 			} else {
 				resetSnapshot(pending.snapshot, c.hints)
@@ -444,6 +451,10 @@ func (c *Controller) reconcileHints(ctx context.Context, p *model.Provider, fp [
 			c.mu.Unlock()
 			return
 		}
+		for _, sample := range snapshot {
+			digest := sample.digest
+			sample.hint.expected = &digest
+		}
 		state.pending = &intent{revision: current.GetMetadata().GetResourceVersion(), generation: generation, snapshot: snapshot}
 	}
 	pending := state.pending
@@ -455,7 +466,7 @@ func (c *Controller) reconcileHints(ctx context.Context, p *model.Provider, fp [
 	if state.pending != pending {
 		return
 	}
-	if !c.snapshotCurrent(pending.snapshot, current) {
+	if !c.snapshotCurrent(pending.snapshot, current, keys) {
 		resetSnapshot(pending.snapshot, c.hints)
 		state.pending = nil
 		return
