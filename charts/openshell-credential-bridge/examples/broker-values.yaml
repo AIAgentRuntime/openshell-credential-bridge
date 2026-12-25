@@ -12,7 +12,8 @@ tenant:
       role: team-b-reader
 vault:
   address: https://vault.example.com:8200
-  auth: {}
+  auth:
+    mount: kubernetes
 storage:
   encryption:
     existingSecret: bridge-kek

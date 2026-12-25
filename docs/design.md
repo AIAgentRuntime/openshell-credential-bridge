@@ -30,7 +30,7 @@ sequenceDiagram
     end
 ```
 
-Gateway and the Bridge communicate over a private Unix socket. There is no user-facing Bridge management listener in this setup. The request cannot override the platform's service account or role. The driver rejects missing or unknown workspaces. It groups multi-workspace reads by identity and rechecks the owner of each handle.
+Gateway and the Bridge communicate over a private Unix socket. The Bridge has no tenant management listener. The request cannot override the platform's service account or role. The driver rejects missing or unknown workspaces. It groups multi-workspace reads by identity and rechecks the owner of each handle.
 
 ## What lives where?
 
@@ -45,7 +45,7 @@ Gateway and the Bridge communicate over a private Unix socket. There is no user-
 
 The broker defaults to fresh Gateway requests (`broker.requestTTL: 0s`). Reusing a valid Vault session saves a login. Opt-in positive request TTL can reuse a scoped value until its successful fetch time plus TTL; cache hits do not extend this deadline. There is no default entry-count limit. Idle expired entries are reclaimed by a timer and an expiry-ordered queue, rather than a full scan on each request. Memory therefore grows with distinct fields and their value sizes within the TTL window, so choose TTL and process memory budgets accordingly. Expired reads require a successful new Vault fetch and never serve stale data on error. Due PKJWT reads bypass request TTL. A fresh read can observe rotation. Applications that already received credentials may need their own refresh or restart.
 
-The driver also has an in-memory storage option for local tests. It loses handle records on restart. The Helm chart supports SQLite and PostgreSQL. The [retained lab](policy-lab.md) uses persistent SQLite.
+The driver also has an in-memory storage option for local tests. It loses handle records on restart. The Helm chart supports SQLite and PostgreSQL. For isolated tests, follow the [Broker lab](policy-lab.md).
 
 ## Security boundaries
 
@@ -54,4 +54,4 @@ The driver also has an in-memory storage option for local tests. It loses handle
 - Use one active Gateway replica with a dedicated Bridge store. Keep the Gateway database separate. Back up the store and its matching encryption key securely. A missing key or incompatible database prevents normal startup.
 - Do not store a password as an ordinary managed credential when you intend to use Vault. Supply an `hcv:` reference. Keep credentials, complete references, requests and responses out of logs.
 
-See [identity lifecycle](identity-manager-design.md), [test coverage](broker-acceptance.md) and [other deployment modes](advanced.md).
+See [identity lifecycle](identity-manager-design.md), [test coverage](broker-acceptance.md) and [storage and token exchange](advanced.md).

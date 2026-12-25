@@ -2,7 +2,8 @@
 vault:
   address: https://vault.example.com:8200
   namespace: ""
-  auth: {}
+  auth:
+    mount: kubernetes
   tls:
     existingConfigMap: vault-ca
     key: ca.crt

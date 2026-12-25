@@ -10,32 +10,32 @@ not an announcement of a published release.
 
 - Provider credentials support restricted Go template pipelines for decoding, formatting and serializing text with [field transforms](docs/workspace-broker.md). Plain fields keep their original values.
 
-- `ocbctl`, a standard-library-only CLI for the optional tenant mapping management API, shipped as `/ocbctl` in the runtime image so tenant configuration can be managed inside the container without curl. See the [ocbctl guide](docs/ocbctl.md).
-
-- Workspace-based Vault broker with delegated Kubernetes login, read-only document access and a [Helm setup guide](charts/openshell-credential-bridge/README.md). In this mode Vault policy controls document access and the management listener stays disabled.
-
-- Optional `vaultInject` flow: tenant mapping entries can list Gateway provider credentials to refresh when the mapped Vault value changes; Bridge re-submits the entry's `hcv:` reference through the Gateway provider API over client mTLS and retries failed pushes on the next rotation. See the [vault inject walkthrough](docs/use-case-vault-inject.md).
-
+- Workspace Broker authentication with delegated Kubernetes TokenRequest and [Helm installation instructions](charts/openshell-credential-bridge/README.md).
+- Optional background checks for observed HCV credentials on one local Gateway/Bridge pair. Set `broker.checkInterval` to `1s`–`24h` with Gateway client mTLS and native stable placeholders. The default `0s` disables checks. See [refresh and delivery](docs/refresh.md).
 - Per-credential `insecure_skip_verify` annotation for private_key_jwt token-endpoint HTTP clients only. Default `false`; invalid booleans are rejected. Gateway mTLS and Vault TLS are unchanged.
-- Optional mounted-file credential Reader with CSI and Vault Agent examples, preserving the existing `hcv:` reference contract.
 - Optional PostgreSQL ObjectStore backend with explicit initialization and Secret-file DSN configuration; SQLite remains the default and no data migration is performed.
-- Gateway-discovered `private_key_jwt` profiles with explicit Vault or mounted-file private-key sources, owner-bound in-memory token registration, RS256 exchange, stable hcv credential bindings, CAS generation publication, random non-secret delivery generations, no-receipt pending retry, and secret-safe lifecycle telemetry.
+- Gateway-discovered `private_key_jwt` profiles with Broker-backed Vault signing keys, owner-bound in-memory token registration, RS256 exchange, stable hcv credential bindings, CAS generation publication, random non-secret delivery generations, no-receipt pending retry, and secret-safe lifecycle telemetry.
 
 ### Fixed
 
-- Refresh configuration is reduced to ordinary `broker.requestTTL`, reserved `broker.checkInterval` (`0s` or omission only on official OpenShell v0.1.11), and native PKJWT `refresh_before` (default `60s`). Expired HCV read failures never serve stale values. Warm PKJWT tokens skip signing-key reads; deadline-driven exchange and publication retries no longer wait for provider discovery. Retired stale/enable/source/provider polling settings are rejected. Protocol sources and generated clients now use official v0.1.11 without a custom inventory RPC; unavailable ordinary HCV background checks are rejected explicitly.
+- Unrelated workspace writes no longer suppress successful HCV observations. Removing a credential key from a Provider retires its old observation before the next check, so a missing source cannot block the remaining keys.
+- Helm rejects invalid `broker.requestTTL` values before deployment. A positive TTL can be shorter than one second and cannot exceed 24 hours. Expired reads never return stale values.
+- Valid private-key JWT tokens outside their refresh window skip signing-key reads. Due exchanges read the current key fresh. Token deadlines and publication retries run independently of Provider discovery.
 - Bridge no longer blocks Unix-socket startup on a live Gateway control-plane connection. After valid local config and TLS files load, the credential-driver UDS and probes become ready while Gateway dial/discovery retries in the background with bounded backoff.
 - private_key_jwt control-plane ListProviders failures record the existing `error` metric outcome and keep detailed gRPC categories in sanitized logs, so Unavailable and authorization failures still increment the reconcile error counter.
 
 ### Changed
 
+- **Breaking for HCV.** All Vault reads require an explicit `tenant.workspaces` entry and a workspace Vault role. Vault ACLs cover entire KV documents. Follow the [migration guide](README.md#migrate-to-broker-only-hcv) before upgrading.
+- Removed static and file-based HCV readers, field mappings, the management API and `ocbctl`, and VaultInject. The runtime rejects retired configuration keys.
+- The Bridge uses the official OpenShell v0.1.11 protocol without a custom inventory RPC.
 - private_key_jwt lifecycle logs now expose redacted controller/profile/source, token-exchange, refresh, memory-resolution, and Gateway generation-publication outcomes at operational levels. HTTP failures retain only TLS/timeout/network/status/invalid-response categories and status codes; Gateway acceptance is explicitly not Supervisor application. PEMs, tokens, JWTs, Bearer values, complete references, forms, URLs with query/userinfo, and upstream bodies remain excluded.
 - Gateway client mTLS loads certificates with `tls.LoadX509KeyPair` and `x509.CertPool.AppendCertsFromPEM`. Bridge no longer applies local OU, CN, EKU, file-permission, or size admission checks. Server CA/SAN verification, TLS 1.2, handshake cert reload, sanitized errors, and no Authorization header remain. Gateway still decides whether a reused `openshell-client-tls` identity is authorized.
 - private_key_jwt is enabled with `privateKeyJWT.enabled` and reads refresh contracts from ProviderProfile annotations (`kind=private_jwt_refresh`). Deployment no longer enumerates `profiles[]`.
 
 ### Security
 
-- `private_key_jwt` never sends raw access tokens to Gateway or `StoreCredential`; source-change fingerprints are internal only, delivery generations are random and value-independent, and minted tokens remain in the owner/profile-bound process-memory registry. `storage.allowManaged` remains an independent legacy-storage setting; privatejwt does not require Vault write permissions or modify KV history.
+- The Bridge returns private-key JWT access tokens through owner-checked `ResolveCredentials`. Gateway metadata updates contain only expiry and a random delivery generation. The Bridge keeps tokens in process memory and never writes them to Vault or the credential store.
 
 ## [0.3.3]
 

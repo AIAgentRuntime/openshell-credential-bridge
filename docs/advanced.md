@@ -1,10 +1,10 @@
 # Build and optional integrations
 
-For the standard workspace broker, you only need the [Helm installation guide](../charts/openshell-credential-bridge/README.md) and a compatible image. The other options here are for teams with different requirements.
+For workspace Broker installation, you only need the [Helm installation guide](../charts/openshell-credential-bridge/README.md) and a compatible image. The other options here are for teams with different requirements.
 
 ## Build a Bridge image
 
-Use a clean Git checkout. Never use the retained lab directory as a Docker build context because it contains private keys. Choose a registry your cluster can reach. Use a new tag for each build. The following example targets Linux AMD64 workers. Replace the registry and tag with your own before running it.
+Use a clean Git checkout. Keep test keys and credentials outside the Docker build context. Choose a registry your cluster can reach. Use a new tag for each build. The following example targets Linux AMD64 workers. Replace the registry and tag with your own before running it.
 
 ```bash
 REPO=registry.example.com/platform/openshell-credential-bridge
@@ -24,14 +24,14 @@ database settings from `postgres-values.yaml` when needed. The default
 `broker.checkInterval: 0s` disables optional observation-triggered HCV checks.
 A positive interval uses official OpenShell v0.1.11 metadata APIs and native
 `stable_placeholder` opt-in with the local Gateway client mTLS. See the
-[contract and single-pair limits](../README.md#refresh-and-official-openshell-compatibility);
+[contract and single-pair limits](refresh.md);
 no companion interface or modified OpenShell build is required.
 
 ## Storage choices
 
 The Helm chart uses SQLite on a dedicated volume by default. Use one active writer and a filesystem with reliable locking. An existing claim can be selected with `storage.existingClaim`. The chart keeps its SQLite volume when the release is removed. Switching storage backends does not migrate existing data.
 
-A standalone driver can use an in-memory SQLite database for disposable tests. Every restart creates an empty store. Existing provider handles can no longer be resolved. This setting is unavailable through the current Helm chart. The easiest way to test without maintaining a local service is [the existing lab](policy-lab.md).
+A standalone driver can use an in-memory SQLite database for disposable tests. Every restart creates an empty store. Existing provider handles can no longer be resolved. This setting is unavailable through the current Helm chart. Use the [isolated lab checklist](policy-lab.md) for a deployment test.
 
 ## Managed credentials
 
@@ -180,7 +180,7 @@ overlap protection for short tokens. Warm tokens do not poll signing keys.
 Deadline and publication retries wake the same internal scheduler; lazy minting
 also wakes it without waiting for the next discovery. A failed expired HCV read
 never falls back to a stale value. Public source/provider polling knobs are
-removed and rejected. See the [refresh contract](../README.md#refresh-and-official-openshell-compatibility). `access_token_ref` is the stable hcv identity for
+removed and rejected. See the [refresh contract](refresh.md). `access_token_ref` is the stable hcv identity for
 the in-memory registry; Bridge does not rewrite it. On a cache miss or after restart, the registry refreshes the token
 synchronously; a locator not owned by a registered synthetic output is an ordinary HCV read
 and still requires the same live workspace Broker identity and Vault ACLs. Each changed token is held transiently, installed in the owner-bound

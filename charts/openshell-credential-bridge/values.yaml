@@ -2,7 +2,7 @@ nameOverride: ""
 fullnameOverride: ""
 
 vault:
-  # -- REQUIRED. Vault address, for example https://vault.example.com:8200.
+  # -- Required for Broker access. Vault address, for example https://vault.example.com:8200.
   address: ""
   # -- Vault Enterprise namespace. Empty for Community Edition.
   namespace: ""
@@ -29,7 +29,8 @@ vault:
     jitter: 0.2
 
 gatewayClient:
-  # -- Local Gateway sidecar HTTPS authority.
+  # -- Required for positive broker.checkInterval or privateKeyJWT.enabled.
+  # Use the local Gateway HTTPS authority for ordinary HCV checks.
   target: https://127.0.0.1:8080
   # -- Existing Secret containing the Gateway client certificate and key.
   # -- May be set to openshell-client-tls. Bridge uses standard TLS loading and
@@ -81,7 +82,7 @@ storage:
     size: 1Gi
     # -- Prefer ReadWriteOncePod if the CSI driver supports it.
     accessModes: [ReadWriteOnce]
-  # -- Set true only to create the offline bootstrap Job for a new PVC.
+  # -- Run the offline bootstrap Job once for a new SQLite or PostgreSQL store.
   initialize: false
   # -- Explicit opt-in for persisting non-reference credentials in the ObjectStore.
   allowManaged: false
@@ -117,15 +118,15 @@ gateway:
   containerName: openshell-gateway
   # -- fsGroup for the patched Gateway Pod. Unset means 65532, the sidecar's
   # group: the bridge's Secret and ConfigMap volumes are only readable by gid 65532,
-  # so the Gateway container joins that group instead. Set it when privatejwt
-  # uses an existing Gateway TLS Secret so the nonroot Bridge UID can read 0440 files.
-  # Set it only to run the whole Pod as a different group, and change the sidecar
-  # with it (templates/_helpers.tpl, bridge.securityContext).
+  # so the Gateway container joins that group. Explicitly set 65532 when using
+  # Gateway client mTLS for background HCV checks or private_key_jwt.
   fsGroup: null
 
 # The sole HCV authentication mode. Disabled supports only non-HCV managed storage.
 broker:
+  # -- Set true for every HCV deployment, including private_key_jwt.
   enabled: false
+  # -- TokenRequest audience. Match the Vault Kubernetes role.
   audience: vault
   # -- Ordinary HCV value cache (0s disables, max 24h). Expired reads go to
   # -- Vault; failures never return an expired value. Hits do not extend TTL.
@@ -138,6 +139,8 @@ broker:
 # The only user-facing workspace -> SA -> Vault role identity source.
 # No mappings, admin API or registration tokens are supported.
 tenant:
+  # -- When enabled, supply 1-256 unique workspaces. Each workspace name must
+  # match the Kubernetes namespace that owns the named service account.
   workspaces: []
   # - workspace: team-a
   #   sa: vault-app

@@ -40,9 +40,9 @@ you create the provider.
 --credential 'LLMKEY=hcv:secret/kv/data/mydata#{{ .Data.data.api_key | base64Decode }}'
 ```
 
-Each template reads one field and applies up to eight filters in order. OCB checks access to `api_key`, runs the filters, and gives the text to
-Gateway when it requests the credential. The selected workspace Vault role
-authorizes the document, including its sibling fields.
+Each template reads one field and applies up to eight filters in order. Vault authorizes the entire document for the workspace role. The Bridge selects
+`api_key`, runs the filters and returns the result to Gateway. Other fields in
+the document are also accessible to this role.
 
 The template must start with one field. Usually this is `.Data.data.field`.
 If the field name has characters such as `-`, start with `index` instead:
@@ -108,6 +108,17 @@ Use a test database first. Start a fresh application request and check whether t
 
 If a read fails, verify the workspace, case of the field name and the `/data/` segment. Ask the platform team to check the [login and read permissions](gateway-install-verification.md). Send the error code and time of the request. Keep sensitive paths, tokens and values out of support tickets.
 
+## 5. Check rotation behavior
+
+With the default `broker.requestTTL: 0s`, the next Resolve reads Vault again.
+With a positive TTL, test the same handle after the original fetch deadline.
+A cached hit never extends the deadline. Do not print the value during testing.
+
+A running sandbox needs a separate delivery step. For automatic checks, the
+platform team must configure `broker.checkInterval` and Gateway client mTLS.
+Set `stable_placeholder: true` on the static Profile credential before launching
+the process. See [refresh and delivery](refresh.md) for limitations.
+
 ## Private-key JWT sources
 
 Private-key JWT uses the same explicit workspace Broker identity as ordinary
@@ -126,14 +137,10 @@ and pending publication retries use bounded backoff, clamped to a still-valid
 token's expiry. Publication tracks both token value and expiry, and stale RPC
 completions cannot overwrite a replacement binding or a newer output.
 
-Synthetic outputs remain owner-bound, expiring process memory. They are not
-written to Vault or routed through VaultInject. Ordinary HCV resolves on request. Optional positive `broker.checkInterval`
-uses native stable placeholders and observed-source metadata nudges with one
-local Gateway/Bridge pair; it is not a committed-handle inventory. With zero or
-omission there is no background notification; see [refresh compatibility](../README.md#refresh-and-official-openshell-compatibility).
-The former mapping-driven injection and management API are removed. Tests use fake identities, in-memory
-storage and fake Gateway/token endpoints; they do not validate a live Kubernetes,
-Vault, Gateway or identity-provider deployment.
+The Bridge keeps synthetic token outputs in owner-bound process memory until
+expiry. It never writes them to Vault. See the [Profile configuration](advanced.md#bridge-managed-private_key_jwt-profiles)
+for signing settings and [refresh behavior](refresh.md#private-key-jwt-scheduling)
+for renewal and retry timing.
 
 ### Explicit Base64 private-key sources
 
@@ -182,7 +189,7 @@ support; the single-active-Gateway recommendation in [design.md](design.md)
 remains. A token snapshot or accepted publication receipt also does not establish
 Supervisor application. Planned SIGTERM uses only a bounded recent-delivery
 opportunity while keeping UDS available, not an installation-confirmation barrier;
-see the [shutdown boundary](../README.md#refresh-and-official-openshell-compatibility).
+see the [shutdown boundary](refresh.md#planned-shutdown).
 For installation evidence, use the existing `GetSandboxProviderStatus` receipts for
 that observation.
 
@@ -220,17 +227,3 @@ locators, values, SDK response bodies, PEM and token contents are never logged.
 Ordinary batch fields are candidates, not proof that each field failed. Gateway
 publication diagnostics retain only bounded, owner-scoped target identity and
 revision metadata and explicitly report Supervisor application as unobserved.
-
-### Single identity configuration source
-
-Both Helm values and hand-written Bridge configuration use only
-`tenant.workspaces`, a list of `{workspace, sa, role}` entries. `broker` controls
-enablement, audience, request TTL and a reserved zero-only background check interval; it
-contains no user mapping.
-Loading/validation derives an internal workspace binding map from the list. This
-map is not a second serialized configuration source. Duplicate workspaces and
-invalid namespace/service-account/role entries fail closed. `broker.bindings`
-is rejected, including when mixed with the list. `tenant.mappings`, `tenant.admin`,
-registration tokens, policyOnly flags, prefixes, static/files HCV and VaultInject
-remain unsupported. This change does not add field-level authorization: the
-selected Vault role still authorizes whole KV documents.

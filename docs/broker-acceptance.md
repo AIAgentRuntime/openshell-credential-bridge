@@ -28,7 +28,7 @@ and the unmodified official v0.1.11 Gateway/Supervisor. With `checkInterval: 0s`
 request caching needs no operator connection. Test positive checks separately
 with the native stable-placeholder Profile and local Gateway operator mTLS.
 Do not post-render authentication keys away. Confirm that emitted configuration
-contains explicit Broker bindings and no removed HCV authorization keys.
+contains the expected `tenant.workspaces` list and no retired configuration keys.
 
 Verify own-role reads of every selected sibling field, seeded denied documents,
 cross-workspace access, wrong namespace/SA/role/audience and absent workspace.
@@ -44,7 +44,12 @@ fixed deadline before expecting B. An already-running application may retain A:
 With checks disabled there is no background notification. For positive checks,
 start a process with native stable placeholders before rotating A→B; verify
 same-process current resolution, same-value dedup, strict failure/no mutation,
-cold normal-delivery recovery and separate accepted/applied receipts. The
+cold normal-delivery recovery and separate accepted/applied receipts.
+
+Check that an unrelated workspace write during Resolve preserves the observation.
+Remove one Provider key while keeping it in the Profile and confirm that a failed
+old source does not block rotation of the remaining key. See the
+[snapshot tests](../internal/active/provider_batch_test.go). The
 [observer tests](../internal/active/controller_test.go) exercise real Driver/cache
 paths against fake metadata/delivery APIs; they do not replace a live stock
 Gateway test or prove HA. Historical hints can poll/nudge unnecessarily or miss

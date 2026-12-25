@@ -8,10 +8,15 @@ gateway:
   containerName: openshell-gateway
 vault:
   address: https://vault.example.com:8200
-  auth: {}
+  auth:
+    mount: kubernetes
+  # tls:
+  #   existingConfigMap: ocb-vault-ca
 broker:
   enabled: true
   audience: vault
+  requestTTL: 0s
+  checkInterval: 0s
 tenant:
   workspaces:
     - workspace: t-00000-os-1-rt
